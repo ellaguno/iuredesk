@@ -42,6 +42,15 @@ fn app(dir: &std::path::Path) -> DeskApp {
     app
 }
 
+/// UX-12: Notas solo se muestra con IureEditor; sin él (los equipos de CI no lo tienen) el módulo
+/// vuelve a «Hoy». Las pruebas de Notas fingen que está instalado.
+fn with_editor(a: &mut DeskApp) {
+    a.set_suite(
+        iuredesk_engine::iuredesk_integrations::Suite::empty()
+            .with_app(iuredesk_engine::iuredesk_integrations::SisterApp::Editor, "/opt/iureditor/iureditor"),
+    );
+}
+
 fn harness(app: DeskApp) -> Harness<'static, DeskApp> {
     Harness::builder().with_size(vec2(1440.0, 900.0)).build_ui_state(
         |ui, app: &mut DeskApp| {
@@ -161,10 +170,7 @@ fn note_has_its_markdown_file() {
     assert!(a.session.notes_fs_flush(Duration::from_secs(10)));
     assert!(a.session.notes_fs_flush(Duration::from_secs(10)));
     a.session.module = Module::Notes;
-    a.set_suite(
-        iuredesk_engine::iuredesk_integrations::Suite::empty()
-            .with_app(iuredesk_engine::iuredesk_integrations::SisterApp::Editor, "/opt/iureditor/iureditor"),
-    );
+    with_editor(&mut a);
     let mut h = harness(a);
     settle(&mut h);
     assert!(h.query_by_label("Editar en IureEditor").is_some());
@@ -202,6 +208,7 @@ fn notes_sidebar_has_folders() {
     a.session.notes_fs_for_tests(notes.path().to_path_buf(), Duration::from_millis(30));
     assert!(a.session.notes_fs_flush(Duration::from_secs(10)));
     a.session.module = Module::Notes;
+    with_editor(&mut a);
     let mut h = harness(a);
     settle(&mut h);
     h.get_by_label("Nueva carpeta").click();
@@ -239,6 +246,7 @@ fn note_uploads_to_an_iurefficient_project() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app(dir.path());
     a.session.module = Module::Notes;
+    with_editor(&mut a);
     let mut h = harness(a);
     settle(&mut h);
     h.get_by_label("Subir a Iurefficient").click();
