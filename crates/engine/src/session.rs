@@ -924,6 +924,17 @@ impl Session {
         out
     }
 
+    /// UX-28: `iuredesk://message/<Message-ID>` del mensaje abierto (sin Message-ID no hay enlace
+    /// que sobreviva a una nueva sincronización).
+    pub fn focused_link(&self) -> Option<String> {
+        let id = self.focused?;
+        let e = match self.envelopes.get(&id) {
+            Some(e) => e.message_id.clone(),
+            None => self.store.get_envelope(id).ok().flatten().and_then(|e| e.message_id),
+        };
+        e.filter(|m| !m.trim().is_empty()).map(|m| crate::open::message_link(&m))
+    }
+
     /// Sobre de un mensaje (caché; lee del almacén si falta).
     pub fn envelope(&mut self, id: MessageId) -> Option<&MessageEnvelope> {
         if !self.envelopes.contains_key(&id) {
@@ -1234,6 +1245,7 @@ impl Session {
             "mail.reply" | "mail.reply_all" | "mail.forward" | "mail.open_window" | "view.reading_focus" => {
                 self.focused.is_some()
             }
+            "mail.copy_link" => self.focused.is_some(),
             "mail.edit_draft" => self.focused.is_some_and(|m| self.is_draft(m)),
             "mail.from_sender" | "mail.select_sender" => id.contains(':') || self.focused.is_some(),
             "mail.spam" => self.has_target(),
@@ -1416,9 +1428,8 @@ impl Session {
                 }
                 Ok(Outcome::Done)
             }
-            "mail.open_window" | "view.reading_focus" | "view.context_panel" | "view.next_pane" | "view.prev_pane" => {
-                Ok(Outcome::View(base.to_string()))
-            }
+            "mail.open_window" | "mail.copy_link" | "view.reading_focus" | "view.context_panel" | "view.next_pane"
+            | "view.prev_pane" => Ok(Outcome::View(base.to_string())),
             "view.text_bigger" | "view.text_smaller" | "view.text_reset" => {
                 let dir = match base {
                     "view.text_bigger" => 1,

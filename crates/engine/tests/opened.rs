@@ -171,6 +171,19 @@ fn enlace_a_un_mensaje_y_archivo_en_segundo_plano() {
     assert_eq!(s.message_by_message_id(&msgid), Some(id));
     assert!(!s.open_message_id("no-existe@x"));
 
+    // UX-28: «Copiar enlace al mensaje» y volver por ese enlace.
+    s.set_selection(vec![id], Some(id));
+    assert!(s.is_enabled("mail.copy_link"));
+    let link = s.focused_link().expect("enlace del mensaje abierto");
+    assert!(link.starts_with("iuredesk://message/"));
+    let Some(iuredesk_engine::open::OpenTarget::Message(back)) = iuredesk_engine::open::parse_target(&link, None)
+    else {
+        panic!("el enlace se lee de vuelta")
+    };
+    s.module = Module::Calendar;
+    assert!(s.open_message_id(&back));
+    assert_eq!(s.message_by_message_id(&back), Some(id));
+
     // Lectura en segundo plano: llega como `FileOpened` (y un archivo que no existe, con su error).
     let missing = dir.path().join("no.vcf");
     let job = s.open_file(missing, FileKind::Vcf);

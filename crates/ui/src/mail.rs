@@ -324,6 +324,19 @@ pub(crate) fn view_command(app: &mut DeskApp, ctx: &egui::Context, id: &str) {
                 crate::reader::open(app, m);
             }
         }
+        "mail.copy_link" => match app.session.focused_link() {
+            Some(link) => {
+                ctx.copy_text(link);
+                app.notice(iuredesk_engine::Notice::success(
+                    "Link copied: paste it in a note or task to come back to this message",
+                    "Enlace copiado: pégalo en una nota o tarea para volver a este mensaje",
+                ));
+            }
+            None => app.notice(iuredesk_engine::Notice::info(
+                "This message has no Message-ID, so it can't be linked.",
+                "Este mensaje no tiene Message-ID; no se puede enlazar.",
+            )),
+        },
         "view.toggle_folders" | "view.toggle_list" | "view.toggle_reading" => {
             app.session.module = iuredesk_engine::Module::Mail;
             app.mail.focus = false;
@@ -1623,6 +1636,7 @@ fn message_menu(app: &mut DeskApp, resp: &egui::Response) {
             ("mail.toggle_flag", Icon::Flag, "Flag / unflag", "Marcar / quitar seguimiento"),
             ("mail.move", Icon::Folder, "Move to…", "Mover a…"),
             ("mail.open_window", Icon::Open, "Open in window", "Abrir en ventana"),
+            ("mail.copy_link", Icon::Link, "Copy link to message", "Copiar enlace al mensaje"),
         ] {
             if icons::menu_item(ui, Some(ic), pick(en, es)).clicked() {
                 chosen = Some(id);
@@ -1877,6 +1891,7 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
                 ("mail.move", Icon::Folder, "Move to folder…", "Mover a carpeta…"),
                 ("mail.toggle_conversations", Icon::List, "Group by conversation", "Agrupar por conversación"),
                 ("mail.open_window", Icon::Open, "Open in window", "Abrir en ventana"),
+                ("mail.copy_link", Icon::Link, "Copy link to message", "Copiar enlace al mensaje"),
                 ("view.reading_focus", Icon::Maximize, "Focused reading", "Lectura enfocada"),
                 ("view.zoom_in", Icon::ZoomIn, "Zoom in message", "Acercar el mensaje"),
                 ("view.zoom_out", Icon::ZoomOut, "Zoom out message", "Alejar el mensaje"),

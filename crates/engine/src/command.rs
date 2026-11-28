@@ -337,6 +337,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     c("mail.move", "Move to folder…", "Mover a carpeta…", "folder", Group::Mail, "move file mover carpeta"),
     c("mail.search", "Search mail", "Buscar en el correo", "search", Group::Mail, "find buscar encontrar"),
+    // UX-28: enlace al mensaje para pegarlo en notas, tareas o en otra app.
+    c(
+        "mail.copy_link",
+        "Copy link to message",
+        "Copiar enlace al mensaje",
+        "link",
+        Group::Mail,
+        "link url copy paste note task enlace liga copiar pegar nota tarea",
+    ),
     // UX-3: leer cómodo (ventana propia, modo enfocado, zoom) y panel contextual plegable.
     c(
         "mail.open_window",
