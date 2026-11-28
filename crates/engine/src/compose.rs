@@ -264,6 +264,66 @@ pub fn schedule_label(at: DateTime<Utc>, now: DateTime<Utc>, zone: Zone) -> Stri
     }
 }
 
+/// Destinatarios a partir de los cuales «Responder a todos» pide confirmación.
+pub const MANY_RECIPIENTS: usize = 10;
+
+/// Algo que conviene revisar antes de enviar; quien redacta puede enviar de todos modos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendWarning {
+    /// El texto habla de un adjunto («adjunto», «attached»…) y no hay ninguno.
+    MissingAttachment,
+    /// «Responder a todos» a muchas personas (el número).
+    ManyRecipients(usize),
+}
+
+impl SendWarning {
+    /// Mensaje para la barra del redactor.
+    pub fn text(self) -> String {
+        match self {
+            SendWarning::MissingAttachment => crate::lang::pick(
+                "You mention an attachment, but nothing is attached.",
+                "Mencionas un adjunto, pero no hay ninguno.",
+            )
+            .to_string(),
+            SendWarning::ManyRecipients(n) => format!(
+                "{} {n} {}",
+                crate::lang::pick("This reply goes to", "Esta respuesta llega a"),
+                crate::lang::pick("people.", "personas.")
+            ),
+        }
+    }
+}
+
+/// Palabras que anuncian un adjunto (en minúsculas; se comparan por palabra o por raíz).
+const ATTACH_STEMS: &[&str] = &["attach", "adjunt", "anex"];
+const ATTACH_WORDS: &[&str] = &["enclosed", "enclose", "encloses"];
+
+fn mentions_attachment(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .take(20_000)
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .any(|w| ATTACH_STEMS.iter().any(|s| w.starts_with(s)) || ATTACH_WORDS.contains(&w.as_str()))
+}
+
+/// Avisos antes de enviar: adjunto olvidado (asunto y texto propio, sin citas ni firma) y
+/// «Responder a todos» con [`MANY_RECIPIENTS`] o más destinatarios.
+pub fn send_warnings(cd: &ComposeDraft) -> Vec<SendWarning> {
+    let d = &cd.draft;
+    let mut out = Vec::new();
+    let attached = d.attachments.iter().any(|a| !matches!(a.kind, iuredesk_compose::AttachmentKind::Inline { .. }));
+    if !attached && (mentions_attachment(&d.subject) || mentions_attachment(&d.body.own_text())) {
+        out.push(SendWarning::MissingAttachment);
+    }
+    if cd.kind == ComposeKind::ReplyAll {
+        let n = d.all_recipients().len();
+        if n >= MANY_RECIPIENTS {
+            out.push(SendWarning::ManyRecipients(n));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,5 +400,38 @@ mod tests {
         assert_eq!(parse_schedule("2020-01-01", "09:30", wed, z), None, "en el pasado");
         assert_eq!(parse_schedule("mañana", "x", wed, z), None);
         assert_eq!(schedule_label(p[0].1, fri, z), "mañana 08:00");
+    }
+    #[test]
+    fn warns_before_sending() {
+        let mut c = ComposeDraft::new(None, ident());
+        c.draft.body = RichBody::from_plain("Te mando el contrato.");
+        assert!(send_warnings(&c).is_empty());
+        c.draft.body = RichBody::from_plain("Va ADJUNTO el contrato.");
+        assert_eq!(send_warnings(&c), vec![SendWarning::MissingAttachment]);
+        c.draft.body = RichBody::from_plain("Please see the attached file");
+        assert_eq!(send_warnings(&c), vec![SendWarning::MissingAttachment]);
+        // En la cita o la firma no cuenta.
+        c.draft.body = RichBody::from_plain("Gracias");
+        c.draft
+            .body
+            .blocks
+            .push(iuredesk_compose::Block::Quote { blocks: vec![iuredesk_compose::Block::paragraph("ver adjunto")] });
+        c.draft.body.blocks.push(iuredesk_compose::Block::Signature {
+            blocks: vec![iuredesk_compose::Block::paragraph("Anexo: aviso de privacidad")],
+        });
+        assert!(send_warnings(&c).is_empty());
+        c.draft.subject = "Adjunto factura".into();
+        assert_eq!(send_warnings(&c), vec![SendWarning::MissingAttachment]);
+        c.draft.attachments.push(iuredesk_compose::Attachment::bytes("f.pdf", "application/pdf", vec![1, 2, 3]));
+        assert!(send_warnings(&c).is_empty());
+
+        // Responder a todos a muchas personas.
+        c.kind = ComposeKind::ReplyAll;
+        for k in 0..MANY_RECIPIENTS {
+            c.draft.cc.push(Mailbox { name: None, addr: format!("p{k}@example.com") });
+        }
+        assert_eq!(send_warnings(&c), vec![SendWarning::ManyRecipients(MANY_RECIPIENTS)]);
+        c.kind = ComposeKind::New;
+        assert!(send_warnings(&c).is_empty());
     }
 }

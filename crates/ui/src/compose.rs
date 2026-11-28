@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use egui::{Align, Context, Key, Layout, Modifiers, RichText, Sense, Stroke, Ui, vec2};
-use iuredesk_engine::compose::{ComposeKind, parse_schedule, schedule_presets};
-use iuredesk_engine::iuredesk_compose::{Attachment, parse_address, signature};
+use iuredesk_engine::compose::{ComposeKind, SendWarning, parse_schedule, schedule_presets, send_warnings};
+use iuredesk_engine::iuredesk_compose::{Attachment, parse_address, signature, split_addresses};
 use iuredesk_engine::{ComposeDraft, JobOutput, Notice, Outcome, Text};
 use iuredesk_model::account::Identity;
 use iuredesk_model::{AccountId, Mailbox};
@@ -67,6 +67,11 @@ pub struct ComposeWindow {
     suggest: Suggest,
     want_suggest: Option<(Field, String)>,
     error: Option<String>,
+    /// Avisos antes de enviar (adjunto olvidado, «Responder a todos» a muchos) y el envío que
+    /// esperan; cualquier cambio los quita.
+    warn: Option<(Vec<SendWarning>, Act)>,
+    /// «Enviar de todos modos»: el próximo envío no vuelve a avisar.
+    warn_ok: bool,
     /// Cuadros desde que se abrió: en los primeros se pone el foco donde se escribe (el mensaje
     /// al responder o reenviar; «Para» en uno nuevo) mientras nada lo tenga. Una sola petición
     /// se perdía en el pase de medida de la ventana recién creada (dueño 2026-11-26).
@@ -83,6 +88,7 @@ pub struct ComposeWindow {
 /// Cuadros en que se insiste en poner el foco al abrir el redactor.
 const FOCUS_FRAMES: u8 = 6;
 
+#[derive(Clone)]
 enum Act {
     Send,
     Schedule(DateTime<Utc>),
@@ -113,6 +119,8 @@ impl ComposeWindow {
             suggest: Suggest::default(),
             want_suggest: None,
             error: None,
+            warn: None,
+            warn_ok: false,
             cursor_init: 0,
             templates: Default::default(),
             security: Default::default(),
@@ -148,20 +156,25 @@ impl ComposeWindow {
         }
     }
 
+    /// Abre los avisos de envío como al pulsar «Enviar» (capturas).
+    pub(crate) fn demo_warn(&mut self) {
+        let ws = send_warnings(&self.cd);
+        if !ws.is_empty() {
+            self.warn = Some((ws, Act::Send));
+        }
+    }
+
     pub(crate) fn touch(&mut self) {
         self.dirty_since = Some(Instant::now());
         self.error = None;
+        self.warn = None;
     }
 
     /// Pasa a burbujas lo escrito en un campo de direcciones.
     fn commit_field(&mut self, f: Field) {
         let text = std::mem::take(self.input(f));
-        for token in text.split([',', ';']) {
-            let t = token.trim();
-            if t.is_empty() {
-                continue;
-            }
-            let m = parse_address(t).unwrap_or_else(|_| Mailbox::addr(t));
+        for t in split_addresses(&text) {
+            let m = parse_address(&t).unwrap_or_else(|_| Mailbox::addr(t.as_str()));
             let list = self.list(f);
             if !list.iter().any(|x| x.addr.eq_ignore_ascii_case(&m.addr)) && list.len() < iuredesk_model::MAX_RECIPIENTS
             {
@@ -362,6 +375,14 @@ fn run_act(app: &mut DeskApp, ctx: &Context, i: usize, act: Act) {
                 ));
                 return;
             }
+            if !std::mem::take(&mut w.warn_ok) {
+                let ws = send_warnings(&w.cd);
+                if !ws.is_empty() {
+                    w.warn = Some((ws, act.clone()));
+                    return;
+                }
+            }
+            w.warn = None;
             let cd = w.cd.clone();
             match app.session.send(&cd) {
                 Ok(out) => {
@@ -545,6 +566,8 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
             }
             let hint = if w.list(f).is_empty() { pick("Name or address", "Nombre o dirección") } else { "" };
             let width = (ui.available_size_before_wrap().x - 2.0).max(120.0);
+            // UX-28: lo pegado (una lista de direcciones) se vuelve burbujas de una vez.
+            let pasted = has_focus && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
             let input = w.input(f);
             let r = ui.add(
                 egui::TextEdit::singleline(input).id(id).hint_text(hint).frame(egui::Frame::NONE).desired_width(width),
@@ -553,7 +576,7 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
             text_rect = Some(r.rect);
             if r.changed() {
                 let now = w.input(f).clone();
-                if now.contains([',', ';']) {
+                if now.contains([',', ';']) || (pasted && now.contains('@')) {
                     w.commit_field(f);
                 } else if now.trim().chars().count() >= 1 {
                     w.want_suggest = Some((f, now.trim().to_string()));
@@ -864,6 +887,7 @@ fn form(
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
         ui.add_space(2.0);
         bottom_bar(ui, w, presets, acts);
+        send_warning_bar(ui, w, acts);
         if let Some(e) = &w.error {
             ui.label(RichText::new(e).color(c.danger));
         }
@@ -967,6 +991,39 @@ fn form(
                 w.touch();
             }
         });
+    });
+}
+
+/// Barra de avisos antes de enviar: «Enviar de todos modos», «Adjuntar archivos» (si falta el
+/// adjunto) o seguir editando.
+fn send_warning_bar(ui: &mut Ui, w: &mut ComposeWindow, acts: &mut Vec<Act>) {
+    let Some((ws, act)) = w.warn.clone() else { return };
+    let c = theme::colors(ui);
+    // Dentro del layout de abajo hacia arriba: primero la fila de botones y encima el mensaje
+    // (una fila que se parte invadiría la barra de «Enviar»).
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if ws.contains(&SendWarning::MissingAttachment)
+            && ui.button(pick("Attach files", "Adjuntar archivos")).clicked()
+        {
+            w.warn = None;
+            acts.push(Act::Attach);
+        }
+        if ui.button(pick("Send anyway", "Enviar de todos modos")).clicked() {
+            w.warn = None;
+            w.warn_ok = true;
+            acts.push(act.clone());
+        }
+        if ui.button(pick("Keep editing", "Seguir editando")).clicked() {
+            w.warn = None;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        icons::paint(ui.painter(), r, Icon::Warning, c.warning, c.accent);
+        let text: Vec<String> = ws.iter().map(|x| x.text()).collect();
+        ui.add(egui::Label::new(RichText::new(text.join(" ")).color(c.text)).truncate());
     });
 }
 

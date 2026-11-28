@@ -253,6 +253,20 @@ impl DeskApp {
         self.open_composer(cd);
     }
 
+    /// UX-28: la redacción de ejemplo sin el adjunto que menciona, con el aviso abierto como al
+    /// pulsar «Enviar» (capturas).
+    pub fn demo_send_warning(&mut self) {
+        self.demo_compose();
+        if let Some(w) = self.composers.last_mut() {
+            w.cd.draft.attachments.clear();
+            w.cd.draft.body = iuredesk_engine::iuredesk_compose::RichBody::from_plain(
+                "Hola Carmen,\n\nTe envío adjunta la propuesta de honorarios.\n\nSaludos,",
+            );
+            w.editor = crate::md_body::MdBody::from_rich(&w.cd.draft.body);
+            w.demo_warn();
+        }
+    }
+
     /// F7.1: guarda la redacción de ejemplo en «Borradores», la cierra y la reabre desde allí
     /// como lo haría el usuario («Editar borrador» / doble clic) (capturas y pruebas).
     pub fn demo_reopen_draft(&mut self) {

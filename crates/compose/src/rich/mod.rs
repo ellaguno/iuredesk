@@ -304,6 +304,23 @@ impl RichBody {
         out
     }
 
+    /// Texto escrito por quien redacta: sin citas ni firma (para avisos antes de enviar).
+    pub fn own_text(&self) -> String {
+        let own: Vec<Block> = self
+            .blocks
+            .iter()
+            .filter(|b| !matches!(b, Block::Quote { .. } | Block::Signature { .. }))
+            .cloned()
+            .collect();
+        let mut out = String::new();
+        visit_inlines(&own, 0, &mut |i| match i {
+            Inline::Text(s) => out.push_str(&s.text),
+            Inline::Image(img) => out.push_str(&img.alt),
+            Inline::LineBreak => out.push('\n'),
+        });
+        out
+    }
+
     /// Texto visible sin formato (para vistas previas y búsqueda).
     pub fn text_content(&self) -> String {
         let mut out = String::new();

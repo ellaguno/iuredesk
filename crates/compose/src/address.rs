@@ -276,6 +276,35 @@ pub fn parse_address_list(input: &str) -> Result<Vec<Mailbox>, AddressError> {
     Ok(out)
 }
 
+/// Trozos de una lista de direcciones pegada o escrita a mano, sin validar: separa por coma,
+/// punto y coma o salto de línea (fuera de comillas y de `<…>`) y, en un trozo sin nombre que
+/// sean varias direcciones sueltas separadas por espacios o tabuladores (una columna de una hoja
+/// de cálculo pegada en una línea), por espacios. Acotado a [`MAX_LIST_INPUT`] y [`MAX_RECIPIENTS`].
+pub fn split_addresses(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut end = input.len().min(MAX_LIST_INPUT);
+    while !input.is_char_boundary(end) {
+        end = end.saturating_sub(1);
+    }
+    for item in split_list(input.get(..end).unwrap_or_default()) {
+        let t = item.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = t.split_whitespace().collect();
+        if words.len() > 1 && !t.contains(['<', '"']) && words.iter().all(|w| w.contains('@')) {
+            out.extend(words.into_iter().map(str::to_string));
+        } else {
+            out.push(t.to_string());
+        }
+        if out.len() >= MAX_RECIPIENTS {
+            out.truncate(MAX_RECIPIENTS);
+            break;
+        }
+    }
+    out
+}
+
 fn split_list(input: &str) -> Vec<String> {
     let mut items = Vec::new();
     let mut cur = String::new();
@@ -402,5 +431,29 @@ mod tests {
         let mut l = vec![Mailbox::addr("A@acme.mx"), Mailbox::new("Ana", "a@ACME.mx"), Mailbox::addr("b@acme.mx")];
         dedupe(&mut l);
         assert_eq!(l.len(), 2);
+    }
+
+    #[test]
+    fn split_pasted_lists() {
+        assert_eq!(
+            split_addresses("\"Pérez, Ana\" <ana@x.mx>; bob@y.com\ncarla@z.org"),
+            vec!["\"Pérez, Ana\" <ana@x.mx>", "bob@y.com", "carla@z.org"]
+        );
+        assert_eq!(split_addresses("a@x.com  b@y.com\tc@z.com"), vec!["a@x.com", "b@y.com", "c@z.com"]);
+        // Un nombre con espacios no se parte.
+        assert_eq!(split_addresses("Ana Pérez <ana@x.mx>"), vec!["Ana Pérez <ana@x.mx>"]);
+        assert_eq!(split_addresses("Ana Pérez"), vec!["Ana Pérez"]);
+        assert!(split_addresses(" ,; \n").is_empty());
+        let many = "a@b.c ".repeat(MAX_RECIPIENTS + 50);
+        assert_eq!(split_addresses(&many).len(), MAX_RECIPIENTS);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn split_addresses_never_panics(s in "\\PC{0,300}") {
+            let v = split_addresses(&s);
+            proptest::prop_assert!(v.len() <= MAX_RECIPIENTS);
+            proptest::prop_assert!(v.iter().all(|t| !t.trim().is_empty()));
+        }
     }
 }

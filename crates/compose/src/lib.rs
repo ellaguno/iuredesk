@@ -44,7 +44,7 @@ pub mod signature;
 pub mod template;
 pub mod transport;
 
-pub use address::{AddressError, needs_smtputf8, parse_address, parse_address_list};
+pub use address::{AddressError, needs_smtputf8, parse_address, parse_address_list, split_addresses};
 pub use draft::{
     Attachment, AttachmentKind, AttachmentSource, AutoSubmitted, CalendarMethod, CalendarPart, Draft, ForwardMode,
     Forwarded, OriginalKind, OriginalRef, Priority,
