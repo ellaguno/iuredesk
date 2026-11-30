@@ -205,20 +205,29 @@ pub fn show(app: &mut DeskApp, ui: &mut Ui) {
     }
     let inline = if has_context && !side { Some((&card, iure.as_ref())) } else { None };
     if focus {
-        split::center(ui, PaneKind::Detail, |ui| reading_pane(app, ui, inline));
+        {
+            let tint = app.session.prefs.reading_color;
+            crate::widgets::center_tinted(ui, PaneKind::Detail, tint, |ui| reading_pane(app, ui, inline));
+        }
         return;
     }
     // UX-18: la lista o la lectura plegadas: la otra ocupa todo.
     if app.session.prefs.reading_collapsed {
         let tip = pick("Show the reading pane", "Mostrar el panel de lectura");
         pane_rail(app, ui, "reading-rail", true, Icon::Mail, tip, "view.toggle_reading");
-        split::center(ui, PaneKind::Content, |ui| message_list(app, ui));
+        {
+            let tint = app.session.prefs.list_color;
+            crate::widgets::center_tinted(ui, PaneKind::Content, tint, |ui| message_list(app, ui));
+        }
         return;
     }
     if app.session.prefs.list_collapsed {
         let tip = pick("Show the message list", "Mostrar la lista de correos");
         pane_rail(app, ui, "list-rail", false, Icon::List, tip, "view.toggle_list");
-        split::center(ui, PaneKind::Detail, |ui| reading_pane(app, ui, inline));
+        {
+            let tint = app.session.prefs.reading_color;
+            crate::widgets::center_tinted(ui, PaneKind::Detail, tint, |ui| reading_pane(app, ui, inline));
+        }
         return;
     }
     let avail = ui.available_width();
@@ -228,18 +237,29 @@ pub fn show(app: &mut DeskApp, ui: &mut Ui) {
     let max_reading = (avail - list_min).max(340.0);
     // UX-3: el ancho que dejó el usuario (si cabe).
     let start_w = app.session.prefs.reading_width.map(|w| w as f32).unwrap_or(reading_w);
-    let frame = split::frame(ui, PaneKind::Detail);
+    // UX-28: fondo propio del panel de lectura (el texto encima, claro u oscuro según el color).
+    let tint = crate::widgets::tint(app.session.prefs.reading_color);
+    let mut frame = split::frame(ui, PaneKind::Detail);
+    if let Some((fill, _)) = tint {
+        frame = frame.fill(fill);
+    }
     let resp = egui::Panel::right("reading")
         .frame(frame)
         .resizable(true)
         .default_size(start_w.clamp(340.0, max_reading))
         .size_range(340.0..=max_reading)
         .show(ui, |ui| {
+            if let Some((_, dark)) = tint {
+                crate::widgets::tint_style(ui, dark);
+            }
             ui.set_max_width(ui.available_width());
             reading_pane(app, ui, inline)
         });
     remember_reading_width(app, &ctx, resp.response.rect.width());
-    split::center(ui, PaneKind::Content, |ui| message_list(app, ui));
+    {
+        let tint = app.session.prefs.list_color;
+        crate::widgets::center_tinted(ui, PaneKind::Content, tint, |ui| message_list(app, ui));
+    }
 }
 
 /// UX-3: guarda el ancho del panel de lectura cuando el usuario termina de arrastrar su borde

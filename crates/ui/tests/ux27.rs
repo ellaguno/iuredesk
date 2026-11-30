@@ -89,4 +89,10 @@ fn bar_colors_from_settings() {
     settle(&mut h);
     assert_eq!(h.state().session.prefs.sidebar_color, None);
     assert_eq!(h.state().session.prefs.titlebar_color, Some([0xf5, 0xf0, 0xe6]));
+    // UX-28: la lista de correos y el panel de lectura.
+    h.get_by_label("Lista de correos #f5f0e6").click();
+    h.get_by_label("Panel de lectura #1f2937").click();
+    settle(&mut h);
+    assert_eq!(h.state().session.prefs.list_color, Some([0xf5, 0xf0, 0xe6]));
+    assert_eq!(h.state().session.prefs.reading_color, Some([0x1f, 0x29, 0x37]));
 }

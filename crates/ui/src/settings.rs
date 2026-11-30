@@ -1018,7 +1018,7 @@ fn today_background(app: &mut DeskApp, ui: &mut Ui) {
 /// UX-27: color de la barra lateral y de la barra de título (o los del tema). El texto de encima
 /// se vuelve claro u oscuro solo, según el color.
 fn bar_colors(app: &mut DeskApp, ui: &mut Ui) {
-    section_label(ui, pick("Bar colors", "Colores de las barras"));
+    section_label(ui, pick("Bar and pane colors", "Colores de barras y paneles"));
     // Tonos sugeridos (con buen contraste en los dos temas) y el que se elija a mano.
     const SWATCHES: [[u8; 3]; 6] = [
         [0x1f, 0x29, 0x37],
@@ -1028,14 +1028,22 @@ fn bar_colors(app: &mut DeskApp, ui: &mut Ui) {
         [0xe0, 0xe7, 0xff],
         [0xf5, 0xf0, 0xe6],
     ];
-    let rows: [(&str, &str, bool); 2] = [
-        ("Left sidebar", "Barra lateral izquierda", true),
-        ("Title bar (with the search)", "Barra de título (la de la búsqueda)", false),
+    // 0 barra lateral, 1 barra de título, 2 lista de correos, 3 panel de lectura (UX-28).
+    let rows: [(&str, &str, u8); 4] = [
+        ("Left sidebar", "Barra lateral izquierda", 0),
+        ("Title bar (with the search)", "Barra de título (la de la búsqueda)", 1),
+        ("Message list", "Lista de correos", 2),
+        ("Reading pane", "Panel de lectura", 3),
     ];
-    let mut changes: Vec<(bool, Option<[u8; 3]>)> = Vec::new();
+    let mut changes: Vec<(u8, Option<[u8; 3]>)> = Vec::new();
     egui::Grid::new("bar-colors").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        for (en, es, sidebar) in rows {
-            let current = if sidebar { app.session.prefs.sidebar_color } else { app.session.prefs.titlebar_color };
+        for (en, es, which) in rows {
+            let current = match which {
+                0 => app.session.prefs.sidebar_color,
+                1 => app.session.prefs.titlebar_color,
+                2 => app.session.prefs.list_color,
+                _ => app.session.prefs.reading_color,
+            };
             let mut next: Option<Option<[u8; 3]>> = None;
             ui.label(pick(en, es));
             ui.horizontal(|ui| {
@@ -1067,15 +1075,17 @@ fn bar_colors(app: &mut DeskApp, ui: &mut Ui) {
             });
             ui.end_row();
             if let Some(n) = next {
-                changes.push((sidebar, n));
+                changes.push((which, n));
             }
         }
     });
-    for (sidebar, n) in changes {
-        if sidebar {
-            app.session.prefs.sidebar_color = n;
-        } else {
-            app.session.prefs.titlebar_color = n;
+    for (which, n) in changes {
+        let p = &mut app.session.prefs;
+        match which {
+            0 => p.sidebar_color = n,
+            1 => p.titlebar_color = n,
+            2 => p.list_color = n,
+            _ => p.reading_color = n,
         }
         app.session.save_prefs();
     }

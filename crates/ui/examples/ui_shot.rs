@@ -186,6 +186,9 @@ fn main() -> Result<(), String> {
     };
     session.prefs.sidebar_color = flag("--sidebar-color").and_then(hex);
     session.prefs.titlebar_color = flag("--titlebar-color").and_then(hex);
+    // UX-28: `--list-color f5f0e6`, `--reading-color 1f2937`.
+    session.prefs.list_color = flag("--list-color").and_then(hex);
+    session.prefs.reading_color = flag("--reading-color").and_then(hex);
     if let Some(sc) = flag("--scheme").and_then(|k| iuredesk_engine::ShortcutScheme::from_key(&k)) {
         session.prefs.scheme = sc;
     }

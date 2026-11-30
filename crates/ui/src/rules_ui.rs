@@ -406,6 +406,12 @@ pub(crate) fn paint_label_chips(
     x - origin.x
 }
 
+/// Color del texto junto a la insignia de Iurefficient: el marino de la marca en claro; en
+/// oscuro ese marino no se lee sobre el fondo, así que va el acento.
+fn badge_text(c: &iurefficient_ui::Palette) -> egui::Color32 {
+    if c.dark { c.accent } else { c.brand }
+}
+
 /// Chips de etiquetas e insignia en la cabecera del mensaje (panel de lectura).
 pub(crate) fn reading_chips(app: &mut DeskApp, ui: &mut Ui, env: &iuredesk_model::MessageEnvelope) {
     let labels = app.session.message_labels(env);
@@ -420,7 +426,7 @@ pub(crate) fn reading_chips(app: &mut DeskApp, ui: &mut Ui, env: &iuredesk_model
             let dark = ui.visuals().dark_mode;
             let (r, resp) = ui.allocate_exact_size(crate::iure_badge::capsule_size(16.0), egui::Sense::hover());
             crate::iure_badge::paint_capsule(ui.painter(), r, b.kind, dark);
-            ui.label(RichText::new(b.tip.get()).color(c.brand).size(theme::density(ui.ctx()).small_size()));
+            ui.label(RichText::new(b.tip.get()).color(badge_text(&c)).size(theme::density(ui.ctx()).small_size()));
             iurefficient_ui::a11y::label(&resp, b.tip.get());
         }
         for (name, color) in &labels {
@@ -1584,5 +1590,28 @@ impl DeskApp {
     /// El editor de reglas está abierto (pruebas).
     pub fn rule_editor_open(&self) -> bool {
         self.rules.editing.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regresión: en tema oscuro el texto de la insignia era el marino de la marca sobre fondo
+    /// oscuro (no se leía).
+    #[test]
+    fn badge_text_is_readable_in_both_themes() {
+        fn lum(c: egui::Color32) -> f32 {
+            let ch = |v: u8| {
+                let s = f32::from(v) / 255.0;
+                if s <= 0.039_28 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+        }
+        for p in [iurefficient_ui::tokens::LIGHT, iurefficient_ui::tokens::DARK] {
+            let (a, b) = (lum(badge_text(&p)), lum(p.surface));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "contraste {ratio:.2} (oscuro: {})", p.dark);
+        }
     }
 }

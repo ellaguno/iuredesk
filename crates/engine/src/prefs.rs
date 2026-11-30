@@ -302,6 +302,12 @@ pub struct Prefs {
     /// UX-27: color de la barra de título integrada (la de la búsqueda); `None` = del tema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titlebar_color: Option<[u8; 3]>,
+    /// UX-28: fondo de la lista de correos; `None` = del tema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_color: Option<[u8; 3]>,
+    /// UX-28: fondo del panel de lectura (alrededor del mensaje); `None` = del tema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_color: Option<[u8; 3]>,
     /// Inicio de sesión con Microsoft de la propia organización (F8.1).
     #[serde(default, skip_serializing_if = "MicrosoftOrg::is_empty")]
     pub microsoft_org: MicrosoftOrg,
@@ -496,6 +502,8 @@ impl Default for Prefs {
             today_background: Default::default(),
             sidebar_color: None,
             titlebar_color: None,
+            list_color: None,
+            reading_color: None,
             microsoft_org: MicrosoftOrg::default(),
             today_layout: Default::default(),
             weather: Default::default(),
@@ -605,6 +613,9 @@ mod tests {
             // UX-27.
             sidebar_color: Some([0x1f, 0x29, 0x37]),
             titlebar_color: Some([0x1e, 0x3a, 0x8a]),
+            // UX-28.
+            list_color: Some([0xf5, 0xf0, 0xe6]),
+            reading_color: Some([0x0f, 0x76, 0x6e]),
             ..Default::default()
         };
         prefs.save(&p).unwrap();

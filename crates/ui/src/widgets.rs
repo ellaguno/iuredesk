@@ -247,6 +247,23 @@ pub fn side_left<R>(
     })
 }
 
+/// Panel central como `split::center` del kit, con un fondo propio si lo hay (UX-28: la lista).
+pub fn center_tinted<R>(
+    ui: &mut Ui,
+    kind: iurefficient_ui::PaneKind,
+    color: Option<[u8; 3]>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let Some((fill, dark)) = tint(color) else {
+        return iurefficient_ui::split::center(ui, kind, add);
+    };
+    let frame = iurefficient_ui::split::frame(ui, kind).fill(fill);
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+        tint_style(ui, dark);
+        add(ui)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
