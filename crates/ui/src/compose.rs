@@ -30,6 +30,14 @@ pub(crate) struct PickedFiles {
     pub paths: Vec<PathBuf>,
 }
 
+/// UX-28: destinatario que se arrastra entre Para, CC y CCO (de una misma ventana).
+#[derive(Clone, Debug)]
+struct DragRecipient {
+    window: u64,
+    from: Field,
+    addr: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     To,
@@ -145,6 +153,22 @@ impl ComposeWindow {
             Field::Cc => &mut self.cd.draft.cc,
             Field::Bcc => &mut self.cd.draft.bcc,
         }
+    }
+
+    /// UX-28: lleva un destinatario de un campo a otro (si ya estaba en el destino, solo se
+    /// quita del origen). `false` si no estaba en el origen o es el mismo campo.
+    fn move_recipient(&mut self, from: Field, to: Field, addr: &str) -> bool {
+        if from == to {
+            return false;
+        }
+        let src = self.list(from);
+        let Some(pos) = src.iter().position(|m| m.addr.eq_ignore_ascii_case(addr)) else { return false };
+        let m = src.remove(pos);
+        let dst = self.list(to);
+        if !dst.iter().any(|x| x.addr.eq_ignore_ascii_case(&m.addr)) {
+            dst.push(m);
+        }
+        true
     }
 
     fn input(&mut self, f: Field) -> &mut String {
@@ -494,11 +518,13 @@ fn field_label(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add_sized(vec2(52.0, 22.0), egui::Label::new(RichText::new(text).color(c.text_muted)))
 }
 
-fn chip(ui: &mut Ui, m: &Mailbox) -> bool {
+/// Burbuja de un destinatario; devuelve si se pidió quitarla y la respuesta de su marco (para
+/// arrastrarla, UX-28).
+fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Response) {
     let c = theme::colors(ui);
     let ok = is_valid(m);
     let mut remove = false;
-    egui::Frame::new()
+    let frame = egui::Frame::new()
         .fill(if ok { c.surface_alt } else { iurefficient_ui::theme::colors(ui).danger.gamma_multiply(0.12) })
         .stroke(Stroke::new(1.0, if ok { c.separator } else { c.danger }))
         .corner_radius(10)
@@ -521,7 +547,7 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> bool {
                 }
             });
         });
-    remove
+    (remove, frame.response)
 }
 
 /// Fila de destinatarios con burbujas, campo de texto y sugerencias.
@@ -548,14 +574,22 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
     }
     let backspace_on_empty = has_focus && w.input(f).is_empty() && ui.input(|i| i.key_pressed(Key::Backspace));
     let mut text_rect = None;
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         let lr = field_label(ui, label);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             let mut remove = None;
             for (k, m) in w.list(f).clone().iter().enumerate() {
-                if chip(ui, m) {
+                let (x, frame) = chip(ui, m);
+                if x {
                     remove = Some(k);
+                }
+                // UX-28: la burbuja se arrastra a otro campo (Para, CC, CCO).
+                let drag = ui
+                    .interact(frame.rect, egui::Id::unique(("compose-chip", w.id, f as u8, k)), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                if drag.drag_started() {
+                    drag.dnd_set_drag_payload(DragRecipient { window: w.id, from: f, addr: m.addr.clone() });
                 }
             }
             if let Some(k) = remove {
@@ -590,6 +624,26 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
             }
         });
     });
+    // UX-28: soltar aquí una burbuja de otro campo de esta ventana.
+    let zone = ui.interact(row.response.rect, egui::Id::unique(("compose-drop", w.id, f as u8)), Sense::hover());
+    if let Some(p) = zone.dnd_hover_payload::<DragRecipient>()
+        && p.window == w.id
+        && p.from != f
+    {
+        let c = theme::colors(ui);
+        ui.painter().rect_stroke(
+            row.response.rect.expand(2.0),
+            6.0,
+            Stroke::new(1.5, c.accent),
+            egui::StrokeKind::Outside,
+        );
+    }
+    if let Some(p) = zone.dnd_release_payload::<DragRecipient>()
+        && p.window == w.id
+        && w.move_recipient(p.from, f, &p.addr)
+    {
+        w.touch();
+    }
     if backspace_on_empty && !w.list(f).is_empty() {
         w.list(f).pop();
         w.touch();
@@ -1109,4 +1163,28 @@ fn bottom_bar(ui: &mut Ui, w: &mut ComposeWindow, presets: &[(Text, DateTime<Utc
 fn compose_max_width(ctx: &egui::Context) -> f32 {
     let w = ctx.content_rect().width();
     if w.is_finite() && w > 0.0 { (w * 0.7).clamp(560.0, 960.0) } else { 900.0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recipients_move_between_fields() {
+        let ident = Identity { name: "Yo".into(), email: "yo@x.mx".into(), signature: None, reply_to: None };
+        let mut cd = ComposeDraft::new(None, ident);
+        cd.draft.to = vec![Mailbox::addr("ana@x.mx"), Mailbox::addr("bob@x.mx")];
+        cd.draft.cc = vec![Mailbox::addr("BOB@x.mx")];
+        let mut w = ComposeWindow::new(1, cd);
+        assert!(w.move_recipient(Field::To, Field::Bcc, "ANA@x.mx"));
+        assert_eq!(w.cd.draft.to.len(), 1);
+        assert_eq!(w.cd.draft.bcc[0].addr, "ana@x.mx");
+        // Ya estaba en CC: solo sale de Para.
+        assert!(w.move_recipient(Field::To, Field::Cc, "bob@x.mx"));
+        assert!(w.cd.draft.to.is_empty());
+        assert_eq!(w.cd.draft.cc.len(), 1);
+        // Mismo campo o dirección que no está: nada.
+        assert!(!w.move_recipient(Field::Cc, Field::Cc, "bob@x.mx"));
+        assert!(!w.move_recipient(Field::To, Field::Cc, "nadie@x.mx"));
+    }
 }
