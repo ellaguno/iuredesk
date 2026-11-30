@@ -95,4 +95,13 @@ fn bar_colors_from_settings() {
     settle(&mut h);
     assert_eq!(h.state().session.prefs.list_color, Some([0xf5, 0xf0, 0xe6]));
     assert_eq!(h.state().session.prefs.reading_color, Some([0x1f, 0x29, 0x37]));
+    // UX-28: el acento se guarda y se aplica al tema (el del kit, ajustado para que se lea).
+    h.get_by_label("Color de acento #10b981").click();
+    settle(&mut h);
+    assert_eq!(h.state().session.prefs.accent_color, Some([0x10, 0xb9, 0x81]));
+    assert_eq!(iurefficient_ui::theme::accent(&h.ctx), Some(egui::Color32::from_rgb(0x10, 0xb9, 0x81)));
+    h.get_by_label("Azul de IureDesk").click();
+    settle(&mut h);
+    assert_eq!(h.state().session.prefs.accent_color, None);
+    assert_eq!(iurefficient_ui::theme::accent(&h.ctx), None);
 }

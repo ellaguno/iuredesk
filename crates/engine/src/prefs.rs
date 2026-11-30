@@ -305,6 +305,9 @@ pub struct Prefs {
     /// UX-27: color de la barra de título integrada (la de la búsqueda); `None` = del tema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titlebar_color: Option<[u8; 3]>,
+    /// UX-28: color de acento (botones principales, selección, enlaces); `None` = el de la marca.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_color: Option<[u8; 3]>,
     /// UX-28: fondo de la lista de correos; `None` = del tema.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_color: Option<[u8; 3]>,
@@ -505,6 +508,7 @@ impl Default for Prefs {
             today_background: Default::default(),
             sidebar_color: None,
             titlebar_color: None,
+            accent_color: None,
             list_color: None,
             reading_color: None,
             microsoft_org: MicrosoftOrg::default(),
@@ -619,6 +623,7 @@ mod tests {
             titlebar_color: Some([0x1e, 0x3a, 0x8a]),
             // UX-28.
             list_color: Some([0xf5, 0xf0, 0xe6]),
+            accent_color: Some([0x10, 0xb9, 0x81]),
             reading_color: Some([0x0f, 0x76, 0x6e]),
             ..Default::default()
         };

@@ -909,6 +909,8 @@ fn appearance(app: &mut DeskApp, ui: &mut Ui, run: &mut Option<String>) {
     ui.add_space(14.0);
     today_background(app, ui);
     ui.add_space(14.0);
+    accent_color(app, ui);
+    ui.add_space(8.0);
     bar_colors(app, ui);
     ui.add_space(14.0);
     section_label(ui, pick("Window", "Ventana"));
@@ -1013,6 +1015,52 @@ fn today_background(app: &mut DeskApp, ui: &mut Ui) {
     if let Some(e) = &app.today.bg.error {
         ui.label(RichText::new(e.get()).color(c.danger));
     }
+}
+
+/// UX-28: color de acento (botón principal, selección, enlaces, foco). El kit lo aclara u
+/// oscurece en cada tema para que se lea; el alto contraste no cambia.
+fn accent_color(app: &mut DeskApp, ui: &mut Ui) {
+    section_label(ui, pick("Accent color", "Color de acento"));
+    let current = app.session.prefs.accent_color;
+    let mut next: Option<Option<[u8; 3]>> = None;
+    ui.horizontal(|ui| {
+        if ui.selectable_label(current.is_none(), pick("IureDesk blue", "Azul de IureDesk")).clicked() {
+            next = Some(None);
+        }
+        for c in iuredesk_engine::Session::ACCOUNT_PALETTE {
+            let [_, r, g, b] = c.to_be_bytes();
+            let sw = [r, g, b];
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+            ui.painter().circle_filled(rect.center(), 9.0, egui::Color32::from_rgb(r, g, b));
+            if current == Some(sw) {
+                ui.painter().circle_stroke(rect.center(), 10.5, egui::Stroke::new(2.0, theme::colors(ui).text));
+            }
+            let name = format!("{} #{r:02x}{g:02x}{b:02x}", pick("Accent color", "Color de acento"));
+            crate::widgets::named(&resp, egui::Role::Button, &name);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                next = Some(Some(sw));
+            }
+        }
+        let mut v = current.unwrap_or([0x1d, 0x58, 0xd0]);
+        let r = ui.color_edit_button_srgb(&mut v).on_hover_text(pick("Another color…", "Otro color…"));
+        crate::widgets::named(&r, egui::Role::Button, pick("Another accent color", "Otro color de acento"));
+        if r.changed() {
+            next = Some(Some(v));
+        }
+    });
+    if let Some(n) = next {
+        app.session.prefs.accent_color = n;
+        app.session.save_prefs();
+        let ctx = ui.ctx().clone();
+        app.apply_style(&ctx, false);
+    }
+    muted(
+        ui,
+        pick(
+            "Buttons, selection, links and focus. It's lightened or darkened in each theme so it always reads well.",
+            "Botones, selección, enlaces y foco. Se aclara u oscurece en cada tema para que siempre se lea.",
+        ),
+    );
 }
 
 /// UX-27: color de la barra lateral y de la barra de título (o los del tema). El texto de encima

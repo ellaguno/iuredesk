@@ -942,6 +942,11 @@ impl DeskApp {
 
     /// Aplica tema y densidad si cambiaron en las preferencias.
     pub(crate) fn apply_style(&mut self, ctx: &Context, force: bool) {
+        // UX-28: acento propio (el kit lo ajusta a cada tema para que se lea). Si cambia, el tema
+        // se vuelve a aplicar y con él las fuentes (el tema reinicia los estilos de texto).
+        let accent = self.session.prefs.accent_color.map(|[r, g, b]| egui::Color32::from_rgb(r, g, b));
+        let force = force || theme::accent(ctx) != accent;
+        theme::set_accent(ctx, accent);
         let want = (self.session.prefs.theme, self.session.prefs.density);
         if force || self.applied != Some(want) {
             theme::apply(ctx, kit_theme(want.0), kit_density(want.1));
