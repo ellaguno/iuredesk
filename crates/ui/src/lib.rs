@@ -15,6 +15,7 @@
 mod app;
 mod assistant;
 mod attach_ui;
+mod avatars;
 mod calendar;
 mod compose;
 mod contact_editor;

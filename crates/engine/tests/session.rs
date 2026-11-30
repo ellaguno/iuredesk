@@ -269,6 +269,21 @@ fn muted_conversation_skips_the_inbox() {
 }
 
 #[test]
+fn contact_photo_for_an_address() {
+    // UX-28: la foto de la libreta para el avatar, por dirección (sin distinguir mayúsculas).
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    let mut c = s.contacts().iter().find(|c| !c.emails.is_empty()).cloned().unwrap();
+    let addr = c.emails[0].value.clone();
+    assert_eq!(s.photo_for(&addr), None);
+    let h = s.store().blobs().put(b"\x89PNG foto").unwrap();
+    c.photo = Some(h);
+    s.save_contact_edit(c).unwrap();
+    assert_eq!(s.photo_for(&addr.to_uppercase()), Some(h));
+    assert_eq!(s.photo_for("nadie@example.invalid"), None);
+}
+
+#[test]
 fn account_colors() {
     // UX-28: cada cuenta con su color (de la paleta por orden, o el elegido), y solo las vistas
     // de varias cuentas piden la franja.

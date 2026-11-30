@@ -33,6 +33,12 @@ impl Session {
         self.contacts().iter().find(|c| c.emails.iter().any(|e| e.value.trim().eq_ignore_ascii_case(addr))).cloned()
     }
 
+    /// UX-28: foto de la libreta para esta dirección (para el avatar).
+    pub fn photo_for(&mut self, addr: &str) -> Option<iuredesk_model::BlobHash> {
+        let _ = self.contacts();
+        self.photo_index.get(&addr.trim().to_lowercase()).copied()
+    }
+
     /// Remitente del mensaje abierto.
     pub fn focused_sender(&mut self) -> Option<String> {
         let id = self.focused?;

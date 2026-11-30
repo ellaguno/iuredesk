@@ -150,6 +150,8 @@ pub struct DeskApp {
     pub(crate) opened: crate::opened::OpenedUi,
     /// UX-3: adjuntos (abrir con el sistema, guardar, miniaturas).
     pub(crate) attach: crate::attach_ui::AttachUi,
+    /// UX-28: fotos de los contactos para los avatares.
+    pub(crate) avatars: crate::avatars::Avatars,
 }
 
 impl DeskApp {
@@ -209,6 +211,7 @@ impl DeskApp {
             diag: Default::default(),
             opened: Default::default(),
             attach,
+            avatars: Default::default(),
         };
         if let Some(m) = app.options.mailto.clone()
             && let Some(d) = app.session.compose_mailto(&m)
@@ -639,6 +642,7 @@ impl DeskApp {
             && self.opened.pending() == 0
             && self.session.is_idle()
             && !self.html.pending()
+            && !self.avatars.busy()
             && !self.note_preview.pending()
             && !self.note_preview.diagrams.busy()
             && !self.chat_preview.pending()

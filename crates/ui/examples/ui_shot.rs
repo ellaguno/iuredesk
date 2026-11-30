@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p iuredesk-ui --example ui_shot -- /tmp/shot.png [--dark] [--density dense|compact|comfortable]
 //!  [--module today|mail|calendar|contacts|notes|tasks|assistant|onboarding|provider|manual|duplicate] [--at HH:MM] [--palette[=texto]]
-//!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--lang en|es] [--size 1440x900] [--ppp 1]
+//!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--contact-photos] [--lang en|es] [--size 1440x900] [--ppp 1]
 //!  [--ai reading|datascope|compose|triage|chat|minutes|panel] [--weather] [--today-edit] [--no-ai] [--import]
 //!  [--native-decorations | --chrome adwaita|windows|macos] [--hc] [--crop-height N]
 //!  [--reader] [--focus] [--context-collapsed] [--strip] [--attachments [--attachments-menu]] [--emoji]
@@ -511,6 +511,28 @@ fn main() -> Result<(), String> {
             }
         }
         app.demo_compose();
+    }
+    // UX-28: `--contact-photos`: fotos de prueba (degradados) para la mitad de los contactos.
+    if args.iter().any(|a| a == "--contact-photos") {
+        let contacts: Vec<_> = app.session.contacts().iter().filter(|c| !c.emails.is_empty()).cloned().collect();
+        for (k, mut c) in contacts.into_iter().enumerate().filter(|(k, _)| k % 2 == 0) {
+            let base = [(40 + 37 * k % 200) as u8, 120, (220usize.saturating_sub(13 * k) % 256) as u8];
+            let img = image::RgbaImage::from_fn(160, 120, |x, y| {
+                image::Rgba([
+                    base[0].saturating_add((x / 4) as u8),
+                    base[1].saturating_add((y / 3) as u8),
+                    base[2],
+                    255,
+                ])
+            });
+            let mut png = Vec::new();
+            let _ = image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+            if let Ok(h) = app.session.store().blobs().put(&png) {
+                c.photo = Some(h);
+                let _ = app.session.save_contact_edit(c);
+            }
+        }
     }
     if args.iter().any(|a| a == "--send-warning") {
         app.demo_send_warning();

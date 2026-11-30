@@ -436,6 +436,8 @@ pub struct Session {
     /// «Agregar buzón compartido» en curso o con su último fallo (F8.1).
     pub shared_add: Option<shared::SharedMailboxAdd>,
     contacts_cache: Option<Vec<Contact>>,
+    /// UX-28: dirección (minúsculas) → foto del contacto; se rehace con `contacts_cache`.
+    photo_index: HashMap<String, iuredesk_model::BlobHash>,
     /// Contactos seleccionados en la lista.
     contact_selection: Vec<iuredesk_model::ContactId>,
     /// Nota enfocada (F7.1).
@@ -536,6 +538,7 @@ impl Session {
             wizard: None,
             shared_add: None,
             contacts_cache: None,
+            photo_index: HashMap::new(),
             contact_selection: Vec::new(),
             note_focus: None,
             notes_available: true,
@@ -2215,6 +2218,12 @@ impl Session {
                 all.extend(self.store.contacts(b.id).unwrap_or_default());
             }
             all.sort_by_key(|c| crate::sort_key(&c.full_name));
+            self.photo_index = all
+                .iter()
+                .filter_map(|c| c.photo.map(|p| (c, p)))
+                .flat_map(|(c, p)| c.emails.iter().map(move |e| (e.value.trim().to_lowercase(), p)))
+                .filter(|(e, _)| !e.is_empty())
+                .collect();
             self.contacts_cache = Some(all);
         }
         self.contacts_cache.as_deref().unwrap_or(&[])

@@ -140,6 +140,9 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
             app.pim.contact_list.selection.select_only(0, ct.id.get());
         }
         let selected = app.pim.contact;
+        // UX-28: fotos de la libreta para los avatares (se piden fuera de la lista).
+        let store = std::sync::Arc::clone(app.session.store());
+        let avatars = &mut app.avatars;
         let shown_k = shown.clone();
         let all_k = all.clone();
         // Deja sitio al pie para «Mostrar contactos vacíos (N)».
@@ -160,12 +163,14 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
                     let Some(ct) = shown.get(row.index).and_then(|&k| all.get(k)) else { return };
                     let col = *row.colors();
                     let r = row.rect;
-                    iurefficient_ui::widgets::avatar::paint_avatar(
+                    let photo = ct.photo.and_then(|h| avatars.get(&ctx, &store, h));
+                    crate::avatars::paint(
                         row.painter(),
                         pos2(r.left() + 24.0, r.center().y),
                         30.0,
                         &ct.full_name,
                         ct.primary_email().unwrap_or(""),
+                        photo.as_ref(),
                     );
                     let x = r.left() + 48.0;
                     let l1 = Rect::from_min_max(pos2(x, r.top() + 4.0), pos2(r.right() - 8.0, r.center().y + 1.0));

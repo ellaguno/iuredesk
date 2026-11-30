@@ -1228,7 +1228,7 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
     } else {
         HashMap::new()
     };
-    let DeskApp { session, mail, panes, .. } = app;
+    let DeskApp { session, mail, panes, avatars, .. } = app;
     let rows_for_key = std::sync::Arc::clone(&rows);
     let key_of = move |i: usize| rows_for_key.get(i).map_or(u64::MAX - i as u64, |r| r.id.get());
     // Casillas: seleccionar varios sin teclas (Ctrl/Mayús+clic y Ctrl+A también sirven).
@@ -1333,12 +1333,16 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
         let mut left = r.left() + 14.0;
         if density == DensityPref::Comfortable {
             let center = pos2(left + 17.0, r.center().y);
-            iurefficient_ui::widgets::avatar::paint_avatar(
+            let addr = env.from.first().map(|m| m.addr.as_str()).unwrap_or("");
+            // UX-28: la foto del contacto si la libreta la trae.
+            let photo = session.photo_for(addr).and_then(|h| avatars.get(&ctx, session.store(), h));
+            crate::avatars::paint(
                 row.painter(),
                 center,
                 34.0,
                 env.from.first().and_then(|m| m.name.as_deref()).unwrap_or(""),
-                env.from.first().map(|m| m.addr.as_str()).unwrap_or(""),
+                addr,
+                photo.as_ref(),
             );
             left += 46.0;
         }
