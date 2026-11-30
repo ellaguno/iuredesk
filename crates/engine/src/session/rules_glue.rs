@@ -70,6 +70,8 @@ pub(crate) fn handles(base: &str) -> bool {
             | "app.vacation"
             | "app.labels"
             | "mail.label"
+            | "mail.mute"
+            | "mail.unmute"
     )
 }
 
@@ -87,6 +89,7 @@ pub(crate) fn needs_target(base: &str) -> bool {
             | "mail.unsubscribe"
             | "mail.always_category"
             | "mail.label"
+            | "mail.mute"
     )
 }
 
@@ -187,6 +190,8 @@ pub(crate) enum RulesUndo {
         rule: Box<Rule>,
     },
     Followup(MessageId),
+    /// UX-28: las conversaciones silenciadas como estaban.
+    Muted(Box<iuredesk_rules::MuteBook>),
 }
 
 /// Dónde corre una regla.
@@ -244,6 +249,10 @@ pub(crate) struct RulesState {
     compiled: CompiledRules,
     snoozes: SnoozeBook,
     followups: FollowUpBook,
+    /// UX-28: conversaciones silenciadas.
+    muted: iuredesk_rules::MuteBook,
+    /// Último «¿está silenciado?» (lo pregunta la barra del lector en cada cuadro).
+    muted_last: std::cell::Cell<Option<(MessageId, bool)>>,
     due_followups: Vec<FollowUp>,
     last_followup_check: Option<Instant>,
     log: SendLog,
@@ -290,6 +299,8 @@ impl Default for RulesState {
             compiled: CompiledRules::default(),
             snoozes: SnoozeBook::default(),
             followups: FollowUpBook::default(),
+            muted: iuredesk_rules::MuteBook::default(),
+            muted_last: std::cell::Cell::new(None),
             due_followups: Vec::new(),
             last_followup_check: None,
             log: SendLog::default(),
@@ -333,6 +344,7 @@ impl Session {
         r.compiled = CompiledRules::new(&r.book.rules);
         r.snoozes = SnoozeBook::load(&self.store);
         r.followups = FollowUpBook::load(&self.store);
+        r.muted = iuredesk_rules::MuteBook::load(&self.store);
         r.log = SendLog::load(&self.store);
         r.focus_known = book::load(&self.store, FOCUS_KEY).unwrap_or_default();
         r.focus_cache = r.focus_known.iter().map(|(id, f)| (MessageId(*id), *f)).collect();
@@ -571,6 +583,11 @@ impl Session {
                 self.rules.followups.remove(id);
                 let _ = self.rules.followups.save(&self.store);
             }
+            RulesUndo::Muted(book) => {
+                self.rules.muted = *book;
+                self.rules.muted_last.set(None);
+                let _ = self.rules.muted.save(&self.store);
+            }
         }
         Ok(())
     }
@@ -580,7 +597,7 @@ impl Session {
     /// ¿Retener el aviso de correo nuevo hasta aplicar reglas y Enfocados/Otros?
     pub(crate) fn rules_hold_newmail(&mut self, account: AccountId, count: usize, sample: Vec<NewMailSample>) -> bool {
         self.rules_ensure();
-        if self.rules.compiled.is_empty() && !self.rules.book.categories.enabled {
+        if self.rules.compiled.is_empty() && !self.rules.book.categories.enabled && self.rules.muted.is_empty() {
             return false;
         }
         self.rules.held.push(Held { account, count, sample, since: Instant::now() });
@@ -621,8 +638,20 @@ impl Session {
         let mut loud: HashSet<MessageId> = HashSet::new();
         let mut sends: Vec<(AccountId, iuredesk_compose::Draft, Bi)> = Vec::new();
         let mut kick = false;
+        // UX-28: lo que llega a la bandeja de entrada de una conversación silenciada.
+        let mut muted: Vec<MessageId> = Vec::new();
         for id in ids.iter().copied().take(MAX_ARRIVAL) {
             let Ok(Some(env)) = self.store.get_envelope(id) else { continue };
+            if !self.rules.muted.is_empty()
+                && self.folder(env.folder).is_some_and(|f| f.role == FolderRole::Inbox)
+                && let Some(pos) = self.rules.muted.find(&env)
+            {
+                self.rules.muted.extend(pos, &env);
+                self.rules.muted_last.set(None);
+                quiet.insert(id);
+                muted.push(id);
+                continue;
+            }
             let mut facts = self.rules_facts(env);
             facts.known_sender = signals.contacts.contains(&facts.sender());
             let hint = self.category_hint(account, id);
@@ -690,6 +719,10 @@ impl Session {
         self.rules.log = log;
         let _ = self.rules.log.save(&self.store);
         self.save_focus_known();
+        if !muted.is_empty() {
+            self.settle_muted(&muted);
+            kick = true;
+        }
         for (acc, draft, what) in sends {
             self.queue_auto(acc, draft, what);
         }
@@ -1501,6 +1534,105 @@ impl Session {
         Ok(Outcome::Notice(Notice { kind: NoticeKind::Success, text, undo: true, secs: None }))
     }
 
+    /// UX-28: marca como leído y archiva lo que llegó a conversaciones silenciadas (sin deshacer:
+    /// no lo hizo quien usa la app ahora) y guarda lo aprendido de ellas.
+    fn settle_muted(&mut self, ids: &[MessageId]) {
+        for &id in ids {
+            let Some(env) = self.envelope(id).cloned() else { continue };
+            if !env.flags.seen {
+                let mut f = env.flags;
+                f.seen = true;
+                if self.apply_flags(id, env.account, f).is_ok() {
+                    self.refresh_envelope(id);
+                }
+            }
+        }
+        if let Err(e) = self.move_with(ids, |s, acc| s.role_folder(acc, FolderRole::Archive)) {
+            self.notices.push(Notice::error(e.text()));
+        }
+        let _ = self.rules.muted.save(&self.store);
+    }
+
+    /// UX-28: ¿el mensaje es de una conversación silenciada?
+    pub fn is_muted(&mut self, id: MessageId) -> bool {
+        self.rules_ensure();
+        if self.rules.muted.is_empty() {
+            return false;
+        }
+        if let Some((last, yes)) = self.rules.muted_last.get()
+            && last == id
+        {
+            return yes;
+        }
+        let Some(env) = self.envelope(id).cloned() else { return false };
+        let yes = self.rules.muted.find(&env).is_some();
+        self.rules.muted_last.set(Some((id, yes)));
+        yes
+    }
+
+    /// UX-28: `mail.mute`: silencia las conversaciones elegidas y las archiva (con deshacer).
+    fn mute_selected(&mut self) -> Result<Outcome> {
+        self.rules_ensure();
+        let ids = self.targets();
+        let before = self.rules.muted.clone();
+        let now = self.now();
+        // Cada conversación completa (también lo que no está en esta vista), o el mensaje solo.
+        let mut done: HashSet<MessageId> = HashSet::new();
+        let mut any = false;
+        for id in ids.iter().copied().take(MAX_ARRIVAL) {
+            if done.contains(&id) {
+                continue;
+            }
+            let Some(env) = self.envelope(id).cloned() else { continue };
+            let members = match env.thread {
+                Some(t) => self.store.thread_envelopes(t).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let members = if members.is_empty() { vec![env] } else { members };
+            done.extend(members.iter().map(|m| m.id));
+            any |= self.rules.muted.mute(&members, now);
+        }
+        if !any {
+            return Ok(Outcome::Notice(Notice::info(
+                "This message can't be muted: it has no Message-ID to recognize its replies.",
+                "Este mensaje no se puede silenciar: no tiene Message-ID para reconocer sus respuestas.",
+            )));
+        }
+        self.rules.muted_last.set(None);
+        let _ = self.rules.muted.save(&self.store);
+        let (_, mut steps) = self.move_with(&ids, |s, acc| s.role_folder(acc, FolderRole::Archive))?;
+        steps.insert(0, (Inverse::Rules(Box::new(RulesUndo::Muted(Box::new(before)))), None));
+        let text = Text::new(
+            "Conversation muted: new replies go straight to the archive, without notifying you",
+            "Conversación silenciada: lo que llegue irá directo al archivo, sin avisarte",
+        );
+        self.push_undo(text.clone(), steps);
+        self.after_removal(&ids);
+        Ok(Outcome::Notice(Notice { kind: NoticeKind::Success, text, undo: true, secs: None }))
+    }
+
+    /// UX-28: `mail.unmute`: deja de silenciar la conversación del mensaje abierto.
+    fn unmute_focused(&mut self) -> Result<Outcome> {
+        self.rules_ensure();
+        let id = self.focused.ok_or(EngineError::NoSelection)?;
+        let env = self.envelope(id).cloned().ok_or(EngineError::NoSelection)?;
+        let before = self.rules.muted.clone();
+        self.rules.muted_last.set(None);
+        if self.rules.muted.unmute(&env).is_none() {
+            return Ok(Outcome::Notice(Notice::info(
+                "This conversation isn't muted.",
+                "Esta conversación no está silenciada.",
+            )));
+        }
+        let _ = self.rules.muted.save(&self.store);
+        let text = Text::new(
+            "Conversation unmuted: new replies will reach your inbox again",
+            "Conversación sin silenciar: lo que llegue volverá a tu bandeja de entrada",
+        );
+        self.push_undo(text.clone(), vec![(Inverse::Rules(Box::new(RulesUndo::Muted(Box::new(before)))), None)]);
+        Ok(Outcome::Notice(Notice { kind: NoticeKind::Success, text, undo: true, secs: None }))
+    }
+
     /// Seguimientos vencidos sin respuesta (para «Hoy»).
     pub fn due_followups(&self) -> &[FollowUp] {
         &self.rules.due_followups
@@ -1893,6 +2025,8 @@ impl Session {
                 None => Ok(Outcome::Rules("snooze".into())),
             },
             "mail.unsnooze" => self.unsnooze_selected(),
+            "mail.mute" => self.mute_selected(),
+            "mail.unmute" => self.unmute_focused(),
             "mail.followup" => match arg.and_then(|a| a.parse::<u32>().ok()) {
                 Some(d) => self.follow_up(d),
                 None => Ok(Outcome::Rules("followup".into())),

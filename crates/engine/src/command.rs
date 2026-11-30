@@ -201,6 +201,23 @@ pub const COMMANDS: &[CommandSpec] = &[
         Group::Mail,
         "select sender person seleccionar remitente persona todos",
     ),
+    // UX-28: silenciar una conversación, como en Gmail.
+    c(
+        "mail.mute",
+        "Mute conversation",
+        "Silenciar conversación",
+        "bell",
+        Group::Mail,
+        "mute ignore silence thread conversation noisy silenciar ignorar conversacion hilo",
+    ),
+    c(
+        "mail.unmute",
+        "Unmute conversation",
+        "Dejar de silenciar",
+        "bell",
+        Group::Mail,
+        "unmute silence thread conversation quitar silencio conversacion hilo",
+    ),
     // UX-28: «limpiar remitente», como el Barrido de Outlook.
     c(
         "mail.sweep_sender",

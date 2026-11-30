@@ -1647,6 +1647,11 @@ fn message_menu(app: &mut DeskApp, resp: &egui::Response) {
     let ctx = resp.ctx.clone();
     let mut chosen: Option<&'static str> = None;
     let snooze = app.session.snooze_menu();
+    // UX-28: «Silenciar» o «Dejar de silenciar», según la conversación del abierto.
+    let mute = match app.session.focused() {
+        Some(m) if app.session.is_muted(m) => ("mail.unmute", "Unmute conversation", "Dejar de silenciar"),
+        _ => ("mail.mute", "Mute conversation", "Silenciar conversación"),
+    };
     let snoozed = app.session.focused().is_some_and(|m| app.session.is_snoozed(m));
     let mut extra: Option<String> = None;
     let project = app.suite.hub.installed(iuredesk_engine::iuredesk_integrations::SisterApp::Project);
@@ -1670,6 +1675,10 @@ fn message_menu(app: &mut DeskApp, resp: &egui::Response) {
                 chosen = Some(id);
                 ui.close();
             }
+        }
+        if icons::menu_item(ui, Some(Icon::Bell), pick(mute.1, mute.2)).clicked() {
+            chosen = Some(mute.0);
+            ui.close();
         }
         if project
             && icons::menu_item(ui, Some(Icon::Gantt), pick("Task in a project…", "Tarea en un proyecto…")).clicked()
@@ -1871,6 +1880,11 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
     };
     let mut fire: Option<&'static str> = None;
     let snooze = app.session.snooze_menu();
+    // UX-28: «Silenciar» o «Dejar de silenciar», según la conversación del abierto.
+    let mute = match app.session.focused() {
+        Some(m) if app.session.is_muted(m) => ("mail.unmute", "Unmute conversation", "Dejar de silenciar"),
+        _ => ("mail.mute", "Mute conversation", "Silenciar conversación"),
+    };
     let snoozed = app.session.focused().is_some_and(|m| app.session.is_snoozed(m));
     let draft = app.session.focused().is_some_and(|m| app.session.is_draft(m));
     let mut extra: Option<String> = None;
@@ -1931,6 +1945,10 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
                     fire = Some(id);
                     ui.close();
                 }
+            }
+            if icons::menu_item(ui, Some(Icon::Bell), pick(mute.1, mute.2)).clicked() {
+                fire = Some(mute.0);
+                ui.close();
             }
             if project
                 && icons::menu_item(ui, Some(Icon::Gantt), pick("Task in a project…", "Tarea en un proyecto…"))

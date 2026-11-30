@@ -1246,6 +1246,8 @@ impl Session {
                 self.focused.is_some()
             }
             "mail.copy_link" => self.focused.is_some(),
+            "mail.unmute" => self.focused.is_some(),
+
             "mail.edit_draft" => self.focused.is_some_and(|m| self.is_draft(m)),
             "mail.from_sender" | "mail.select_sender" | "mail.sweep_sender" => {
                 id.contains(':') || self.focused.is_some()

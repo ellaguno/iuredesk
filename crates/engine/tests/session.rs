@@ -205,6 +205,70 @@ fn every_command_runs_or_explains() {
 }
 
 #[test]
+fn muted_conversation_skips_the_inbox() {
+    // UX-28: «Silenciar» archiva la conversación; lo que llegue después se marca leído, va al
+    // archivo y no avisa. «Dejar de silenciar» y «Deshacer».
+    use iuredesk_engine::iuredesk_sync::{NewMailSample, SyncEvent};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    let acct = s.account_labels()[0].id;
+    let ids: Vec<MessageId> = s.rows().iter().map(|r| r.id).collect();
+    let (id, msgid) = ids
+        .iter()
+        .find_map(|id| s.store().get_envelope(*id).unwrap().and_then(|e| e.message_id.map(|m| (*id, m))))
+        .unwrap();
+    let inbox = folder_of(&s, id);
+    select(&mut s, id);
+    let out = s.run("mail.mute").unwrap();
+    assert!(matches!(out, Outcome::Notice(ref n) if n.undo));
+    settle(&mut s);
+    assert!(!s.rows().iter().any(|r| r.id == id), "se archivó");
+    assert!(s.is_muted(id));
+
+    // Llega una respuesta a la bandeja de entrada.
+    let reply = iuredesk_model::MessageEnvelope {
+        account: acct,
+        folder: inbox,
+        message_id: Some("<respuesta-ruidosa@x.example>".into()),
+        in_reply_to: Some(format!("<{msgid}>")),
+        from: vec![iuredesk_model::Mailbox::addr("alguien@x.example")],
+        subject: "Re: algo".into(),
+        date: Utc::now(),
+        ..Default::default()
+    };
+    let new = s.store().put_message(reply, b"Subject: Re: algo\r\n\r\nx").unwrap();
+    let ev = s.feed_sync_event(SyncEvent::NewMail {
+        account: acct,
+        count: 1,
+        sample: vec![NewMailSample { message: new, from: "alguien".into(), subject: "Re: algo".into() }],
+    });
+    assert!(ev.is_empty(), "el aviso espera a que lleguen");
+    let ev = s.feed_sync_event(SyncEvent::Arrived { account: acct, folder: inbox, messages: vec![new] });
+    assert!(!ev.iter().any(|e| matches!(e, Event::NewMail { .. })), "no avisa");
+    settle(&mut s);
+    let env = s.store().get_envelope(new).unwrap().unwrap();
+    assert!(env.flags.seen);
+    assert_ne!(env.folder, inbox);
+    assert!(s.is_muted(new));
+
+    // Dejar de silenciar y deshacer.
+    s.set_selection(vec![new], Some(new));
+    s.run("mail.unmute").unwrap();
+    assert!(!s.is_muted(new));
+    s.run("undo").unwrap();
+    assert!(s.is_muted(new));
+    // Deshacer «Silenciar» devuelve la conversación y quita el silencio.
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut s2 = session(dir2.path(), false);
+    select(&mut s2, id);
+    s2.run("mail.mute").unwrap();
+    s2.run("undo").unwrap();
+    settle(&mut s2);
+    assert!(!s2.is_muted(id));
+    assert!(s2.rows().iter().any(|r| r.id == id));
+}
+
+#[test]
 fn sweep_sender_keeps_the_latest() {
     // UX-28: «Limpiar remitente» archiva todo lo de esa persona en la lista menos el último, con deshacer.
     let dir = tempfile::tempdir().unwrap();
