@@ -30,6 +30,8 @@ pub(crate) enum Action {
     Messages(String),
     /// Seleccionar sus correos en la lista actual.
     Select(String),
+    /// UX-28: archivar sus correos de la lista actual menos el último.
+    Sweep(String),
     /// Agregarla a Contactos.
     AddContact(Mailbox),
     /// Editar su contacto.
@@ -268,6 +270,14 @@ pub(crate) fn sender_items(ui: &mut Ui, m: &Mailbox, out: &mut Option<Action>) {
             format!("{} {who}", pick("Select all from", "Seleccionar todos los de")),
             Action::Select(m.addr.clone()),
         ),
+        (
+            Icon::Archive,
+            format!(
+                "{} {who}",
+                pick("Clean up: archive all but the latest from", "Limpiar: archivar todo menos el último de")
+            ),
+            Action::Sweep(m.addr.clone()),
+        ),
         (Icon::Mail, format!("{} {}", pick("Copy", "Copiar"), m.addr), Action::Copy(m.addr.clone())),
     ];
     for (ic, label, a) in items {
@@ -351,6 +361,7 @@ pub(crate) fn apply(app: &mut DeskApp, ctx: &egui::Context, a: Action) {
             app.mail.search = app.session.search_query().to_string();
         }
         Action::Select(addr) => app.run(ctx, &format!("mail.select_sender:{addr}")),
+        Action::Sweep(addr) => app.run(ctx, &format!("mail.sweep_sender:{addr}")),
         Action::AddContact(m) => crate::contact_editor::open_new_with(app, &m),
         Action::EditContact(id) => crate::contact_editor::open(app, id),
     }

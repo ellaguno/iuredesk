@@ -102,6 +102,51 @@ impl Session {
         }))
     }
 
+    /// UX-28: `mail.sweep_sender[:dirección]` («limpiar remitente», como el Barrido de Outlook):
+    /// archiva los correos de esa persona en la lista actual menos el más reciente, con deshacer.
+    /// En conversaciones se lleva cada conversación entera, como «Archivar».
+    pub(crate) fn run_sweep_sender(&mut self, arg: Option<&str>) -> Result<Outcome> {
+        let Some(addr) = self.person_arg(arg) else {
+            return Ok(Outcome::Notice(Notice::info(
+                "Open a message or give an email address.",
+                "Abre un mensaje o indica una dirección de correo.",
+            )));
+        };
+        let mut ids = self.rows_from_sender(&addr);
+        let newest = ids.iter().copied().max_by_key(|id| self.envelope(*id).map(|e| e.date));
+        ids.retain(|id| Some(*id) != newest);
+        if ids.is_empty() {
+            return Ok(Outcome::Notice(Notice::info(
+                format!("Only the latest message from {addr} is here; nothing to clean up."),
+                format!("Aquí solo está el último correo de {addr}; no hay nada que limpiar."),
+            )));
+        }
+        // Las conversaciones como las ve «Archivar», sin tocar la selección de quien usa la lista.
+        let (selection, focused) = (std::mem::replace(&mut self.selection, ids), self.focused.take());
+        let mut targets = self.targets();
+        (self.selection, self.focused) = (selection, focused);
+        if let Some(keep) = newest {
+            targets.retain(|id| *id != keep);
+        }
+        let (n, steps) = self.move_with(&targets, |s, acc| s.role_folder(acc, iuredesk_model::FolderRole::Archive))?;
+        if n == 0 {
+            return Ok(Outcome::Notice(Notice::error(crate::Text::new(
+                "This account has no archive folder.",
+                "Esta cuenta no tiene carpeta de archivo.",
+            ))));
+        }
+        let text = crate::Text::new(
+            format!("{n} messages from {addr} archived; the latest one stays"),
+            format!("{n} correos de {addr} archivados; el último se queda"),
+        );
+        self.push_undo(text.clone(), steps);
+        // Lo seleccionado o abierto que no se fue se queda como estaba.
+        self.selection.retain(|id| !targets.contains(id));
+        self.focused = self.focused.filter(|id| !targets.contains(id));
+        self.rebuild_rows();
+        Ok(Outcome::Notice(Notice { kind: super::NoticeKind::Success, text, undo: true, secs: None }))
+    }
+
     /// UX-25: selección por criterio (`mail.select.all`, `none`, `read`, `unread`, `flagged`,
     /// `unflagged`), como el desplegable de Gmail. «Ninguno» quita la selección.
     pub(crate) fn run_select_where(&mut self, what: &str) -> Result<Outcome> {

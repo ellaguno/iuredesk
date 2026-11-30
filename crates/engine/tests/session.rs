@@ -205,6 +205,35 @@ fn every_command_runs_or_explains() {
 }
 
 #[test]
+fn sweep_sender_keeps_the_latest() {
+    // UX-28: «Limpiar remitente» archiva todo lo de esa persona en la lista menos el último, con deshacer.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    let ids: Vec<MessageId> = s.rows().iter().map(|r| r.id).collect();
+    let mut by: std::collections::HashMap<String, Vec<MessageId>> = std::collections::HashMap::new();
+    for id in &ids {
+        let a = s.envelope(*id).unwrap().from[0].addr.to_lowercase();
+        by.entry(a).or_default().push(*id);
+    }
+    let (addr, mine) = by.into_iter().max_by_key(|(_, v)| v.len()).unwrap();
+    assert!(mine.len() > 1);
+    let newest = *mine.iter().max_by_key(|id| s.envelope(**id).unwrap().date).unwrap();
+    let other = *ids.iter().find(|id| !mine.contains(id)).unwrap();
+    select(&mut s, other);
+    let out = s.run(&format!("mail.sweep_sender:{addr}")).unwrap();
+    assert!(matches!(out, Outcome::Notice(ref n) if n.undo));
+    settle(&mut s);
+    assert_eq!(s.rows_from_sender(&addr), vec![newest]);
+    assert_eq!(s.focused(), Some(other), "lo abierto no cambia");
+    // Otra vez: ya no hay nada que limpiar.
+    assert!(matches!(s.run(&format!("mail.sweep_sender:{addr}")).unwrap(), Outcome::Notice(ref n) if !n.undo));
+    s.run("undo").unwrap();
+    settle(&mut s);
+    assert_eq!(s.rows_from_sender(&addr).len(), mine.len());
+    assert!(matches!(s.run("mail.sweep_sender:no es correo").unwrap(), Outcome::Notice(_)));
+}
+
+#[test]
 fn messages_and_selection_from_a_sender() {
     // UX-24: «Ver sus correos» y «Seleccionar sus correos» desde la tarjeta de la persona.
     let dir = tempfile::tempdir().unwrap();

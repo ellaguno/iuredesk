@@ -201,6 +201,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         Group::Mail,
         "select sender person seleccionar remitente persona todos",
     ),
+    // UX-28: «limpiar remitente», como el Barrido de Outlook.
+    c(
+        "mail.sweep_sender",
+        "Clean up sender (archive all but the latest)",
+        "Limpiar remitente (archivar todo menos el último)",
+        "archive",
+        Group::Mail,
+        "sweep clean up sender newsletter archive old barrido limpiar remitente boletin archivar viejos",
+    ),
     // UX-26: atajos de Gmail que faltaban.
     c("mail.next", "Next message", "Mensaje siguiente", "chevron-down", Group::Mail, "next down siguiente abajo j"),
     c("mail.prev", "Previous message", "Mensaje anterior", "chevron-up", Group::Mail, "previous up anterior arriba k"),

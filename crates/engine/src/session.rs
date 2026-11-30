@@ -1247,7 +1247,9 @@ impl Session {
             }
             "mail.copy_link" => self.focused.is_some(),
             "mail.edit_draft" => self.focused.is_some_and(|m| self.is_draft(m)),
-            "mail.from_sender" | "mail.select_sender" => id.contains(':') || self.focused.is_some(),
+            "mail.from_sender" | "mail.select_sender" | "mail.sweep_sender" => {
+                id.contains(':') || self.focused.is_some()
+            }
             "mail.spam" => self.has_target(),
             b if (b == "nav.notes" || b.starts_with("notes.")) && !self.notes_available => false,
             "nav.files" if !self.files_available => false,
@@ -1351,6 +1353,7 @@ impl Session {
             "mail.back_to_list" | "mail.toggle_select" | "help.shortcuts" => Ok(Outcome::View(base.to_string())),
             b if b.starts_with("mail.select.") => self.run_select_where(b.trim_start_matches("mail.select.")),
             "mail.select_sender" => self.run_select_sender(arg),
+            "mail.sweep_sender" => self.run_sweep_sender(arg),
             "mail.new_folder" | "mail.rename_folder" | "mail.delete_folder" => self.run_folder_command(base, arg),
             "mail.toggle_account_visible" => {
                 let Some(a) = arg.and_then(|a| a.trim_start_matches("acct:").parse::<u64>().ok()).map(AccountId) else {
