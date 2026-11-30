@@ -267,6 +267,9 @@ pub struct Prefs {
     /// y sus correos no salen en las vistas de todas las cuentas ni en las búsquedas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_accounts: Vec<u64>,
+    /// UX-28: color elegido por cuenta (`0xRRGGBB`); las demás toman el de la paleta según su orden.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub account_colors: std::collections::BTreeMap<u64, u32>,
     /// UX-18: columnas del correo plegadas a un riel (cuentas y carpetas, lista, lectura).
     #[serde(default)]
     pub folders_collapsed: bool,
@@ -505,6 +508,7 @@ impl Default for Prefs {
             reading_zoom_pct: default_reading_zoom(),
             context_collapsed: false,
             hidden_accounts: Vec::new(),
+            account_colors: std::collections::BTreeMap::new(),
             folders_collapsed: false,
             list_collapsed: false,
             reading_collapsed: false,

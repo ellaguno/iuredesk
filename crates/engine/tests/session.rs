@@ -269,6 +269,34 @@ fn muted_conversation_skips_the_inbox() {
 }
 
 #[test]
+fn account_colors() {
+    // UX-28: cada cuenta con su color (de la paleta por orden, o el elegido), y solo las vistas
+    // de varias cuentas piden la franja.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    let labels = s.account_labels().to_vec();
+    assert!(labels.len() > 1, "el ejemplo trae varias cuentas");
+    let (a, b) = (labels[0].id, labels[1].id);
+    assert_eq!(s.account_color(a), Session::ACCOUNT_PALETTE[0]);
+    assert_eq!(s.account_color(b), Session::ACCOUNT_PALETTE[1]);
+    s.set_account_color(a, Some(0xFF12_3456));
+    assert_eq!(s.account_color(a), 0x12_3456, "solo RGB");
+    s.set_account_color(a, None);
+    assert_eq!(s.account_color(a), Session::ACCOUNT_PALETTE[0]);
+
+    s.select_folder(FolderSel::Unified(FolderRole::Inbox));
+    assert!(s.view_mixes_accounts());
+    s.select_folder(FolderSel::Folder(s.folders_of(a)[0].id));
+    assert!(!s.view_mixes_accounts());
+    // Con una sola cuenta a la vista, no hace falta.
+    s.select_folder(FolderSel::Unified(FolderRole::Inbox));
+    for l in &labels[1..] {
+        s.toggle_account_visible(l.id);
+    }
+    assert!(!s.view_mixes_accounts());
+}
+
+#[test]
 fn sweep_sender_keeps_the_latest() {
     // UX-28: «Limpiar remitente» archiva todo lo de esa persona en la lista menos el último, con deshacer.
     let dir = tempfile::tempdir().unwrap();

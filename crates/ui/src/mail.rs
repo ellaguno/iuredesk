@@ -1,7 +1,7 @@
 //! Correo: carpetas (favoritos, cuentas y panel «Hoy»), lista virtual densa, lectura y panel
 //! contextual.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Align, Color32, Layout, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use iuredesk_engine::IurePanel;
@@ -497,7 +497,8 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
             // todas las cuentas).
             let visible = app.session.account_visible(l.id);
             let open = visible && app.mail.expanded_accounts.contains(&l.id);
-            let (head, eye) = account_header(ui, &l.name, &l.email, open, visible);
+            let color = rgb_u32(app.session.account_color(l.id));
+            let (head, eye) = account_header(ui, &l.name, &l.email, open, visible, color);
             if eye {
                 app.session.toggle_account_visible(l.id);
             } else if head.clicked() && visible {
@@ -512,7 +513,34 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
             let mut action: Option<bool> = None;
             let manage = app.session.can_manage_folders(l.id);
             let mut folder_act: Option<FolderAct> = None;
+            let mut recolor: Option<Option<u32>> = None;
             egui::Popup::context_menu(&head).show(|ui| {
+                // UX-28: color de la cuenta.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new(pick("Color", "Color")).color(theme::colors(ui).text_muted));
+                    for c in iuredesk_engine::Session::ACCOUNT_PALETTE {
+                        let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                        let on = rgb_u32(c) == color;
+                        ui.painter().circle_filled(r.center(), if on { 7.5 } else { 6.0 }, rgb_u32(c));
+                        if on {
+                            ui.painter().circle_stroke(r.center(), 7.5, Stroke::new(1.5, theme::colors(ui).text));
+                        }
+                        let resp = resp.on_hover_text(format!("#{c:06X}"));
+                        iurefficient_ui::a11y::toggle(&resp, &format!("{} #{c:06X}", pick("Color", "Color")), on);
+                        if resp.clicked() {
+                            recolor = Some(Some(c));
+                            ui.close();
+                        }
+                    }
+                });
+                if app.session.prefs.account_colors.contains_key(&l.id.0)
+                    && icons::menu_item(ui, Some(Icon::Undo), pick("Default color", "Color predeterminado")).clicked()
+                {
+                    recolor = Some(None);
+                    ui.close();
+                }
+                ui.separator();
                 if manage && icons::menu_item(ui, Some(Icon::Folder), pick("New folder…", "Nueva carpeta…")).clicked()
                 {
                     folder_act = Some(FolderAct::New(l.id, None));
@@ -530,6 +558,9 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
                     ui.close();
                 }
             });
+            if let Some(c) = recolor {
+                app.session.set_account_color(l.id, c);
+            }
             match action {
                 Some(false) => {
                     let edit = (!key.is_empty()).then(|| key.clone());
@@ -637,7 +668,14 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
 
 /// Encabezado plegable de una cuenta, con su ojo (UX-17). Devuelve el encabezado y si se pulsó el
 /// ojo.
-fn account_header(ui: &mut Ui, name: &str, email: &str, open: bool, visible: bool) -> (egui::Response, bool) {
+fn account_header(
+    ui: &mut Ui,
+    name: &str,
+    email: &str,
+    open: bool,
+    visible: bool,
+    color: Color32,
+) -> (egui::Response, bool) {
     let c = theme::colors(ui);
     let d = theme::density(ui.ctx());
     let h = d.row_height().max(26.0);
@@ -683,8 +721,11 @@ fn account_header(ui: &mut Ui, name: &str, email: &str, open: bool, visible: boo
     let font = theme::bold_font(ui.ctx(), d.small_size() + 0.5);
     let label = if email.is_empty() { name } else { email };
     let ink = if visible { c.text } else { c.text_muted };
-    let g = iurefficient_ui::widgets::text::elided(ui, label, font, ink, rect.width() - 54.0);
-    ui.painter().galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, ink);
+    // UX-28: el color de la cuenta (el mismo de la franja en las vistas de varias cuentas).
+    let dot = if visible { color } else { color.gamma_multiply(0.45) };
+    ui.painter().circle_filled(pos2(rect.left() + 28.0, rect.center().y), 4.0, dot);
+    let g = iurefficient_ui::widgets::text::elided(ui, label, font, ink, rect.width() - 66.0);
+    ui.painter().galley(pos2(rect.left() + 38.0, rect.center().y - g.size().y / 2.0), g, ink);
     iurefficient_ui::a11y::toggle(&resp, &format!("{name} <{email}>"), open);
     (resp, eye.clicked())
 }
@@ -1161,6 +1202,12 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
     let list_label = format!("{} {}", pick("Messages in", "Mensajes de"), app.session.folder_title());
     let hover = ctx.pointer_hover_pos();
     let mut badge_tip: Option<String> = None;
+    // UX-28: en las vistas de varias cuentas, una franja con el color de la cuenta de cada fila.
+    let account_ink: HashMap<iuredesk_model::AccountId, Color32> = if app.session.view_mixes_accounts() {
+        app.session.account_labels().iter().map(|l| (l.id, rgb_u32(app.session.account_color(l.id)))).collect()
+    } else {
+        HashMap::new()
+    };
     let DeskApp { session, mail, panes, .. } = app;
     let rows_for_key = std::sync::Arc::clone(&rows);
     let key_of = move |i: usize| rows_for_key.get(i).map_or(u64::MAX - i as u64, |r| r.id.get());
@@ -1188,6 +1235,11 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
             row.describe(b.tip.get());
         }
         row.style(RowStyle { unread, flagged: env.flags.flagged, muted: false });
+        if let Some(ink) = account_ink.get(&env.account) {
+            let r = row.rect;
+            let bar = Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 4.0), pos2(r.left() + 4.0, r.bottom() - 4.0));
+            row.painter().rect_filled(bar, 1.5, *ink);
+        }
         let col = *row.colors();
         let dark = col.dark;
         let who = if sent_like.contains(&env.folder) {
@@ -1636,6 +1688,12 @@ pub(crate) fn folder_dialog(app: &mut DeskApp, ctx: &egui::Context) {
         Some(false) => app.mail.folder_dialog = None,
         None => app.mail.folder_dialog = Some(d),
     }
+}
+
+/// `0xRRGGBB` → color de egui.
+fn rgb_u32(c: u32) -> Color32 {
+    let [_, r, g, b] = c.to_be_bytes();
+    Color32::from_rgb(r, g, b)
 }
 
 /// Extracto en una línea.

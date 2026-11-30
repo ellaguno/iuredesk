@@ -694,6 +694,38 @@ impl Session {
         !self.prefs.hidden_accounts.contains(&a.0)
     }
 
+    /// UX-28: colores para distinguir las cuentas (claros y oscuros los leen bien).
+    pub const ACCOUNT_PALETTE: [u32; 8] =
+        [0x3B82F6, 0x10B981, 0xF59E0B, 0xEF4444, 0x8B5CF6, 0xEC4899, 0x14B8A6, 0xF97316];
+
+    /// UX-28: color de la cuenta (`0xRRGGBB`): el elegido o el de la paleta según su orden.
+    pub fn account_color(&self, a: AccountId) -> u32 {
+        if let Some(c) = self.prefs.account_colors.get(&a.0) {
+            return c & 0xFF_FFFF;
+        }
+        let i = self.labels.iter().position(|l| l.id == a).unwrap_or(0);
+        Self::ACCOUNT_PALETTE.get(i % Self::ACCOUNT_PALETTE.len()).copied().unwrap_or(0x3B82F6)
+    }
+
+    /// UX-28: elige el color de una cuenta (`None` = el de la paleta).
+    pub fn set_account_color(&mut self, a: AccountId, color: Option<u32>) {
+        match color {
+            Some(c) => {
+                self.prefs.account_colors.insert(a.0, c & 0xFF_FFFF);
+            }
+            None => {
+                self.prefs.account_colors.remove(&a.0);
+            }
+        }
+        self.save_prefs();
+    }
+
+    /// UX-28: ¿la vista actual mezcla correos de varias cuentas (y conviene el color de cada una)?
+    pub fn view_mixes_accounts(&self) -> bool {
+        let visible = self.labels.iter().filter(|l| self.account_visible(l.id)).count();
+        visible > 1 && (!matches!(self.folder, FolderSel::Folder(_)) || !self.search.is_empty())
+    }
+
     /// UX-17: abre o cierra el ojo de una cuenta. Si la carpeta abierta era suya, se vuelve a la
     /// bandeja de todas las cuentas.
     pub fn toggle_account_visible(&mut self, a: AccountId) {
