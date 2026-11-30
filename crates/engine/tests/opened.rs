@@ -184,6 +184,27 @@ fn enlace_a_un_mensaje_y_archivo_en_segundo_plano() {
     assert!(s.open_message_id(&back));
     assert_eq!(s.message_by_message_id(&back), Some(id));
 
+    // UX-28: botones del aviso del sistema.
+    use iuredesk_engine::open::{MessageAction, OpenTarget, message_action_link, parse_target};
+    let l = message_action_link(&msgid, MessageAction::Reply);
+    assert_eq!(
+        parse_target(&l, None),
+        Some(OpenTarget::MessageAction { id: msgid.clone(), action: MessageAction::Reply })
+    );
+    assert_eq!(
+        parse_target(&OpenTarget::MessageAction { id: msgid.clone(), action: MessageAction::Archive }.to_arg(), None),
+        Some(OpenTarget::MessageAction { id: msgid.clone(), action: MessageAction::Archive })
+    );
+    // Acción desconocida: abrir el mensaje, nada más.
+    assert_eq!(parse_target(&format!("{link}?action=borrar"), None), Some(OpenTarget::Message(msgid.clone())));
+    let out = s.message_action(&msgid, MessageAction::Reply).unwrap();
+    assert!(matches!(out, Outcome::Compose(_)), "abre el redactor");
+    let out = s.message_action(&msgid, MessageAction::Archive).unwrap();
+    assert!(matches!(out, Outcome::Notice(ref n) if n.undo));
+    settle(&mut s);
+    assert!(!s.rows().iter().any(|r| r.id == id), "se archivó");
+    assert!(matches!(s.message_action("nadie@x", MessageAction::Archive).unwrap(), Outcome::Notice(_)));
+
     // Lectura en segundo plano: llega como `FileOpened` (y un archivo que no existe, con su error).
     let missing = dir.path().join("no.vcf");
     let job = s.open_file(missing, FileKind::Vcf);

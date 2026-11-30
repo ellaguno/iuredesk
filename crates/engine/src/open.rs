@@ -62,6 +62,8 @@ pub enum OpenTarget {
     File { path: PathBuf, kind: FileKind },
     /// Un mensaje por su `Message-ID` (sin `<>`).
     Message(String),
+    /// UX-28: una acción sobre un mensaje (botones del aviso del sistema).
+    MessageAction { id: String, action: MessageAction },
     /// Un evento por su `UID`.
     Event(String),
 }
@@ -73,6 +75,7 @@ impl OpenTarget {
             OpenTarget::Mailto(m) => m.clone(),
             OpenTarget::File { path, .. } => path.to_string_lossy().into_owned(),
             OpenTarget::Message(id) => message_link(id),
+            OpenTarget::MessageAction { id, action } => message_action_link(id, *action),
             OpenTarget::Event(uid) => event_link(uid),
         }
     }
@@ -81,6 +84,37 @@ impl OpenTarget {
 /// `iuredesk://message/<Message-ID>` (para notificaciones y otras apps).
 pub fn message_link(message_id: &str) -> String {
     format!("{SCHEME}://message/{}", percent_encode(clean_id(message_id)))
+}
+
+/// UX-28: acción sobre un mensaje desde un aviso del sistema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageAction {
+    Archive,
+    Reply,
+}
+
+impl MessageAction {
+    /// Nombre en el enlace (`?action=…`).
+    pub fn key(self) -> &'static str {
+        match self {
+            MessageAction::Archive => "archive",
+            MessageAction::Reply => "reply",
+        }
+    }
+
+    /// Lee [`MessageAction::key`] (también en español).
+    pub fn from_key(s: &str) -> Option<MessageAction> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "archive" | "archivar" => Some(MessageAction::Archive),
+            "reply" | "responder" => Some(MessageAction::Reply),
+            _ => None,
+        }
+    }
+}
+
+/// `iuredesk://message/<Message-ID>?action=<acción>`.
+pub fn message_action_link(message_id: &str, action: MessageAction) -> String {
+    format!("{}?action={}", message_link(message_id), action.key())
 }
 
 /// `iuredesk://event/<UID>`.
@@ -141,7 +175,19 @@ pub fn parse_link(url: &str) -> Option<OpenTarget> {
         "message" | "mensaje" => {
             let id = percent_decode(tail);
             let id = clean_id(&id);
-            (!id.is_empty() && id.len() <= 998).then(|| OpenTarget::Message(id.to_string()))
+            if id.is_empty() || id.len() > 998 {
+                return None;
+            }
+            let action = query
+                .split('&')
+                .take(8)
+                .filter_map(|kv| kv.split_once('='))
+                .find(|(k, _)| k.eq_ignore_ascii_case("action"))
+                .and_then(|(_, v)| MessageAction::from_key(v));
+            Some(match action {
+                Some(action) => OpenTarget::MessageAction { id: id.to_string(), action },
+                None => OpenTarget::Message(id.to_string()),
+            })
         }
         "event" | "evento" => {
             let uid = percent_decode(tail);

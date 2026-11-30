@@ -111,7 +111,12 @@ fn notifier(wake: &Wake) -> Option<Notifier> {
     let w = wake.clone();
     let on_click: iuredesk_desktop::notify::OnClick =
         Arc::new(move |link: Option<String>| w.push(link.into_iter().collect()));
-    iuredesk_desktop::notify::system_notifier(iuredesk_engine::pick("Open", "Abrir"), on_click)
+    let labels = iuredesk_desktop::notify::Labels {
+        open: iuredesk_engine::pick("Open", "Abrir").to_string(),
+        archive: iuredesk_engine::pick("Archive", "Archivar").to_string(),
+        reply: iuredesk_engine::pick("Reply", "Responder").to_string(),
+    };
+    iuredesk_desktop::notify::system_notifier(labels, on_click)
 }
 
 /// Icono de la ventana (X11, Windows y macOS; en Wayland el escritorio lo toma del `.desktop` por

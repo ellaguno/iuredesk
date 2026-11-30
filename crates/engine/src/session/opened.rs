@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use iuredesk_model::{FolderRole, MessageId};
 
-use super::{FolderSel, Module, Session};
+use super::{FolderSel, Module, Notice, Outcome, Session};
 use crate::JobId;
 use crate::JobOutput;
+use crate::Result;
 use crate::lang::Text;
 use crate::open::{FileKind, Opened};
 
@@ -37,6 +38,29 @@ impl Session {
     pub fn open_message_id(&mut self, message_id: &str) -> bool {
         let Some(id) = self.message_by_message_id(message_id) else { return false };
         self.reveal_message(id)
+    }
+
+    /// UX-28: botón de un aviso del sistema sobre un mensaje (por su `Message-ID`): «Archivar»
+    /// sin tocar la selección ni lo abierto, o «Responder» (lo muestra y abre el redactor).
+    pub fn message_action(&mut self, message_id: &str, action: crate::open::MessageAction) -> Result<Outcome> {
+        let Some(id) = self.message_by_message_id(message_id) else {
+            return Ok(Outcome::Notice(Notice::info(
+                "That message is not in IureDesk (it may not have synced yet).",
+                "Ese mensaje no está en IureDesk (quizá aún no se sincronizó).",
+            )));
+        };
+        match action {
+            crate::open::MessageAction::Archive => self.run_on(id, "mail.archive"),
+            crate::open::MessageAction::Reply => {
+                self.reveal_message(id);
+                let prev = self.focused.replace(id);
+                let out = self.reply_like("mail.reply");
+                if out.is_err() {
+                    self.focused = prev;
+                }
+                out
+            }
+        }
     }
 
     /// Lleva al mensaje (su carpeta y, en una bandeja de entrada, la pestaña de su categoría) y

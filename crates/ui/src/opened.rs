@@ -62,6 +62,11 @@ pub(crate) fn handle(app: &mut DeskApp, ctx: &Context, args: &[String]) -> usize
                     ));
                 }
             }
+            // UX-28: botones del aviso del sistema («Archivar», «Responder»).
+            OpenTarget::MessageAction { id, action } => match app.session.message_action(&id, action) {
+                Ok(out) => app.outcome(ctx, out),
+                Err(e) => app.notice(Notice::error(e.text())),
+            },
             OpenTarget::Event(uid) => match app.session.occurrence_by_uid(&uid) {
                 Some(o) => {
                     app.session.cal.anchor = Some(app.session.zone().local(o.start).date());

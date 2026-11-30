@@ -17,6 +17,11 @@
 //!   `iuredesk_macos_events::install` y entra en la bandeja de los Apple Events (R1.5). Sin enlace
 //!   válido el clic solo trae IureDesk al frente.
 //! - Otros: `None` (solo los avisos dentro de la ventana).
+//!
+//! UX-28: el aviso de un solo mensaje (`iuredesk://message/<id>`) lleva además los botones
+//! «Archivar» y «Responder» en Linux y Windows; cada uno es el mismo enlace con
+//! `?action=archive|reply`. En macOS haría falta una categoría con acciones en el módulo de Apple
+//! Events (el único con `unsafe`); allí sigue solo el clic.
 
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
@@ -34,12 +39,31 @@ const MAX_TEXT: usize = 1_000;
 /// Enlace del clic cuando no hay elemento (solo trae la ventana).
 pub const FOCUS_LINK: &str = "iuredesk://open";
 
+/// Textos de los botones del aviso (en el idioma de la interfaz).
+#[derive(Clone, Debug)]
+pub struct Labels {
+    pub open: String,
+    pub archive: String,
+    pub reply: String,
+}
+
+/// Botones de acción para este enlace: (clave, enlace con la acción). Solo para un mensaje y sin
+/// acción ya puesta.
+pub fn message_actions(link: Option<&str>) -> Vec<(&'static str, String)> {
+    let Some(l) = link.map(str::trim) else { return Vec::new() };
+    let is_message = l.get(..19).is_some_and(|h| h.eq_ignore_ascii_case("iuredesk://message/"));
+    if !is_message || l.len() <= 19 || l.contains('?') || l.chars().any(char::is_control) {
+        return Vec::new();
+    }
+    ["archive", "reply"].into_iter().map(|a| (a, format!("{l}?action={a}"))).collect()
+}
+
 fn clip(s: &str) -> String {
     s.chars().take(MAX_TEXT).collect()
 }
 
 /// XML del aviso de Windows (se prueba en todos los sistemas).
-pub fn toast_xml(title: &str, body: &str, link: Option<&str>) -> String {
+pub fn toast_xml(title: &str, body: &str, link: Option<&str>, labels: &Labels) -> String {
     fn esc(s: &str) -> String {
         let mut out = String::with_capacity(s.len());
         for ch in s.chars() {
@@ -57,30 +81,38 @@ pub fn toast_xml(title: &str, body: &str, link: Option<&str>) -> String {
         out
     }
     let launch = link.filter(|l| l.to_ascii_lowercase().starts_with("iuredesk:")).unwrap_or(FOCUS_LINK);
+    let buttons: String = message_actions(link)
+        .into_iter()
+        .map(|(a, l)| {
+            let label = if a == "archive" { &labels.archive } else { &labels.reply };
+            format!("<action content=\"{}\" activationType=\"protocol\" arguments=\"{}\"/>", esc(&clip(label)), esc(&l))
+        })
+        .collect();
+    let actions = if buttons.is_empty() { String::new() } else { format!("<actions>{buttons}</actions>") };
     format!(
         "<toast activationType=\"protocol\" launch=\"{}\"><visual><binding template=\"ToastGeneric\">\
-         <text>{}</text><text>{}</text></binding></visual></toast>",
+         <text>{}</text><text>{}</text></binding></visual>{actions}</toast>",
         esc(launch),
         esc(&clip(title)),
         esc(&clip(body))
     )
 }
 
-/// Notificaciones del sistema, si este las tiene. `open_label` es el texto del botón «Abrir»
-/// (Linux).
+/// Notificaciones del sistema, si este las tiene. `labels`: textos de los botones (Linux y
+/// Windows).
 #[allow(unused_variables)]
-pub fn system_notifier(open_label: &str, on_click: OnClick) -> Option<Notify> {
+pub fn system_notifier(labels: Labels, on_click: OnClick) -> Option<Notify> {
     #[cfg(target_os = "linux")]
     {
-        Some(linux(open_label.to_string(), on_click))
+        Some(linux(labels, on_click))
     }
     #[cfg(windows)]
     {
         if !crate::store::packaged() {
             windows_register_aumid();
         }
-        Some(Arc::new(|title: &str, body: &str, link: Option<&str>| {
-            let xml = toast_xml(title, body, link);
+        Some(Arc::new(move |title: &str, body: &str, link: Option<&str>| {
+            let xml = toast_xml(title, body, link, &labels);
             let _ = std::thread::Builder::new().name("iuredesk-notify".into()).spawn(move || {
                 let _ = windows_show(&xml);
             });
@@ -97,11 +129,12 @@ pub fn system_notifier(open_label: &str, on_click: OnClick) -> Option<Notify> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux(open_label: String, on_click: OnClick) -> Notify {
+fn linux(labels: Labels, on_click: OnClick) -> Notify {
     let waiting = Arc::new(AtomicUsize::new(0));
     Arc::new(move |title: &str, body: &str, link: Option<&str>| {
         let (t, b, l) = (clip(title), clip(body), link.map(str::to_string));
-        let (cb, w, label) = (Arc::clone(&on_click), Arc::clone(&waiting), open_label.clone());
+        let actions = message_actions(link);
+        let (cb, w, labels) = (Arc::clone(&on_click), Arc::clone(&waiting), labels.clone());
         // `show` habla con el bus de sesión: en su propio hilo para no frenar la interfaz.
         let _ = std::thread::Builder::new().name("iuredesk-notify".into()).spawn(move || {
             let mut n = notify_rust::Notification::new();
@@ -110,12 +143,17 @@ fn linux(open_label: String, on_click: OnClick) -> Notify {
                 .body(&b)
                 .icon("iuredesk")
                 .hint(notify_rust::Hint::DesktopEntry("iuredesk".into()))
-                .action("default", &label);
+                .action("default", &labels.open);
+            for (a, _) in &actions {
+                n.action(a, if *a == "archive" { &labels.archive } else { &labels.reply });
+            }
             let Ok(handle) = n.show() else { return };
             if w.fetch_add(1, Ordering::SeqCst) < MAX_WAITING {
                 handle.wait_for_action(|action| {
                     if action == "default" {
                         cb(l);
+                    } else if let Some((_, link)) = actions.iter().find(|(a, _)| *a == action) {
+                        cb(Some(link.clone()));
                     }
                 });
             }
@@ -199,16 +237,37 @@ mod macos {
 mod tests {
     use super::*;
 
+    fn labels() -> Labels {
+        Labels { open: "Abrir".into(), archive: "Archivar".into(), reply: "Responder".into() }
+    }
+
     #[test]
     fn aviso_de_windows() {
-        let x = toast_xml("Correo <nuevo>", "Ana & Luis — \"Hola\"\nmás", Some("iuredesk://message/a@b"));
+        let x = toast_xml("Correo <nuevo>", "Ana & Luis — \"Hola\"\nmás", Some("iuredesk://message/a@b"), &labels());
         assert!(x.starts_with("<toast activationType=\"protocol\" launch=\"iuredesk://message/a@b\">"));
         assert!(x.contains("<text>Correo &lt;nuevo&gt;</text>"));
         assert!(x.contains("<text>Ana &amp; Luis — &quot;Hola&quot; más</text>"));
-        // Un enlace que no es nuestro no se lanza.
-        let x = toast_xml("t", "b", Some("https://malo.example"));
+        // UX-28: botones «Archivar» y «Responder» para un mensaje.
+        assert!(x.contains(
+            "<actions><action content=\"Archivar\" activationType=\"protocol\" arguments=\"iuredesk://message/a@b?action=archive\"/>"
+        ));
+        assert!(x.contains("arguments=\"iuredesk://message/a@b?action=reply\"/></actions></toast>"));
+        // Un enlace que no es nuestro no se lanza, ni lleva botones.
+        let x = toast_xml("t", "b", Some("https://malo.example"), &labels());
         assert!(x.contains(&format!("launch=\"{FOCUS_LINK}\"")));
-        let x = toast_xml(&"a".repeat(5_000), "", None);
+        assert!(!x.contains("<actions>"));
+        let x = toast_xml(&"a".repeat(5_000), "", None, &labels());
         assert!(x.len() < 1_400);
+    }
+
+    #[test]
+    fn actions_only_for_one_message() {
+        assert_eq!(message_actions(Some("iuredesk://message/a@b")).len(), 2);
+        assert_eq!(message_actions(Some("IUREDESK://message/a@b")).len(), 2);
+        assert!(message_actions(Some("iuredesk://event/x")).is_empty());
+        assert!(message_actions(Some("iuredesk://message/")).is_empty());
+        assert!(message_actions(Some("iuredesk://message/a@b?action=reply")).is_empty());
+        assert!(message_actions(Some("iuredesk://message/a\nb")).is_empty());
+        assert!(message_actions(None).is_empty());
     }
 }
