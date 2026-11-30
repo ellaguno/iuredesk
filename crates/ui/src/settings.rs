@@ -1270,4 +1270,154 @@ fn mail(app: &mut DeskApp, ui: &mut Ui) {
     if send_prefs {
         app.session.apply_send_prefs();
     }
+    ui.add_space(12.0);
+    quick_steps(app, ui);
+}
+
+/// UX-28: pasos rápidos (varias acciones en un clic, en el menú del mensaje).
+fn quick_steps(app: &mut DeskApp, ui: &mut Ui) {
+    use iuredesk_engine::quick_steps::{MAX_STEPS, QuickStep, StepAction};
+    section_label(ui, pick("Quick steps", "Pasos rápidos"));
+    muted(
+        ui,
+        pick(
+            "Several actions in one click, from the message menu (right click or «More actions»). One «Undo» reverts them all.",
+            "Varias acciones en un clic, desde el menú del mensaje (clic derecho o «Más acciones»). Un solo «Deshacer» las revierte todas.",
+        ),
+    );
+    let folders: Vec<(u64, String)> = app
+        .session
+        .account_labels()
+        .to_vec()
+        .iter()
+        .flat_map(|l| {
+            let acct = if l.email.is_empty() { l.name.clone() } else { l.email.clone() };
+            app.session
+                .folders_of(l.id)
+                .into_iter()
+                .map(|f| (f.id.get(), format!("{} · {acct}", f.name)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut steps = app.session.quick_steps().to_vec();
+    let mut changed = false;
+    let mut typing = false;
+    let mut remove = None;
+    for (k, s) in steps.iter_mut().enumerate() {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut s.name).desired_width(200.0));
+                crate::widgets::named(&r, egui::Role::TextInput, pick("Quick step name", "Nombre del paso rápido"));
+                // Mientras se escribe, tal cual; al salir del campo se limpia y se guarda.
+                if r.changed() {
+                    typing = true;
+                }
+                if r.lost_focus() {
+                    changed = true;
+                }
+                if icons::icon_button(ui, Icon::Trash, &format!("{} {}", pick("Remove", "Quitar"), s.name), true)
+                    .clicked()
+                {
+                    remove = Some(k);
+                }
+            });
+            // Leído y seguimiento: sin cambio, o uno de los dos.
+            let pairs = [
+                (
+                    pick("Read", "Leído"),
+                    StepAction::MarkRead,
+                    StepAction::MarkUnread,
+                    pick("Mark read", "Marcar leído"),
+                    pick("Mark unread", "Marcar no leído"),
+                ),
+                (
+                    pick("Flag", "Seguimiento"),
+                    StepAction::Flag,
+                    StepAction::Unflag,
+                    pick("Flag", "Marcar"),
+                    pick("Clear", "Quitar"),
+                ),
+            ];
+            for (label, yes, no, yes_l, no_l) in pairs {
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    let cur = if s.actions.contains(&yes) {
+                        1
+                    } else if s.actions.contains(&no) {
+                        2
+                    } else {
+                        0
+                    };
+                    for (v, text) in [(0, pick("Unchanged", "Sin cambio")), (1, yes_l), (2, no_l)] {
+                        if ui.selectable_label(cur == v, text).clicked() && cur != v {
+                            s.actions.retain(|a| *a != yes && *a != no);
+                            match v {
+                                1 => s.actions.insert(0, yes),
+                                2 => s.actions.insert(0, no),
+                                _ => {}
+                            }
+                            changed = true;
+                        }
+                    }
+                });
+            }
+            // Al final: nada, archivar, eliminar, silenciar o mover.
+            ui.horizontal(|ui| {
+                ui.label(pick("Then", "Después"));
+                let cur = s.actions.iter().copied().find(|a| a.removes());
+                let name = |a: Option<StepAction>| match a {
+                    None => pick("Leave it in the list", "Dejarlo en la lista").to_string(),
+                    Some(StepAction::Move(f)) => format!(
+                        "{} {}",
+                        pick("Move to", "Mover a"),
+                        folders.iter().find(|(id, _)| *id == f).map(|(_, n)| n.as_str()).unwrap_or("?")
+                    ),
+                    Some(a) => a.label().get().to_string(),
+                };
+                let combo = egui::ComboBox::from_id_salt(("quick-then", k))
+                    .selected_text(name(cur))
+                    .width(260.0)
+                    .show_ui(ui, |ui| {
+                        let mut opts: Vec<Option<StepAction>> =
+                            vec![None, Some(StepAction::Archive), Some(StepAction::Delete), Some(StepAction::Mute)];
+                        opts.extend(folders.iter().map(|(id, _)| Some(StepAction::Move(*id))));
+                        for o in opts {
+                            if ui.selectable_label(cur == o, name(o)).clicked() && cur != o {
+                                s.actions.retain(|a| !a.removes());
+                                s.actions.extend(o);
+                                changed = true;
+                            }
+                        }
+                    });
+                crate::widgets::named(&combo.response, egui::Role::ComboBox, pick("Then", "Después"));
+            });
+        });
+    }
+    if let Some(k) = remove
+        && k < steps.len()
+    {
+        steps.remove(k);
+        changed = true;
+    }
+    if steps.len() < MAX_STEPS && ui.button(pick("+ New quick step", "+ Nuevo paso rápido")).clicked() {
+        let n = steps.len() + 1;
+        steps.push(QuickStep {
+            name: format!("{} {n}", pick("Step", "Paso")),
+            actions: vec![StepAction::MarkRead, StepAction::Archive],
+        });
+        changed = true;
+    }
+    if typing && !changed {
+        app.session.prefs.quick_steps = steps;
+        return;
+    }
+    if changed {
+        // Un paso sin acciones se quitaría al guardar: mientras se edita, queda «Leído».
+        for s in &mut steps {
+            if s.actions.is_empty() {
+                s.actions.push(StepAction::MarkRead);
+            }
+        }
+        app.session.set_quick_steps(steps);
+    }
 }

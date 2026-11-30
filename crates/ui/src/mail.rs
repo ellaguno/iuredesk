@@ -1714,6 +1714,30 @@ pub(crate) fn folder_dialog(app: &mut DeskApp, ctx: &egui::Context) {
     }
 }
 
+/// UX-28: submenú «Pasos rápidos» (cada uno es `mail.quick_step:<n>`) y «Configurar…».
+fn quick_steps_menu(ui: &mut Ui, steps: &[String], extra: &mut Option<String>, edit: &mut bool) {
+    ui.menu_button(pick("Quick steps", "Pasos rápidos"), |ui| {
+        for (i, name) in steps.iter().enumerate() {
+            if icons::menu_item(ui, Some(Icon::Bolt), name).clicked() {
+                *extra = Some(format!("mail.quick_step:{}", i + 1));
+                ui.close();
+            }
+        }
+        if !steps.is_empty() {
+            ui.separator();
+        }
+        let label = if steps.is_empty() {
+            pick("Set up quick steps…", "Crear pasos rápidos…")
+        } else {
+            pick("Edit quick steps…", "Editar pasos rápidos…")
+        };
+        if icons::menu_item(ui, Some(Icon::Settings), label).clicked() {
+            *edit = true;
+            ui.close();
+        }
+    });
+}
+
 /// `0xRRGGBB` → color de egui.
 fn rgb_u32(c: u32) -> Color32 {
     let [_, r, g, b] = c.to_be_bytes();
@@ -1729,7 +1753,9 @@ fn message_menu(app: &mut DeskApp, resp: &egui::Response) {
     let ctx = resp.ctx.clone();
     let mut chosen: Option<&'static str> = None;
     let snooze = app.session.snooze_menu();
-    // UX-28: «Silenciar» o «Dejar de silenciar», según la conversación del abierto.
+    // UX-28: pasos rápidos (submenú) y «Silenciar» o «Dejar de silenciar».
+    let steps: Vec<String> = app.session.quick_steps().iter().map(|q| q.name.clone()).collect();
+    let mut edit_steps = false;
     let mute = match app.session.focused() {
         Some(m) if app.session.is_muted(m) => ("mail.unmute", "Unmute conversation", "Dejar de silenciar"),
         _ => ("mail.mute", "Mute conversation", "Silenciar conversación"),
@@ -1762,6 +1788,7 @@ fn message_menu(app: &mut DeskApp, resp: &egui::Response) {
             chosen = Some(mute.0);
             ui.close();
         }
+        quick_steps_menu(ui, &steps, &mut extra, &mut edit_steps);
         if project
             && icons::menu_item(ui, Some(Icon::Gantt), pick("Task in a project…", "Tarea en un proyecto…")).clicked()
         {
@@ -1779,6 +1806,9 @@ fn message_menu(app: &mut DeskApp, resp: &egui::Response) {
     }
     if let Some(id) = extra {
         app.run(&ctx, &id);
+    }
+    if edit_steps {
+        app.open_settings(crate::settings::Section::Mail, None, None);
     }
     if let Some(a) = person {
         crate::person::apply(app, &ctx, a);
@@ -1962,7 +1992,9 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
     };
     let mut fire: Option<&'static str> = None;
     let snooze = app.session.snooze_menu();
-    // UX-28: «Silenciar» o «Dejar de silenciar», según la conversación del abierto.
+    // UX-28: pasos rápidos (submenú) y «Silenciar» o «Dejar de silenciar».
+    let steps: Vec<String> = app.session.quick_steps().iter().map(|q| q.name.clone()).collect();
+    let mut edit_steps = false;
     let mute = match app.session.focused() {
         Some(m) if app.session.is_muted(m) => ("mail.unmute", "Unmute conversation", "Dejar de silenciar"),
         _ => ("mail.mute", "Mute conversation", "Silenciar conversación"),
@@ -2032,6 +2064,7 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
                 fire = Some(mute.0);
                 ui.close();
             }
+            quick_steps_menu(ui, &steps, &mut extra, &mut edit_steps);
             if project
                 && icons::menu_item(ui, Some(Icon::Gantt), pick("Task in a project…", "Tarea en un proyecto…"))
                     .clicked()
@@ -2047,6 +2080,9 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
     }
     if let Some(id) = extra {
         app.run(&ctx, &id);
+    }
+    if edit_steps {
+        app.open_settings(crate::settings::Section::Mail, None, None);
     }
 }
 

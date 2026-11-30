@@ -284,6 +284,44 @@ fn contact_photo_for_an_address() {
 }
 
 #[test]
+fn quick_step_applies_all_and_undoes_once() {
+    // UX-28: un paso rápido aplica todas sus acciones a los mismos correos y se deshace de una vez.
+    use iuredesk_engine::quick_steps::{QuickStep, StepAction};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), false);
+    assert!(matches!(s.run("mail.quick_step:1").unwrap(), Outcome::Notice(_)), "sin pasos: se explica");
+    s.set_quick_steps(vec![QuickStep {
+        name: "Hecho".into(),
+        actions: vec![StepAction::Archive, StepAction::MarkRead, StepAction::Flag],
+    }]);
+    assert_eq!(s.quick_steps()[0].actions.last(), Some(&StepAction::Archive), "lo que saca va al final");
+    let id = s
+        .rows()
+        .iter()
+        .map(|r| r.id)
+        .find(|id| s.store().get_envelope(*id).unwrap().is_some_and(|e| !e.flags.seen && !e.flags.flagged))
+        .expect("un correo no leído y sin bandera");
+    let inbox = folder_of(&s, id);
+    // Elegirlo sin abrirlo (abrir lo marcaría como leído).
+    s.set_selection(vec![id], None);
+    let before = s.store().get_envelope(id).unwrap().unwrap().flags;
+    let out = s.run("mail.quick_step:1").unwrap();
+    assert!(matches!(out, Outcome::Notice(ref n) if n.undo && n.text.es.contains("Hecho")));
+    settle(&mut s);
+    let e = s.store().get_envelope(id).unwrap().unwrap();
+    assert!(e.flags.seen && e.flags.flagged);
+    assert_ne!(e.folder, inbox);
+    assert_eq!(s.undo_label().map(|t| t.es.clone()), Some("Paso rápido «Hecho» aplicado".into()));
+    // Un solo «Deshacer» lo devuelve todo.
+    s.run("undo").unwrap();
+    settle(&mut s);
+    let e = s.store().get_envelope(id).unwrap().unwrap();
+    assert_eq!(e.flags, before);
+    assert_eq!(e.folder, inbox);
+    assert!(matches!(s.run("mail.quick_step:9").unwrap(), Outcome::Notice(_)));
+}
+
+#[test]
 fn account_colors() {
     // UX-28: cada cuenta con su color (de la paleta por orden, o el elegido), y solo las vistas
     // de varias cuentas piden la franja.

@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p iuredesk-ui --example ui_shot -- /tmp/shot.png [--dark] [--density dense|compact|comfortable]
 //!  [--module today|mail|calendar|contacts|notes|tasks|assistant|onboarding|provider|manual|duplicate] [--at HH:MM] [--palette[=texto]]
-//!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--contact-photos] [--lang en|es] [--size 1440x900] [--ppp 1]
+//!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--contact-photos] [--quick-steps] [--lang en|es] [--size 1440x900] [--ppp 1]
 //!  [--ai reading|datascope|compose|triage|chat|minutes|panel] [--weather] [--today-edit] [--no-ai] [--import]
 //!  [--native-decorations | --chrome adwaita|windows|macos] [--hc] [--crop-height N]
 //!  [--reader] [--focus] [--context-collapsed] [--strip] [--attachments [--attachments-menu]] [--emoji]
@@ -688,6 +688,23 @@ fn main() -> Result<(), String> {
             ],
             vec![home.join(".thunderbird/x1y2z3.default-release"), mbox],
         );
+    }
+    // UX-28: `--quick-steps`: dos pasos rápidos de ejemplo.
+    if args.iter().any(|a| a == "--quick-steps") {
+        use iuredesk_engine::quick_steps::{QuickStep, StepAction};
+        let archive = app
+            .session
+            .account_labels()
+            .first()
+            .map(|l| l.id)
+            .and_then(|a| app.session.folders_of(a).into_iter().find(|f| f.name == "Clientes").map(|f| f.id.get()));
+        app.session.set_quick_steps(vec![
+            QuickStep { name: "Hecho".into(), actions: vec![StepAction::MarkRead, StepAction::Archive] },
+            QuickStep {
+                name: "Para el cliente".into(),
+                actions: vec![StepAction::Flag].into_iter().chain(archive.map(StepAction::Move)).collect(),
+            },
+        ]);
     }
     if let Some(s) = &settings {
         let edit = args.iter().any(|a| a == "--edit-account").then_some("imap-despacho");

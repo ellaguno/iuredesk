@@ -201,6 +201,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         Group::Mail,
         "select sender person seleccionar remitente persona todos",
     ),
+    // UX-28: pasos rápidos (`mail.quick_step:<n>`, del 1 en adelante; se arman en Ajustes → Correo).
+    c(
+        "mail.quick_step",
+        "Quick step…",
+        "Paso rápido…",
+        "bolt",
+        Group::Mail,
+        "quick step steps several actions one click paso rapido pasos varias acciones un clic",
+    ),
     // UX-28: silenciar una conversación, como en Gmail.
     c(
         "mail.mute",

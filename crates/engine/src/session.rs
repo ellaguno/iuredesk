@@ -24,6 +24,7 @@ mod opened;
 mod outbox;
 mod people;
 mod pim;
+mod quick;
 mod rules_glue;
 mod shared;
 mod tasks;
@@ -1281,6 +1282,7 @@ impl Session {
                 self.focused.is_some()
             }
             "mail.copy_link" => self.focused.is_some(),
+            "mail.quick_step" => self.has_target() && !self.prefs.quick_steps.is_empty(),
             "mail.unmute" => self.focused.is_some(),
 
             "mail.edit_draft" => self.focused.is_some_and(|m| self.is_draft(m)),
@@ -1391,6 +1393,7 @@ impl Session {
             b if b.starts_with("mail.select.") => self.run_select_where(b.trim_start_matches("mail.select.")),
             "mail.select_sender" => self.run_select_sender(arg),
             "mail.sweep_sender" => self.run_sweep_sender(arg),
+            "mail.quick_step" => self.run_quick_step(arg),
             "mail.new_folder" | "mail.rename_folder" | "mail.delete_folder" => self.run_folder_command(base, arg),
             "mail.toggle_account_visible" => {
                 let Some(a) = arg.and_then(|a| a.trim_start_matches("acct:").parse::<u64>().ok()).map(AccountId) else {

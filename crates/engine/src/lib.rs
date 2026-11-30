@@ -28,6 +28,7 @@ pub mod notes_fs;
 pub mod onboarding;
 pub mod open;
 pub mod prefs;
+pub mod quick_steps;
 pub mod remote_images;
 pub mod security;
 pub mod session;
