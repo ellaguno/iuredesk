@@ -1312,9 +1312,37 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
         let mut icons_w = 0.0;
         let icon_side = 14.0;
         let mut ix = line2.right();
-        for (on, ic, ink) in
-            [(env.flags.flagged, Icon::Flag, col.warning), (env.has_attachments, Icon::Attachment, col.text_muted)]
-        {
+        // UX-28: los adjuntos como burbuja (el primero y «+N», como Gmail); las imágenes en línea
+        // (logotipos de firmas) no cuentan. Sin nombres conocidos queda el clip.
+        let files: Vec<&str> = env
+            .attachments
+            .iter()
+            .filter(|a| !a.inline && !a.filename.trim().is_empty())
+            .map(|a| a.filename.as_str())
+            .take(64)
+            .collect();
+        if let Some(first) = files.first() {
+            let more = files.len().saturating_sub(1);
+            let label = if more > 0 { format!("{first}  +{more}") } else { (*first).to_string() };
+            let g = row.painter().layout_no_wrap(label.clone(), small_font.clone(), col.text);
+            let w = (g.size().x + icon_side + 14.0).min(line2.width() * 0.4).max(icon_side + 8.0);
+            let cr = Rect::from_min_max(pos2(ix - w, line2.center().y - 9.0), pos2(ix, line2.center().y + 9.0));
+            row.painter().rect(cr, 9.0, col.surface_alt, Stroke::new(1.0, col.separator), egui::StrokeKind::Inside);
+            let ir =
+                Rect::from_center_size(pos2(cr.left() + 4.0 + icon_side / 2.0 - 1.0, cr.center().y), vec2(12.0, 12.0));
+            icons::paint(row.painter(), ir, Icon::Attachment, col.text_muted, col.text_muted);
+            let tr = Rect::from_min_max(pos2(ir.right() + 3.0, cr.top()), pos2(cr.right() - 6.0, cr.bottom()));
+            row.text_in(tr, Align::Min, &label, small_font.clone(), col.text);
+            if hover.is_some_and(|h| cr.contains(h)) {
+                badge_tip = Some(files.join("\n"));
+            }
+            ix -= w + 6.0;
+            icons_w += w + 6.0;
+        }
+        for (on, ic, ink) in [
+            (env.flags.flagged, Icon::Flag, col.warning),
+            (env.has_attachments && files.is_empty(), Icon::Attachment, col.text_muted),
+        ] {
             if on {
                 let ir =
                     Rect::from_center_size(pos2(ix - icon_side / 2.0, line2.center().y), vec2(icon_side, icon_side));
