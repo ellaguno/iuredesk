@@ -327,6 +327,11 @@ pub struct Draft {
     /// Enviado solo (regla, vacaciones): cabecera `Auto-Submitted` (RFC 3834).
     #[serde(default)]
     pub auto_submitted: Option<AutoSubmitted>,
+    /// F5.4: el cuerpo es solo esta entidad (tipo MIME y texto), sin texto ni adjuntos: los
+    /// mensajes del protocolo de publicación de claves (WKS: `application/pgp-keys`,
+    /// `application/vnd.gnupg.wks`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sole_part: Option<(String, String)>,
 }
 
 impl Draft {
@@ -351,6 +356,7 @@ impl Draft {
             calendar: None,
             security: Default::default(),
             auto_submitted: None,
+            sole_part: None,
         }
     }
 

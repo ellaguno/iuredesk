@@ -116,6 +116,19 @@ struct State {
     own_smime: Vec<OwnSmime>,
     #[serde(default)]
     smime_peers: BTreeMap<String, SmimePeer>,
+    /// F5.4: publicaciones en WKD pedidas y aún sin confirmar.
+    #[serde(default)]
+    wks_pending: Vec<WksPending>,
+}
+
+/// F5.4: una publicación en WKD en curso.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WksPending {
+    pub address: String,
+    pub fingerprint: String,
+    /// La dirección del servicio a la que se mandó.
+    pub submission: String,
+    pub since: DateTime<Utc>,
 }
 
 /// Resumen de una clave o identidad propia (para Ajustes).
@@ -396,6 +409,34 @@ impl KeyStore {
             p.verified = verified;
             self.save(&st)?;
         }
+        Ok(true)
+    }
+
+    /// F5.4: anota una publicación en WKD pedida (reemplaza la anterior de esa dirección).
+    pub fn add_wks_pending(&self, p: WksPending) -> Result<()> {
+        let mut st = self.lock();
+        let a = norm(&p.address);
+        st.wks_pending.retain(|x| norm(&x.address) != a);
+        st.wks_pending.push(WksPending { address: a, ..p });
+        st.wks_pending.truncate(50);
+        self.save(&st)
+    }
+
+    /// F5.4: si `req` confirma una publicación que pedimos (misma dirección, huella y servicio),
+    /// la quita de las pendientes y devuelve `true` (entonces se contesta).
+    pub fn take_wks_pending(&self, req: &crate::wks::WksRequest) -> Result<bool> {
+        let mut st = self.lock();
+        let bare = |f: &str| f.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+        let before = st.wks_pending.len();
+        st.wks_pending.retain(|p| {
+            !(norm(&p.address) == norm(&req.address)
+                && bare(&p.fingerprint) == bare(&req.fingerprint)
+                && norm(&p.submission) == norm(&req.sender))
+        });
+        if st.wks_pending.len() == before {
+            return Ok(false);
+        }
+        self.save(&st)?;
         Ok(true)
     }
 

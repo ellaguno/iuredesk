@@ -63,6 +63,24 @@ pub fn init(dir: Option<&Path>, secrets: Arc<dyn SecretStore>) {
     install(Arc::new(crypto));
 }
 
+static WKD_BASE: RwLock<Option<String>> = RwLock::new(None);
+
+/// Solo pruebas: consultar WKD en este servidor en vez de en los dominios reales.
+#[doc(hidden)]
+pub fn set_wkd_base(base: Option<String>) {
+    if let Ok(mut g) = WKD_BASE.write() {
+        *g = base;
+    }
+}
+
+/// Cliente de WKD (el de pruebas si se fijó uno).
+pub fn wkd_client() -> iuredesk_crypto::Result<iuredesk_crypto::wkd::WkdClient> {
+    match WKD_BASE.read().ok().and_then(|g| g.clone()) {
+        Some(b) => iuredesk_crypto::wkd::WkdClient::with_base(&b),
+        None => iuredesk_crypto::wkd::WkdClient::new(),
+    }
+}
+
 /// Abre un mensaje (descifra/verifica). Sin correo seguro instalado, lo deja igual.
 pub fn open(raw: &[u8]) -> Opened {
     match get() {

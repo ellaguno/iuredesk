@@ -100,6 +100,16 @@ impl WkdClient {
         Ok(c)
     }
 
+    /// Base de pruebas, si la hay.
+    pub(crate) fn base(&self) -> Option<&str> {
+        self.base.as_deref()
+    }
+
+    /// `GET` acotado (para `wks`).
+    pub(crate) async fn fetch(&self, url: &str) -> Result<Option<Vec<u8>>> {
+        self.get(url).await
+    }
+
     async fn get(&self, url: &str) -> Result<Option<Vec<u8>>> {
         let mut resp = match self.http.get(url).send().await {
             Ok(r) => r,

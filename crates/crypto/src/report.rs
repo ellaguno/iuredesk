@@ -86,6 +86,10 @@ pub struct SecurityReport {
     /// F5.4: asunto protegido (`protected-headers="v1"`) que venía dentro de la parte cifrada.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protected_subject: Option<String>,
+    /// F5.4: solicitud de confirmación del servicio de publicación de claves (WKS) que venía
+    /// cifrada en el mensaje.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wks_request: Option<crate::wks::WksRequest>,
 }
 
 /// Tono de la insignia.
@@ -106,6 +110,7 @@ impl SecurityReport {
             signature: None,
             inline: false,
             protected_subject: None,
+            wks_request: None,
         }
     }
 

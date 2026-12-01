@@ -270,6 +270,12 @@ impl Crypto {
         {
             let _ = self.keys.learn(&from, k, KeySource::Autocrypt, *prefer, date);
         }
+        // F5.4: solicitud de confirmación de la publicación de claves (solo si venía cifrada).
+        if let Some(r) = report.as_mut()
+            && r.encrypted
+        {
+            r.wks_request = crate::wks::find_wks_text(&entity).and_then(|t| crate::wks::parse_request(&t));
+        }
         let mut outer = split.outer.clone();
         // F5.4: el asunto protegido de dentro manda sobre el de fuera («...»).
         if let Some(r) = report.as_mut()

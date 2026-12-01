@@ -29,6 +29,7 @@ pub mod secure;
 pub mod smime;
 mod smime_ecdh;
 pub mod wkd;
+pub mod wks;
 
 pub use error::{CryptoError, Result};
 pub use keystore::{KeyStore, MemoryVault, OwnKeyInfo, Vault};

@@ -30,6 +30,7 @@ mod shared;
 mod tasks;
 mod today;
 mod wizard;
+mod wks;
 
 pub use accounts::{ConnectionTest, kind_label, servers_editable, validate_account};
 pub use cal::{CalState, PimBackend, occurrence_start};
@@ -280,6 +281,12 @@ pub enum EngineJob {
     Day(Box<crate::today::DaySummary>),
     /// Comprobación de acceso a un buzón compartido (F8.1).
     SharedMailbox(std::result::Result<(), shared::SharedMailboxFailure>),
+    /// «Publicar en WKD» (F5.4): la dirección del servicio de publicación del dominio.
+    WksSubmit {
+        account: AccountId,
+        identity: iuredesk_model::account::Identity,
+        found: wks::WksFound,
+    },
     Failed(Text),
 }
 
@@ -2112,8 +2119,10 @@ impl Session {
                     self.refresh_envelope(id);
                     self.rebuild_rows();
                 }
+                // F5.4: la confirmación cifrada de una publicación en WKD pedida desde aquí.
+                let wks = body.security.as_ref().and_then(|r| r.wks_request.clone());
                 self.bodies.insert(id, body);
-                None
+                wks.and_then(|r| self.answer_wks(&r))
             }
             EngineJob::Discovery(r) => self.wizard_on_discovery(id, r),
             EngineJob::Probe(r) => self.wizard_on_probe(id, r, false),
@@ -2135,6 +2144,7 @@ impl Session {
                 None
             }
             EngineJob::SharedMailbox(r) => self.on_shared_mailbox(id, r),
+            EngineJob::WksSubmit { account, identity, found } => self.on_wks_submit(account, identity, found),
             EngineJob::Failed(t) => {
                 self.day_job_failed(id);
                 self.rows_job_done(id);

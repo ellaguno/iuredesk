@@ -616,7 +616,7 @@ pub fn frame(app: &mut DeskApp, ctx: &Context) {
                 });
             }
             ui.add_space(6.0);
-            for (_, ident) in &identities {
+            for (aid, ident) in &identities {
                 let addr = ident.email.trim().to_ascii_lowercase();
                 let has = own.iter().any(|k| k.addrs.contains(&addr));
                 ui.horizontal(|ui| {
@@ -656,6 +656,23 @@ pub fn frame(app: &mut DeskApp, ctx: &Context) {
                                 }
                                 waker();
                             });
+                        }));
+                    }
+                    // F5.4: publicarla en el directorio de claves del dominio (si ofrece WKS).
+                    if has
+                        && ui
+                            .button(pick("Publish in WKD", "Publicar en WKD"))
+                            .on_hover_text(pick(
+                                "Your provider publishes the key so others find it from your address alone.",
+                                "Tu proveedor publica la clave para que otros la encuentren solo con tu dirección.",
+                            ))
+                            .clicked()
+                    {
+                        let (aid, ident) = (*aid, ident.clone());
+                        actions.push(Box::new(move |app: &mut DeskApp| {
+                            if let Err(t) = app.session.publish_key_wkd(aid, ident) {
+                                app.notice(Notice::error(t));
+                            }
                         }));
                     }
                 });

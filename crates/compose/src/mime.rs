@@ -313,6 +313,23 @@ pub fn build_message(draft: &Draft, resolver: &dyn ContentResolver, opts: &Build
     }
 
     // --- Cuerpo ----------------------------------------------------------------------------
+    // F5.4: un mensaje de protocolo es solo su entidad (sin texto, HTML ni adjuntos).
+    if let Some((mime, text)) = &draft.sole_part {
+        let mime: String = mime.chars().filter(|c| c.is_ascii_graphic() && *c != ';').take(100).collect();
+        let part = MimePart::new(ContentType::new(mime), BodyPart::Text(text.clone().into()));
+        let raw = b.body(part).write_to_vec().map_err(|e| ComposeError::Build(e.to_string()))?;
+        let size = raw.len() as u64;
+        if size > opts.max_size {
+            return Err(ComposeError::TooLarge { size, max: opts.max_size });
+        }
+        return Ok(BuiltMessage {
+            raw,
+            message_id,
+            envelope_from,
+            recipients,
+            size_advice: SizeAdvice::for_size(size),
+        });
+    }
     let mut budget = opts.max_size;
     let text_part = MimePart::new(
         ContentType::new("text/plain").attribute("charset", "utf-8").attribute("format", "flowed"),
@@ -503,6 +520,25 @@ mod tests {
         assert_eq!(t[0], "<0@x>");
         assert_eq!(t.last().unwrap(), "<99@x>");
         assert_eq!(trim_references(&["<a@b>".into(), "a@b".into(), "basura".into()]), vec!["<a@b>".to_string()]);
+    }
+
+    /// F5.4: un mensaje de protocolo (WKS) es solo su entidad.
+    #[test]
+    fn sole_part_is_the_whole_body() {
+        let mut d = Draft::new(iuredesk_model::account::Identity {
+            name: "Ana".into(),
+            email: "ana@despacho.mx".into(),
+            signature: None,
+            reply_to: None,
+        });
+        d.to = vec![iuredesk_model::Mailbox::addr("key-submission@despacho.mx")];
+        d.subject = "Key publishing request".into();
+        d.body = crate::RichBody::from_plain("no debe salir");
+        d.sole_part = Some(("application/pgp-keys".into(), "-----BEGIN PGP PUBLIC KEY BLOCK-----\nX\n".into()));
+        let m = build_message(&d, &FsResolver, &BuildOptions::default()).unwrap();
+        let t = String::from_utf8_lossy(&m.raw);
+        assert!(t.contains("Content-Type: application/pgp-keys"), "{t}");
+        assert!(t.contains("BEGIN PGP PUBLIC KEY BLOCK") && !t.contains("no debe salir") && !t.contains("multipart"));
     }
 
     #[test]

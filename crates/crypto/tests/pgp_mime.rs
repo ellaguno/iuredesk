@@ -231,3 +231,39 @@ fn protected_subject_with_accents() {
     assert!(String::from_utf8_lossy(&signed).contains("Audiencia_ma=C3=B1ana"), "solo firmado: el asunto queda");
     assert_eq!(beto.open(&signed).report.unwrap().protected_subject, None);
 }
+
+/// F5.4: la solicitud de confirmación del servicio de publicación de claves llega cifrada; Ana la
+/// reconoce y solo la da por buena si confirma una publicación que ella pidió.
+#[test]
+fn wks_confirmation_request_is_recognized() {
+    use iuredesk_crypto::keystore::WksPending;
+    let ana = crypto();
+    let svc = crypto();
+    let fpr = ana.keys.generate_pgp("Ana", "ana@despacho.mx").unwrap();
+    svc.keys.generate_pgp("WKS", "key-submission@despacho.mx").unwrap();
+    svc.keys.import_public(ana.keys.export_pgp_public("ana@despacho.mx").unwrap().as_bytes()).unwrap();
+    ana.keys.import_public(svc.keys.export_pgp_public("key-submission@despacho.mx").unwrap().as_bytes()).unwrap();
+    let body = format!(
+        "type: confirmation-request\r\nsender: key-submission@despacho.mx\r\naddress: ana@despacho.mx\r\nfingerprint: {fpr}\r\nnonce: abc123\r\n"
+    );
+    let raw = format!(
+        "From: key-submission@despacho.mx\r\nTo: ana@despacho.mx\r\nSubject: Confirm your key publication\r\nDate: Tue, 1 Dec 2026 10:00:00 -0600\r\nMessage-ID: <w@d>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nConfirma tu clave.\r\n--b\r\nContent-Type: application/vnd.gnupg.wks\r\n\r\n{body}--b--\r\n"
+    );
+    let sealed = svc.seal(raw.as_bytes(), &["ana@despacho.mx".into()], BOTH).unwrap();
+    let req = ana.open(&sealed).report.unwrap().wks_request.expect("la solicitud");
+    assert_eq!((req.address.as_str(), req.nonce.as_str()), ("ana@despacho.mx", "abc123"));
+    // Sin haberla pedido, no se acepta; pedida, una sola vez.
+    assert!(!ana.keys.take_wks_pending(&req).unwrap());
+    ana.keys
+        .add_wks_pending(WksPending {
+            address: "ana@despacho.mx".into(),
+            fingerprint: fpr.clone(),
+            submission: "key-submission@despacho.mx".into(),
+            since: chrono::Utc::now(),
+        })
+        .unwrap();
+    assert!(ana.keys.take_wks_pending(&req).unwrap());
+    assert!(!ana.keys.take_wks_pending(&req).unwrap());
+    // Sin cifrar no cuenta (cualquiera podría mandarla).
+    assert!(ana.open(raw.as_bytes()).report.is_none_or(|r| r.wks_request.is_none()));
+}
