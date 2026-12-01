@@ -2,12 +2,15 @@
 //! PDF con `pdf-writer` (Rust puro). Cada página es una imagen RGB comprimida con Flate; los cortes
 //! de página se buscan en una franja en blanco cercana para no partir líneas de texto.
 //!
-//! Sin texto seleccionable (es una imagen a ~150 ppp): suficiente para imprimir y archivar; la
-//! capa de texto queda pendiente.
+//! F5.4: sobre cada imagen va una **capa de texto invisible** (modo de texto 3), carácter a
+//! carácter en su sitio, del mismo mapa de texto que usa la selección en pantalla (UX-22): el PDF
+//! se puede buscar y copiar. La letra es Helvetica estándar con `WinAnsiEncoding`: cubre el
+//! español y Europa occidental; lo demás queda como «?» en el texto (la imagen se ve bien).
 
 use std::io::Write as _;
 
-use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
+use pdf_writer::types::TextRenderingMode;
+use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 
 use crate::{Error, RenderOptions, render};
 
@@ -140,6 +143,15 @@ pub fn html_to_pdf(html: &str, opts: &PrintOptions) -> Result<Vec<u8>, Error> {
         r
     };
     let pages: Vec<(Ref, Ref, Ref)> = breaks.iter().map(|_| (alloc(), alloc(), alloc())).collect();
+    let font_id = alloc();
+    // Anchos uniformes (500): con la escala horizontal de cada carácter, cubre justo su caja y los
+    // lectores no ven huecos entre letras (que tomarían por espacios).
+    pdf.type1_font(font_id)
+        .base_font(Name(b"Helvetica"))
+        .encoding_predefined(Name(b"WinAnsiEncoding"))
+        .first_char(32)
+        .last_char(255)
+        .widths(std::iter::repeat_n(500.0, 224));
     pdf.catalog(catalog).pages(tree);
     pdf.pages(tree).kids(pages.iter().map(|p| p.0)).count(pages.len() as i32);
     let mut di = pdf.document_info(info);
@@ -175,16 +187,98 @@ pub fn html_to_pdf(html: &str, opts: &PrintOptions) -> Result<Vec<u8>, Error> {
         c.transform([w_pt, 0.0, 0.0, h_pt, margin, ph - margin - h_pt]);
         c.x_object(Name(b"Im1"));
         c.restore_state();
+        text_layer(&mut c, &r.text, y0, y1, margin, ph);
         pdf.stream(content_id, &c.finish());
 
         let mut page = pdf.page(page_id);
         page.media_box(Rect::new(0.0, 0.0, pw, ph));
         page.parent(tree);
         page.contents(content_id);
-        page.resources().x_objects().pair(Name(b"Im1"), image_id);
+        let mut res = page.resources();
+        res.x_objects().pair(Name(b"Im1"), image_id);
+        res.fonts().pair(Name(b"F1"), font_id);
+        res.finish();
         page.finish();
     }
     Ok(pdf.finish())
+}
+
+/// Un carácter en `WinAnsiEncoding` (lo que no cabe, `?`).
+fn win_ansi(c: char) -> u8 {
+    match c {
+        ' '..='~' => c as u8,
+        '\u{a0}'..='\u{ff}' => c as u32 as u8,
+        '€' => 0x80,
+        '‚' => 0x82,
+        'ƒ' => 0x83,
+        '„' => 0x84,
+        '…' => 0x85,
+        '†' => 0x86,
+        '‡' => 0x87,
+        'ˆ' => 0x88,
+        '‰' => 0x89,
+        'Š' => 0x8A,
+        '‹' => 0x8B,
+        'Œ' => 0x8C,
+        'Ž' => 0x8E,
+        '‘' => 0x91,
+        '’' => 0x92,
+        '“' => 0x93,
+        '”' => 0x94,
+        '•' => 0x95,
+        '–' => 0x96,
+        '—' => 0x97,
+        '˜' => 0x98,
+        '™' => 0x99,
+        'š' => 0x9A,
+        '›' => 0x9B,
+        'œ' => 0x9C,
+        'ž' => 0x9E,
+        'Ÿ' => 0x9F,
+        '\t' | '\n' | '\r' => b' ',
+        _ => b'?',
+    }
+}
+
+/// F5.4: el texto de la franja `y0..y1` (px físicos de la imagen) como texto invisible en su
+/// sitio, carácter a carácter (así seleccionar en el visor cae sobre lo que se ve).
+fn text_layer(c: &mut Content, map: &crate::textmap::TextMap, y0: usize, y1: usize, margin: f32, ph: f32) {
+    let to_pt = 1.0 / SCALE / PX_PER_PT;
+    let (top, bottom) = (y0 as f32, y1 as f32);
+    let mut open = false;
+    for g in &map.glyphs {
+        let r = g.rect;
+        // Solo lo que cae en esta página (por el centro de la línea).
+        let mid = r.y + r.height / 2.0;
+        if mid < top || mid >= bottom || r.height <= 0.0 {
+            continue;
+        }
+        let Some(text) = map.text.get(g.at as usize..(g.at as usize).saturating_add(usize::from(g.len))) else {
+            continue;
+        };
+        let bytes: Vec<u8> = text.chars().map(win_ansi).collect();
+        if bytes.is_empty() {
+            continue;
+        }
+        if !open {
+            c.begin_text();
+            c.set_text_rendering_mode(TextRenderingMode::Invisible);
+            open = true;
+        }
+        // Tamaño ≈ 80 % de la línea; línea base al 80 % de su alto.
+        let size = (r.height * to_pt * 0.8).max(1.0);
+        let x = margin + r.x * to_pt;
+        let y = ph - margin - (r.y - top + r.height * 0.8) * to_pt;
+        // Ancho natural de Helvetica ≈ 0,5 em por carácter: escala horizontal para cubrir su caja.
+        let natural = size * 0.5 * bytes.len() as f32;
+        let sx = if natural > 0.0 { (r.width * to_pt / natural).clamp(0.05, 20.0) } else { 1.0 };
+        c.set_font(Name(b"F1"), size);
+        c.set_text_matrix([sx, 0.0, 0.0, 1.0, x, y]);
+        c.show(Str(&bytes));
+    }
+    if open {
+        c.end_text();
+    }
 }
 
 /// Escapa texto para meterlo en HTML.
@@ -255,6 +349,48 @@ mod tests {
         let b = page_breaks(&rgba, w, 100, 42, 10);
         assert_eq!(b.first(), Some(&(0, 39)), "corta antes de la línea de texto");
         assert_eq!(b.last().map(|x| x.1), Some(100));
+    }
+
+    #[test]
+    fn text_layer_is_searchable() {
+        let html = message_html(&[("Asunto".into(), "Audiencia mañana".into())], None, "Pagar 100 €");
+        let pdf = html_to_pdf(&html, &PrintOptions::default()).unwrap();
+        // El texto invisible: modo 3, la letra F1 y los caracteres en orden.
+        // Cadenas de `Tj`, literales `(…)` o en hexadecimal `<…>` (así escribe los no ASCII).
+        let shown: Vec<u8> = {
+            let mut out = Vec::new();
+            let mut i = 0;
+            while let Some(p) = pdf.get(i..).and_then(|r| r.windows(3).position(|w| w == b" Tj")) {
+                let end = i + p;
+                let head = pdf.get(..end).unwrap_or(&[]);
+                match head.last() {
+                    Some(b')') => {
+                        if let Some(start) = head.iter().rposition(|b| *b == b'(') {
+                            out.extend_from_slice(head.get(start + 1..end - 1).unwrap_or(&[]));
+                        }
+                    }
+                    Some(b'>') => {
+                        if let Some(start) = head.iter().rposition(|b| *b == b'<') {
+                            let hex = String::from_utf8_lossy(head.get(start + 1..end - 1).unwrap_or(&[])).to_string();
+                            let hex: String = hex.chars().filter(char::is_ascii_hexdigit).collect();
+                            for k in (0..hex.len() / 2).map(|k| k * 2) {
+                                out.push(u8::from_str_radix(&hex[k..k + 2], 16).unwrap());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                i = end + 3;
+            }
+            out
+        };
+        let s = String::from_utf8_lossy(&pdf);
+        assert!(s.contains("3 Tr") && s.contains("/F1") && s.contains("/WinAnsiEncoding"));
+        let has = |needle: &[u8]| shown.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"Audiencia ma\xf1ana"), "{:?}", String::from_utf8_lossy(&shown));
+        assert!(has(b"Pagar 100 \x80"), "el euro en WinAnsi");
+        assert_eq!(win_ansi('ñ'), 0xF1);
+        assert_eq!(win_ansi('字'), b'?');
     }
 
     #[test]
