@@ -15,12 +15,14 @@ objc2 = { workspace = true }
 objc2-foundation = { workspace = true, features = [
     # `objc2-core-services` solo aporta los alias `AEEventClass`/`AEKeyword` (u32) de la firma.
     "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSURL", "objc2-core-services",
-    "NSBundle", "NSDictionary",
+    "NSBundle", "NSDictionary", "NSArray", "NSSet",
 ] }
 # R1.5: delegado de UNUserNotificationCenter (clic en un aviso) y `userInfo` del aviso.
 objc2-user-notifications = { workspace = true, features = [
     "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse",
     "UNUserNotificationCenter",
+    # UX-28: botones «Archivar» y «Responder» del aviso de un mensaje.
+    "UNNotificationAction", "UNNotificationCategory",
 ] }
 block2 = { workspace = true }
 

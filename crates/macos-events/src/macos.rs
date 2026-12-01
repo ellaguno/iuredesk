@@ -17,14 +17,19 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_foundation::{
-    NSAppleEventDescriptor, NSAppleEventManager, NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSString,
+    NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSBundle, NSDictionary, NSNotification, NSNotificationCenter,
+    NSSet, NSString,
 };
 use objc2_user_notifications::{
-    UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationResponse,
+    UNMutableNotificationContent, UNNotification, UNNotificationAction, UNNotificationActionOptions,
+    UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationPresentationOptions, UNNotificationResponse,
     UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-use crate::{INBOX, MAX_PENDING, MacEventsError, NOTIFICATION_LINK_KEY, deliver_click, notification_link};
+use crate::{
+    ACTION_ARCHIVE, ACTION_REPLY, INBOX, MAX_PENDING, MESSAGE_CATEGORY, MacEventsError, NOTIFICATION_LINK_KEY,
+    deliver_click, is_plain_message_link, notification_link,
+};
 
 /// Código de cuatro letras de Carbon (`'GURL'` → `0x4755524C`).
 const fn code(c: &[u8; 4]) -> u32 {
@@ -156,12 +161,44 @@ fn clicked_link(response: &UNNotificationResponse) -> Option<String> {
     Some(value.to_string())
 }
 
+/// UX-28: registra la categoría del aviso de un mensaje con los botones «Archivar» (en segundo
+/// plano) y «Responder» (trae la app al frente), con sus textos en el idioma de la interfaz. Solo
+/// dentro del `.app` (fuera, el centro de notificaciones aborta el proceso).
+pub fn register_message_actions(archive: &str, reply: &str) {
+    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        return;
+    }
+    let archive = UNNotificationAction::actionWithIdentifier_title_options(
+        &NSString::from_str(ACTION_ARCHIVE),
+        &NSString::from_str(archive),
+        UNNotificationActionOptions::empty(),
+    );
+    let reply = UNNotificationAction::actionWithIdentifier_title_options(
+        &NSString::from_str(ACTION_REPLY),
+        &NSString::from_str(reply),
+        UNNotificationActionOptions::Foreground,
+    );
+    let actions = NSArray::from_retained_slice(&[archive, reply]);
+    let category = UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+        &NSString::from_str(MESSAGE_CATEGORY),
+        &actions,
+        &NSArray::new(),
+        UNNotificationCategoryOptions::empty(),
+    );
+    let set = NSSet::from_retained_slice(&[category]);
+    UNUserNotificationCenter::currentNotificationCenter().setNotificationCategories(&set);
+}
+
 /// Guarda en el `userInfo` del aviso el enlace que abre su clic (si [`notification_link`] lo
 /// acepta; si no, no hace nada y el clic solo trae la app al frente).
 pub fn set_notification_link(content: &UNMutableNotificationContent, link: &str) {
     let Some(link) = notification_link(link) else {
         return;
     };
+    // UX-28: el aviso de un mensaje lleva los botones de su categoría.
+    if is_plain_message_link(&link) {
+        content.setCategoryIdentifier(&NSString::from_str(MESSAGE_CATEGORY));
+    }
     let key = NSString::from_str(NOTIFICATION_LINK_KEY);
     let value = NSString::from_str(&link);
     let info = NSDictionary::<NSString, NSString>::from_slices(&[&*key], &[&*value]);

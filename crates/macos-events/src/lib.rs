@@ -54,6 +54,19 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 /// Clave del `userInfo` de un aviso de macOS con el enlace que abre su clic.
 pub const NOTIFICATION_LINK_KEY: &str = "iuredesk-link";
 
+/// UX-28: categoría del aviso de un solo mensaje (lleva los botones «Archivar» y «Responder»).
+pub const MESSAGE_CATEGORY: &str = "iuredesk-message";
+/// UX-28: identificador del botón «Archivar».
+pub const ACTION_ARCHIVE: &str = "iuredesk-archive";
+/// UX-28: identificador del botón «Responder».
+pub const ACTION_REPLY: &str = "iuredesk-reply";
+
+/// UX-28: ¿el enlace es de un solo mensaje, sin acción ya puesta? (Solo esos llevan botones.)
+pub fn is_plain_message_link(link: &str) -> bool {
+    let l = link.trim();
+    l.get(..19).is_some_and(|h| h.eq_ignore_ascii_case("iuredesk://message/")) && l.len() > 19 && !l.contains('?')
+}
+
 /// `UNNotificationDismissActionIdentifier` (su valor es este texto; así no se lee un `extern
 /// static`): el usuario cerró el aviso sin abrirlo.
 pub const DISMISS_ACTION: &str = "com.apple.UNNotificationDismissActionIdentifier";
@@ -83,7 +96,19 @@ pub(crate) fn deliver_click(inbox: &Inbox, action: &str, value: Option<&str>) ->
     if action == DISMISS_ACTION {
         return false;
     }
-    value.and_then(notification_link).is_some_and(|link| inbox.push(&link))
+    let Some(link) = value.and_then(notification_link) else { return false };
+    // UX-28: un botón del aviso es el mismo enlace con `?action=` (lo atiende la app).
+    let suffix = match action {
+        ACTION_ARCHIVE => Some("archive"),
+        ACTION_REPLY => Some("reply"),
+        _ => None,
+    };
+    let link = match suffix {
+        Some(a) if is_plain_message_link(&link) => format!("{link}?action={a}"),
+        Some(_) => return false,
+        None => link,
+    };
+    inbox.push(&link)
 }
 
 /// Errores de [`install`].
@@ -165,7 +190,7 @@ static INBOX: Inbox = Inbox::new();
 /// macOS: guarda en el `userInfo` del aviso el enlace que abre su clic (si [`notification_link`]
 /// lo acepta; si no, el clic solo trae la app al frente).
 #[cfg(target_os = "macos")]
-pub use macos::set_notification_link;
+pub use macos::{register_message_actions, set_notification_link};
 
 /// Registra los manejadores de Apple Events y, dentro del `.app`, el delegado de notificaciones
 /// (macOS; en los demás sistemas no hace nada y devuelve `Ok`). Llamar una vez, en el hilo principal, antes de `eframe::run_native`; las
@@ -322,6 +347,26 @@ mod tests {
         assert!(!deliver_click(&inbox, default, None));
         assert!(!deliver_click(&inbox, default, Some("https://malo.example")));
         assert_eq!(inbox.drain(), vec!["iuredesk://message/a@b".to_string(), "iuredesk://event/u1".to_string()]);
+    }
+
+    #[test]
+    fn botones_del_aviso_llevan_la_accion() {
+        // UX-28: «Archivar» y «Responder» son el enlace del mensaje con `?action=`.
+        let inbox = Inbox::new();
+        assert!(deliver_click(&inbox, ACTION_ARCHIVE, Some("iuredesk://message/a@b")));
+        assert!(deliver_click(&inbox, ACTION_REPLY, Some("iuredesk://message/a@b")));
+        // Solo sobre un mensaje sin acción ya puesta.
+        assert!(!deliver_click(&inbox, ACTION_ARCHIVE, Some("iuredesk://event/u1")));
+        assert!(!deliver_click(&inbox, ACTION_REPLY, Some("iuredesk://message/a@b?action=archive")));
+        assert_eq!(
+            inbox.drain(),
+            vec![
+                "iuredesk://message/a@b?action=archive".to_string(),
+                "iuredesk://message/a@b?action=reply".to_string()
+            ]
+        );
+        assert!(is_plain_message_link("IUREDESK://message/x"));
+        assert!(!is_plain_message_link("iuredesk://message/"));
     }
 
     #[test]

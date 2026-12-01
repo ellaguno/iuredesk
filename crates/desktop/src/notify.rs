@@ -19,9 +19,9 @@
 //! - Otros: `None` (solo los avisos dentro de la ventana).
 //!
 //! UX-28: el aviso de un solo mensaje (`iuredesk://message/<id>`) lleva además los botones
-//! «Archivar» y «Responder» en Linux y Windows; cada uno es el mismo enlace con
-//! `?action=archive|reply`. En macOS haría falta una categoría con acciones en el módulo de Apple
-//! Events (el único con `unsafe`); allí sigue solo el clic.
+//! «Archivar» y «Responder»; cada uno es el mismo enlace con `?action=archive|reply`. En macOS,
+//! una categoría con dos acciones (`iuredesk_macos_events::register_message_actions`) y el
+//! delegado de avisos arma el enlace con la acción.
 
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
@@ -120,7 +120,7 @@ pub fn system_notifier(labels: Labels, on_click: OnClick) -> Option<Notify> {
     }
     #[cfg(target_os = "macos")]
     {
-        macos::notifier()
+        macos::notifier(&labels)
     }
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     {
@@ -207,9 +207,11 @@ mod macos {
 
     use super::{Notify, clip};
 
-    pub(super) fn notifier() -> Option<Notify> {
+    pub(super) fn notifier(labels: &super::Labels) -> Option<Notify> {
         // Fuera de un `.app` (p. ej. `cargo run`) el centro de notificaciones aborta el proceso.
         NSBundle::mainBundle().bundleIdentifier()?;
+        // UX-28: los botones «Archivar» y «Responder» del aviso de un mensaje.
+        iuredesk_macos_events::register_message_actions(&labels.archive, &labels.reply);
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let done = RcBlock::new(|_granted: Bool, _err: *mut NSError| {});
         center.requestAuthorizationWithOptions_completionHandler(
