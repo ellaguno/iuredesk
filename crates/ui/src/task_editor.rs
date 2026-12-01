@@ -183,6 +183,11 @@ pub(crate) fn is_open(app: &DeskApp) -> bool {
 fn date_field(ui: &mut Ui, text: &mut String, value: &mut NaiveDate, name: &str) {
     let r = ui.add(egui::TextEdit::singleline(text).desired_width(96.0).hint_text(pick("YYYY-MM-DD", "AAAA-MM-DD")));
     crate::widgets::named(&r, egui::Role::TextInput, name);
+    // F2.4: o elegirla en el mes.
+    if crate::widgets::date_picker_button(ui, r.id, value) {
+        *text = value.format("%Y-%m-%d").to_string();
+        return;
+    }
     if r.changed()
         && let Ok(d) = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
     {

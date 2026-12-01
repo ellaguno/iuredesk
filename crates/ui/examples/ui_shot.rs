@@ -955,6 +955,14 @@ fn main() -> Result<(), String> {
             later(&mut harness);
         }
     }
+    // F2.4: `--editor --date-picker`: el mes desplegado junto a la fecha de inicio.
+    if diagram_flag("--date-picker") {
+        use egui_kittest::kittest::Queryable;
+        let found = harness.query_all_by_label(pick_label("Choose a date", "Elegir fecha")).next().map(|n| n.click());
+        if found.is_some() {
+            later(&mut harness);
+        }
+    }
     let mut image = harness.render()?;
     if let Some(ch) = flag("--crop-height").and_then(|v| v.parse::<u32>().ok()) {
         let (iw, ih) = image.dimensions();

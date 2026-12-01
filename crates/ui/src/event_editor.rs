@@ -477,6 +477,11 @@ fn time_combo(ui: &mut Ui, id: (&str, u8), min: &mut i64, end: bool) {
 fn date_field(ui: &mut Ui, text: &mut String, value: &mut NaiveDate) -> bool {
     let r = ui.add(egui::TextEdit::singleline(text).desired_width(96.0).hint_text(pick("YYYY-MM-DD", "AAAA-MM-DD")));
     crate::widgets::named(&r, egui::Role::TextInput, pick("Date", "Fecha"));
+    // F2.4: o elegirla en el mes.
+    if crate::widgets::date_picker_button(ui, r.id, value) {
+        *text = value.format("%Y-%m-%d").to_string();
+        return true;
+    }
     if r.changed()
         && let Ok(d) = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
     {

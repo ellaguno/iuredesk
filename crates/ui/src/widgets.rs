@@ -264,6 +264,110 @@ pub fn center_tinted<R>(
     })
 }
 
+/// Las 42 casillas (6 semanas, de lunes a domingo) del mes que contiene `day`.
+pub fn month_cells(day: chrono::NaiveDate) -> Vec<chrono::NaiveDate> {
+    use chrono::Datelike;
+    let first = day.with_day(1).unwrap_or(day);
+    let back = i64::from(first.weekday().num_days_from_monday());
+    let start = first - chrono::Duration::days(back);
+    (0..42).map(|k| start + chrono::Duration::days(k)).collect()
+}
+
+/// F2.4: botón con un mes desplegable para elegir una fecha (junto a un campo `AAAA-MM-DD`).
+/// Devuelve `true` si se eligió una. El mes que se ve se recuerda mientras está abierto.
+pub fn date_picker_button(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut chrono::NaiveDate,
+) -> bool {
+    let id = egui::Id::unique(("date-picker", salt));
+    // Cada selector con su propio espacio de ids (su mes y su rejilla no se mezclan con los de
+    // otro campo de fecha de la misma ventana).
+    ui.push_id(id, |ui| date_picker_inner(ui, id, value)).inner
+}
+
+fn date_picker_inner(ui: &mut Ui, id: egui::Id, value: &mut chrono::NaiveDate) -> bool {
+    use chrono::Datelike;
+    let c = theme::colors(ui);
+    let button = icons::icon_button(ui, Icon::Calendar, iurefficient_ui::pick("Choose a date", "Elegir fecha"), true);
+    let mut picked = false;
+    let shown_id = id.with("month");
+    egui::Popup::menu(&button).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let mut shown: chrono::NaiveDate = ui.data(|d| d.get_temp(shown_id)).unwrap_or(*value);
+        ui.horizontal(|ui| {
+            if icons::icon_button(ui, Icon::ChevronLeft, iurefficient_ui::pick("Previous month", "Mes anterior"), true)
+                .clicked()
+            {
+                shown = shown.checked_sub_months(chrono::Months::new(1)).unwrap_or(shown);
+            }
+            let title = format!("{} {}", iuredesk_engine::time::month_name(shown.month()), shown.year());
+            ui.add_sized(vec2(140.0, 20.0), egui::Label::new(RichText::new(title).strong()));
+            if icons::icon_button(ui, Icon::ChevronRight, iurefficient_ui::pick("Next month", "Mes siguiente"), true)
+                .clicked()
+            {
+                shown = shown.checked_add_months(chrono::Months::new(1)).unwrap_or(shown);
+            }
+        });
+        let today = chrono::Local::now().date_naive();
+        let cell = vec2(28.0, 24.0);
+        egui::Grid::new(id.with("grid")).spacing(vec2(2.0, 2.0)).show(ui, |ui| {
+            let first = month_cells(shown);
+            for d in first.iter().take(7) {
+                ui.add_sized(
+                    cell,
+                    egui::Label::new(
+                        RichText::new(iuredesk_engine::time::weekday_short(*d))
+                            .color(c.text_muted)
+                            .size(theme::density(ui.ctx()).small_size()),
+                    ),
+                );
+            }
+            ui.end_row();
+            for (k, d) in first.iter().enumerate() {
+                let in_month = d.month() == shown.month();
+                let on = *d == *value;
+                let mut text = RichText::new(d.day().to_string());
+                text = if on {
+                    text.color(c.on_accent).strong()
+                } else if !in_month {
+                    text.color(c.text_muted)
+                } else {
+                    text.color(c.text)
+                };
+                if *d == today && !on {
+                    text = text.underline();
+                }
+                let b = egui::Button::new(text).min_size(cell).frame(on).fill(if on {
+                    c.accent
+                } else {
+                    Color32::TRANSPARENT
+                });
+                let r = ui.add(b);
+                let r = r.on_hover_text(d.format("%Y-%m-%d").to_string());
+                named(&r, egui::Role::Button, &d.format("%Y-%m-%d").to_string());
+                if r.clicked() {
+                    *value = *d;
+                    picked = true;
+                    ui.close();
+                }
+                if k % 7 == 6 {
+                    ui.end_row();
+                }
+            }
+        });
+        if ui.button(iurefficient_ui::pick("Today", "Hoy")).clicked() {
+            *value = today;
+            picked = true;
+            ui.close();
+        }
+        ui.data_mut(|d| d.insert_temp(shown_id, shown));
+    });
+    if !egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&button)) && !picked {
+        ui.data_mut(|d| d.remove::<chrono::NaiveDate>(shown_id));
+    }
+    picked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +379,20 @@ mod tests {
         assert_eq!(tint(Some([0xf5, 0xf0, 0xe6])).map(|t| t.1), Some(false));
         assert_eq!(tint(Some([0xff, 0xff, 0x00])).map(|t| t.1), Some(false), "amarillo: texto oscuro");
         assert_eq!(tint(Some([0x1e, 0x3a, 0x8a])).map(|t| t.1), Some(true));
+    }
+
+    #[test]
+    fn month_grid_starts_on_monday() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let cells = month_cells(d);
+        assert_eq!(cells.len(), 42);
+        // El 1 de diciembre de 2026 es martes: la rejilla empieza el lunes 30 de noviembre.
+        assert_eq!(cells[0], chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap());
+        assert_eq!(cells[1], chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap());
+        assert!(cells.contains(&chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap()));
+        // Un mes que empieza en lunes no deja la primera semana vacía.
+        let june = month_cells(chrono::NaiveDate::from_ymd_opt(2026, 6, 15).unwrap());
+        assert_eq!(june[0], chrono::NaiveDate::from_ymd_opt(2026, 6, 1).unwrap());
     }
 
     #[test]

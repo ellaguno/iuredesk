@@ -234,3 +234,32 @@ fn long_calendar_list_scrolls_in_the_sidebar() {
     let r = h.query_all_by_label("Transferido 39").next().unwrap().rect();
     assert!(r.bottom() <= height, "el último calendario se alcanza desplazando la barra: {r:?}");
 }
+
+/// F2.4: la fecha se elige en un mes desplegable (además de escribirla).
+#[test]
+fn date_picker_sets_the_start_date() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path());
+    a.session.module = Module::Calendar;
+    assert!(a.demo_event_editor());
+    let mut h = harness(a);
+    settle(&mut h);
+    let field = h.get_all_by_role_and_label(Role::TextInput, "Fecha").next().unwrap();
+    let before = chrono::NaiveDate::parse_from_str(&field.value().unwrap_or_default(), "%Y-%m-%d").unwrap();
+    h.get_all_by_label("Elegir fecha").next().unwrap().click();
+    h.run_steps(3);
+    let next = before + chrono::Duration::days(1);
+    // El mini mes de la barra lateral también tiene sus días: el del desplegable queda junto al
+    // editor (a la derecha de la barra).
+    let label = next.format("%Y-%m-%d").to_string();
+    let in_popup = |h: &Harness<'_, DeskApp>, l: &str| {
+        h.query_all_by_role_and_label(Role::Button, l).filter(|n| n.rect().left() > 300.0).count()
+    };
+    assert_eq!(in_popup(&h, &label), 1, "el mes desplegado");
+    h.query_all_by_role_and_label(Role::Button, &label).find(|n| n.rect().left() > 300.0).unwrap().click();
+    h.run_steps(3);
+    let field = h.get_all_by_role_and_label(Role::TextInput, "Fecha").next().unwrap();
+    assert_eq!(field.value().as_deref(), Some(next.format("%Y-%m-%d").to_string().as_str()));
+    assert_eq!(in_popup(&h, &label), 0, "el mes se cierra al elegir");
+}
