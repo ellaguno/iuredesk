@@ -14,7 +14,7 @@ use iurefficient_connect::apps::{self as capps, AppId};
 
 use crate::dav::DavMount;
 use crate::mcp_client::{McpClient, McpOptions};
-use crate::opener::{Opener, SystemOpener};
+use crate::opener::{NullOpener, Opener, SystemOpener};
 
 /// Texto en los dos idiomas de la interfaz.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -269,18 +269,22 @@ impl Suite {
         }
         s.voz_socket = default_voz_socket();
         s.mounts = Arc::new(capps::iuredav_mounts);
+        s.opener = Arc::new(SystemOpener);
+        s.cache_dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("iuredesk").join("suite");
         s
     }
 
     /// Ninguna app instalada, sin socket de voz ni unidades (base para pruebas o para desactivar
-    /// las integraciones).
+    /// las integraciones). Inerte: no abre ni lanza nada ([`NullOpener`]; otro con
+    /// [`Suite::with_opener`]) y sus temporales van al directorio temporal, no a `~/.cache`. Antes
+    /// usaba el abridor del sistema: las pruebas que fingían IureEditor abrían el real.
     pub fn empty() -> Self {
         Self {
             paths: HashMap::new(),
-            opener: Arc::new(SystemOpener),
+            opener: Arc::new(NullOpener),
             voz_socket: None,
             mounts: Arc::new(Vec::new),
-            cache_dir: dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("iuredesk").join("suite"),
+            cache_dir: std::env::temp_dir().join("iuredesk-tests").join("suite"),
             mcp: McpOptions::default(),
         }
     }
@@ -532,6 +536,20 @@ mod tests {
             assert!(h.text.es.contains(app.name()) && h.text.en.contains(app.name()));
         }
         assert_eq!(SisterApp::Editor.scheme(), Some("iureditor"));
+    }
+
+    /// Regresión: las pruebas de la UI fingían IureEditor con `Suite::empty()` y, con el abridor
+    /// del sistema, cada corrida abría notas vacías en el IureEditor real y dejaba copias en
+    /// `~/.cache/iuredesk/suite/iureditor`.
+    #[test]
+    fn suite_vacia_no_abre_nada_ni_escribe_en_la_cache_del_usuario() {
+        let s = Suite::empty().with_app(SisterApp::Editor, "/no/existe/iureditor");
+        let doc = crate::EditorTarget::NewDocument { file_name: "Nota 11 20.md".into(), markdown: "# Nota".into() };
+        let Ok(Outcome::Ready(r)) = s.open_in_iureditor(&doc) else { panic!("debería abrirse (sin abrir nada)") };
+        let path = r.path.unwrap();
+        assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
+        let _ = std::fs::remove_file(path);
+        assert!(s.opener.open_url("iureditor://open?path=%2Ftmp%2Fx.md").is_ok());
     }
 
     #[test]

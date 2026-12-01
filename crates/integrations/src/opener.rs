@@ -37,3 +37,19 @@ impl Opener for SystemOpener {
         }
     }
 }
+
+/// El de [`crate::Suite::empty`]: no abre ni lanza nada (responde que sí). Una suite fingida en
+/// pruebas («IureEditor instalado en /opt/…») no debe abrir la app real del equipo por su
+/// `iureditor://`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NullOpener;
+
+impl Opener for NullOpener {
+    fn open_url(&self, _url: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn launch(&self, _program: &Path, _args: &[String]) -> std::io::Result<()> {
+        Ok(())
+    }
+}
