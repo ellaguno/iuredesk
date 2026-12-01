@@ -216,6 +216,29 @@ impl EwsAccount {
 
     // ---------------------------------------------------------------- carpetas
 
+    /// F8.2: escucha la bandeja en vivo (`GetStreamingEvents`). `Ok(true)`: hubo cambios
+    /// (sincronizar); `Ok(false)`: el servidor cerró la escucha sin cambios. Si la suscripción ya no
+    /// vale, se olvida (`sub = None`) y vuelve el error.
+    pub(crate) async fn listen(&self, sub: &mut Option<String>) -> Result<bool> {
+        use iuredesk_ews::streaming::{STREAM_MINUTES, StreamWake};
+        let id = match sub.clone() {
+            Some(id) => id,
+            None => {
+                let id = self.client.subscribe_streaming().await?;
+                *sub = Some(id.clone());
+                id
+            }
+        };
+        match self.client.wait_streaming(&id, STREAM_MINUTES).await {
+            Ok(StreamWake::Changed) => Ok(true),
+            Ok(StreamWake::Closed) => Ok(false),
+            Err(e) => {
+                *sub = None;
+                Err(e.into())
+            }
+        }
+    }
+
     async fn known(&self) -> Result<Known> {
         if let Some(k) = self.known.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             return Ok(k);

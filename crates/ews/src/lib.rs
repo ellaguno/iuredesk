@@ -29,6 +29,7 @@ pub mod kerberos;
 pub mod ntlm;
 pub mod ops;
 pub mod soap;
+pub mod streaming;
 pub mod tasks;
 
 use std::future::Future;
@@ -361,6 +362,20 @@ impl EwsClient {
             negotiate_offered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             peer_cert: Arc::new(std::sync::Mutex::new(None)),
         })
+    }
+
+    /// La misma conexión lógica (autenticación, NTLM, Kerberos compartidos) con otro tiempo total
+    /// por petición: para la escucha en vivo, que dura minutos (F8.2).
+    pub fn with_timeout(&self, timeout: Duration) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(timeout)
+            .connect_timeout(Duration::from_secs(20))
+            .user_agent(concat!("IureDesk/", env!("CARGO_PKG_VERSION")))
+            .http1_only()
+            .pool_max_idle_per_host(1)
+            .tls_info(true)
+            .build()?;
+        Ok(Self { http, ..self.clone() })
     }
 
     /// Cambia el KDC de Kerberos (pruebas).

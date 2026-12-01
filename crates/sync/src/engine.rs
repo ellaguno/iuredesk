@@ -205,7 +205,13 @@ impl SyncEngine {
                     Ok(e) => {
                         let (t, s) = (tx.clone(), inner.shutdown.subscribe());
                         tasks.push(rt.spawn(run_poll_inbox(opts.graph_inbox_poll, t, s)));
-                        Arc::new(e)
+                        let e = Arc::new(e);
+                        // F8.2: avisos en vivo; el sondeo sigue como respaldo.
+                        if opts.idle {
+                            let (w, t, s) = (Arc::clone(&e), tx.clone(), inner.shutdown.subscribe());
+                            tasks.push(rt.spawn(run_ews_stream(w, t, s)));
+                        }
+                        e
                     }
                     Err(e) => {
                         ctx.emit_error(&e);
@@ -344,6 +350,57 @@ async fn run_poll_inbox(every: Duration, tx: mpsc::Sender<Cmd>, shutdown: watch:
                 let _ = tx.try_send(Cmd::Sync { inbox_only: true, reply: None });
             }
             _ = wait_shutdown(shutdown.clone()) => break,
+        }
+    }
+}
+
+/// F8.2: escucha en vivo de la bandeja de Exchange; cada aviso pide sincronizar la bandeja. Si
+/// el servidor no la ofrece (falla una y otra vez sin haber funcionado nunca), se deja y queda el
+/// sondeo. Un servidor que cierra al instante no se martilla.
+async fn run_ews_stream(ews: Arc<EwsAccount>, tx: mpsc::Sender<Cmd>, shutdown: watch::Receiver<bool>) {
+    const MIN_GAP: Duration = Duration::from_secs(2);
+    let mut sub: Option<String> = None;
+    let mut delay = Duration::from_secs(30);
+    let (mut failures, mut ever_worked) = (0u32, false);
+    loop {
+        if shutdown_requested(&shutdown) {
+            break;
+        }
+        let started = std::time::Instant::now();
+        let r = tokio::select! {
+            r = ews.listen(&mut sub) => r,
+            _ = wait_shutdown(shutdown.clone()) => break,
+        };
+        match r {
+            Ok(changed) => {
+                ever_worked = true;
+                failures = 0;
+                delay = Duration::from_secs(30);
+                if changed {
+                    let _ = tx.try_send(Cmd::Sync { inbox_only: true, reply: None });
+                }
+                let gap = MIN_GAP.saturating_sub(started.elapsed());
+                if !gap.is_zero() {
+                    tokio::select! {
+                        _ = tokio::time::sleep(gap) => {},
+                        _ = wait_shutdown(shutdown.clone()) => break,
+                    }
+                }
+            }
+            Err(e) => {
+                if e.needs_reauth() {
+                    ews.ctx.emit_error(&e);
+                }
+                failures = failures.saturating_add(1);
+                if !ever_worked && failures >= 3 {
+                    break;
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {},
+                    _ = wait_shutdown(shutdown.clone()) => break,
+                }
+                delay = (delay * 2).min(Duration::from_secs(15 * 60));
+            }
         }
     }
 }

@@ -45,6 +45,8 @@ struct Ews {
     bodies: Vec<String>,
     /// F8.2: mensaje que otro cliente borra justo al empezar el recorrido inicial.
     delete_on_walk: Option<String>,
+    /// F8.2: hay un aviso en vivo pendiente para la próxima escucha.
+    notify: bool,
 }
 
 impl Ews {
@@ -183,6 +185,21 @@ fn handle(st: &Mutex<Ews>, req: Req) -> Resp {
                 ),
             ),
         );
+    }
+    // F8.2: escucha en vivo: la suscripción y, en cada escucha, el aviso pendiente o «cerrada».
+    if b.contains("<m:Subscribe>") {
+        return response(
+            "Subscribe",
+            &ok("Subscribe", "<m:SubscriptionId>S1</m:SubscriptionId><m:Watermark>W</m:Watermark>"),
+        );
+    }
+    if b.contains("<m:GetStreamingEvents>") {
+        let inner = if std::mem::take(&mut g.notify) {
+            "<m:Notifications><m:Notification><t:SubscriptionId>S1</t:SubscriptionId><t:NewMailEvent><t:Watermark>W2</t:Watermark></t:NewMailEvent></m:Notification></m:Notifications>"
+        } else {
+            "<m:ConnectionStatus>Closed</m:ConnectionStatus>"
+        };
+        return response("GetStreamingEvents", &ok("GetStreamingEvents", inner));
     }
     if b.contains("<m:SyncFolderItems>") {
         let folder = attrs(&b, "FolderId", "Id").remove(0);
@@ -541,4 +558,43 @@ async fn deleted_during_initial_walk_is_removed() {
     sh.sync_now_wait("exch").await.unwrap();
     assert!(local(&store, &keep).is_some());
     assert!(local(&store, &gone).is_none(), "lo borrado durante el recorrido no se queda");
+}
+
+/// F8.2: con la escucha en vivo, un correo nuevo llega sin esperar al sondeo (aquí, de una hora).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streaming_notification_syncs_the_inbox() {
+    let state = Arc::new(Mutex::new(Ews::default()));
+    state.lock().unwrap().add("F-inbox", "Primero", 1);
+    let h = Arc::clone(&state);
+    let base = serve(move |req| handle(&h, req)).await;
+    let mut acc = account();
+    acc.incoming.host = base.clone();
+    acc.outgoing.host = base.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    let secrets = Arc::new(MemoryStore::default());
+    secrets.set("exch", SecretPurpose::Incoming, "secreto").unwrap();
+    let opts = SyncOptions {
+        poll_interval: Duration::from_secs(3600),
+        graph_inbox_poll: Duration::from_secs(3600),
+        backfill: false,
+        idle: true,
+        ..Default::default()
+    };
+    let sh = SyncEngine::start_with(Arc::clone(&store), vec![acc], None, secrets, opts);
+    sh.sync_now_wait("exch").await.unwrap();
+    let fresh = {
+        let mut g = state.lock().unwrap();
+        let id = g.add("F-inbox", "En vivo", 0);
+        g.notify = true;
+        id
+    };
+    for _ in 0..800 {
+        if local(&store, &fresh).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(local(&store, &fresh).is_some(), "llegó por el aviso en vivo");
+    assert!(state.lock().unwrap().bodies.iter().any(|b| b.contains("StreamingSubscriptionRequest")));
 }
