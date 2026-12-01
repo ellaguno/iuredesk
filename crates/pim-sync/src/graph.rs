@@ -38,6 +38,18 @@ struct Resp {
     body: Value,
 }
 
+/// F2.3: fotos de contactos que se piden por pasada (las demás, en las siguientes).
+const PHOTOS_PER_PASS: usize = 40;
+/// Tamaño máximo de una foto de contacto.
+const MAX_PHOTO: usize = 4 * 1024 * 1024;
+/// Contactos a los que ya se pidió la foto que se recuerdan, como mucho.
+const MAX_PHOTOS_TRIED: usize = 50_000;
+
+/// Clave de `sync_state` con los contactos (id remoto) a los que ya se pidió la foto.
+fn photos_tried_key(acct: iuredesk_model::AccountId) -> String {
+    format!("pim/graph-photos-tried/{}", acct.0)
+}
+
 /// Personas por consulta de `getSchedule` (Graph acepta hasta 100).
 const MAX_SCHEDULES: usize = 100;
 /// Días por consulta de `getSchedule` (Graph acepta hasta 62).
@@ -153,6 +165,52 @@ impl Graph {
         }
         // Demasiadas páginas: se sigue en la próxima pasada desde la última página pedida.
         Ok((items, Some(url), full))
+    }
+
+    /// F2.3: fotos de los contactos que aún no tienen (`/me/contacts/{id}/photo/$value`), unas
+    /// cuantas por pasada; a cada contacto se le pide una vez (no tener foto es un 404). Un fallo
+    /// pasajero o de sesión deja el resto para la próxima pasada.
+    async fn pull_photos(&self, ctx: &Ctx, book: AddressBookId) -> Result<()> {
+        let store = &ctx.store;
+        let key = photos_tried_key(ctx.acct);
+        let mut tried: std::collections::BTreeSet<String> =
+            store.sync_state(&key)?.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let pending: Vec<Contact> = store
+            .contacts(book)?
+            .into_iter()
+            .filter(|c| c.photo.is_none() && c.remote_id.as_ref().is_some_and(|r| !tried.contains(r)))
+            .take(PHOTOS_PER_PASS)
+            .collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let mut changed = false;
+        for mut c in pending {
+            let Some(rid) = c.remote_id.clone() else { continue };
+            let url = self.url(&format!("/me/contacts/{}/photo/$value", enc(&rid)));
+            match self.client.get_bytes(&url).await {
+                Ok(b) if !b.is_empty() && b.len() <= MAX_PHOTO => {
+                    c.photo = Some(store.blobs().put(&b)?);
+                    store.put_contact(&c)?;
+                    changed = true;
+                }
+                Ok(_) => {}
+                Err(e) if e.is_transient() || e.needs_reauth() => break,
+                // 404: no tiene foto; otro error: no se insiste.
+                Err(_) => {}
+            }
+            tried.insert(rid);
+        }
+        while tried.len() > MAX_PHOTOS_TRIED {
+            let Some(first) = tried.iter().next().cloned() else { break };
+            tried.remove(&first);
+        }
+        let bytes = serde_json::to_vec(&tried).map_err(|e| PimError::Invalid(e.to_string()))?;
+        store.put_sync_state(&key, &bytes)?;
+        if changed {
+            ctx.changed(CollectionRef::AddressBook(book));
+        }
+        Ok(())
     }
 
     // -------------------------------------------------------------- colecciones
@@ -751,6 +809,7 @@ impl Provider for Graph {
             }
             let contacts = format!("/me/contacts/delta?$select={}", gmap::CONTACT_SELECT);
             self.pull(ctx, CollectionRef::AddressBook(book), &contacts, Apply::Contact(book)).await?;
+            self.pull_photos(ctx, book).await?;
             for (id, remote) in lists {
                 let start = format!("/me/todo/lists/{}/tasks/delta", enc(&remote));
                 self.pull(ctx, CollectionRef::TaskList(id), &start, Apply::Task(id)).await?;

@@ -150,6 +150,9 @@ fn handle(st: &Mutex<G>, req: Req) -> Resp {
                 json!({"value": value, "@odata.deltaLink": format!("{base}/v1.0/me/contacts/delta?$deltatoken=c")}),
             )
         }
+        // F2.3: Luis tiene foto; Marta no (404).
+        ("GET", "/me/contacts/c1/photo/$value") => Resp::new(200, "FOTO-LUIS").with("Content-Type", "image/jpeg"),
+        ("GET", "/me/contacts/c2/photo/$value") => json_resp(404, json!({"error": {"code": "ImageNotFound"}})),
         ("GET", "/me/todo/lists/l1/tasks/delta") => json_resp(
             200,
             json!({
@@ -298,6 +301,10 @@ async fn graph_delta_edits_conflicts_rsvp() {
     assert_eq!(cs.iter().map(|c| c.full_name.as_str()).collect::<Vec<_>>(), vec!["Luis Gómez", "Marta Ruiz"]);
     assert_eq!((cs[0].org.as_str(), cs[0].title.as_str(), cs[0].phones.len()), ("Contoso", "Ventas", 2));
     assert_eq!(cs[0].primary_email(), Some("luis@contoso.com"));
+    // F2.3: la foto de Luis llega a los blobs; Marta no tiene.
+    let photo = cs[0].photo.expect("foto de Luis");
+    assert_eq!(store.blobs().get(&photo).unwrap(), b"FOTO-LUIS");
+    assert_eq!(cs[1].photo, None);
     assert_eq!(cs[1].primary_email(), Some("marta@contoso.com"));
     // Un estado de una versión anterior (deltaLink de antes de `$select`) se descarta.
     {
@@ -319,6 +326,8 @@ async fn graph_delta_edits_conflicts_rsvp() {
 
     // --- segunda pasada con deltaLink: cambio y borrado
     handle.sync_now_wait("ana-m365").await.unwrap();
+    // F2.3: a cada contacto se le pide la foto una vez (Marta no tiene: no se insiste).
+    assert_eq!(state.lock().unwrap().requests.iter().filter(|r| r.contains("/me/contacts/c2/photo")).count(), 1);
     assert!(store.contacts(book.id).unwrap().iter().any(|c| c.org == "Contoso"), "re-descarga completa");
     let evs = store.events_in_calendar(cal.id).unwrap();
     assert_eq!(evs.len(), 2);
