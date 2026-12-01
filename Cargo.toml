@@ -69,7 +69,7 @@ iuredesk-html-view = { path = "crates/html-view" }
 iuredesk-ui = { path = "crates/ui" }
 
 # suite Iurefficient (repos hermanos)
-iurefficient-connect = { git = "https://github.com/ellaguno/iurefficient-connect", tag = "v0.9.1", default-features = false }
+iurefficient-connect = { git = "https://github.com/ellaguno/iurefficient-connect", tag = "v0.10.0", default-features = false }
 # ui-kit compartido con IureProject (PLAN.md D11). Para desarrollo local: [patch] en .cargo/config.toml.
 iurefficient-ui = { git = "https://github.com/ellaguno/iurefficient-ui", branch = "main" }
 # Documento de la suite y su editor (S1.11, S1.12): repositorio propio, etiqueta fija.

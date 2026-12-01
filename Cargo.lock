@@ -4690,7 +4690,7 @@ dependencies = [
 [[package]]
 name = "iurefficient-connect"
 version = "0.9.1"
-source = "git+https://github.com/ellaguno/iurefficient-connect?tag=v0.9.1#94a91d47ad991890a63d2b184e40da86aa998cd6"
+source = "git+https://github.com/ellaguno/iurefficient-connect?tag=v0.10.0#f592459ac04d924c36abe97cafceb1359c44b5be"
 dependencies = [
  "anyhow",
  "bytes",
