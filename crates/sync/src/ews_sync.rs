@@ -164,6 +164,18 @@ pub(crate) fn envelope_from_ews(i: &ItemInfo, folder: FolderId) -> MessageEnvelo
 }
 
 /// Clave de ordenación de carpetas (la bandeja de entrada primero).
+/// F8.2: una página del recorrido inicial sobre los ids por confirmar: lo que aparece como
+/// existente se confirma; lo que aparece borrado vuelve a quedar por confirmar (si era nuestro).
+fn walk_page(unseen: &mut Vec<String>, page: &iuredesk_ews::ItemSync) {
+    let seen: HashSet<&str> = page.created.iter().chain(&page.updated).map(|(id, _)| id.as_str()).collect();
+    unseen.retain(|id| !seen.contains(id.as_str()));
+    for id in &page.deleted {
+        if !unseen.contains(id) && unseen.len() < INITIAL_MAX as usize * 2 {
+            unseen.push(id.clone());
+        }
+    }
+}
+
 fn role_rank(r: &FolderRole) -> u8 {
     match r {
         FolderRole::Inbox => 0,
@@ -388,6 +400,8 @@ impl EwsAccount {
             let since = now - chrono::Duration::days(i64::from(ctx.opts.initial_days));
             let found = self.client.find_since(&f.remote_path, since, INITIAL_MAX).await?;
             inserted.extend(self.insert_ids(f, found.iter().map(|(id, _)| id.clone()).collect(), false).await?);
+            // F8.2: lo bajado, a confirmar con el recorrido (lo borrado mientras tanto se quita).
+            st.walk_unseen = Some(found.iter().map(|(id, _)| id.clone()).collect());
             let oldest = found.iter().filter_map(|(_, d)| *d).min();
             st.started_ms = Some(now.timestamp_millis());
             // Si se llegó al tope, lo que quede de la ventana es historial.
@@ -398,8 +412,28 @@ impl EwsAccount {
         }
         for _ in 0..SYNC_CALLS_PER_PASS {
             let page = self.client.sync_folder_items(&f.remote_path, st.sync_state.as_deref(), 512).await?;
+            if let Some(unseen) = st.walk_unseen.as_mut() {
+                walk_page(unseen, &page);
+            }
             st.sync_state = Some(page.state);
             if page.last {
+                // F8.2: lo bajado al principio que el servidor ya no tiene (borrado o movido por
+                // otro cliente mientras se recorría).
+                if let Some(gone) = st.walk_unseen.take() {
+                    let pending = pending_messages(&ctx.store, ctx.acct);
+                    let mut removed = false;
+                    for id in gone.iter().take(INITIAL_MAX as usize * 2) {
+                        if let Some(local) = ctx.store.message_by_remote(f.id, id)?
+                            && !pending.contains(&local)
+                        {
+                            ctx.store.remove_from_folder(local, f.id)?;
+                            removed = true;
+                        }
+                    }
+                    if removed {
+                        ctx.emit(SyncEvent::FolderUpdated { account: ctx.acct, folder: f.id });
+                    }
+                }
                 // Lo que llegó mientras se recorría (con margen; lo que ya está se salta).
                 let from = st.started_ms.unwrap_or(0).saturating_sub(CATCH_UP_MARGIN_MS);
                 if let Some(at) = DateTime::<Utc>::from_timestamp_millis(from) {

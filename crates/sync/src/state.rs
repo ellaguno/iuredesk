@@ -204,6 +204,10 @@ pub struct EwsFolderState {
     pub oldest_ms: Option<i64>,
     /// Historial antiguo terminado.
     pub backfill_done: bool,
+    /// F8.2: mientras dura el recorrido inicial, los ids bajados al principio que el recorrido aún
+    /// no vio (o que vio borrar). Al terminar, los que queden ya no están en el servidor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walk_unseen: Option<Vec<String>>,
 }
 
 /// UIDL de POP3 → segundo Unix de descarga.

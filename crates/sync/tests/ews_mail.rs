@@ -43,6 +43,8 @@ struct Ews {
     ids: u64,
     sent: Vec<String>,
     bodies: Vec<String>,
+    /// F8.2: mensaje que otro cliente borra justo al empezar el recorrido inicial.
+    delete_on_walk: Option<String>,
 }
 
 impl Ews {
@@ -186,6 +188,11 @@ fn handle(st: &Mutex<Ews>, req: Req) -> Resp {
         let folder = attrs(&b, "FolderId", "Id").remove(0);
         let max: usize = between(&b, "<m:MaxChangesReturned>", "<").and_then(|m| m.parse().ok()).unwrap_or(512);
         let state = between(&b, "<m:SyncState>", "<").unwrap_or("").to_string();
+        if state.is_empty()
+            && let Some(gone) = g.delete_on_walk.take()
+        {
+            g.items.retain(|i| i.id != gone);
+        }
         let create = |id: &str| format!(r#"<t:Create><t:Message><t:ItemId Id="{id}"/></t:Message></t:Create>"#);
         // Recorrido inicial «P<desde>:<seq>» por páginas de 2 (para probar varias llamadas).
         let page = max.min(2);
@@ -500,4 +507,38 @@ async fn exchange_mail_through_ews() {
     .unwrap();
     assert!(EwsSendTransport::new(bad).send(&out).await.is_err());
     sh.shutdown().await;
+}
+
+/// F8.2: lo bajado al principio que otro cliente borra mientras se recorre la carpeta por
+/// primera vez se quita al terminar el recorrido (antes se quedaba para siempre).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleted_during_initial_walk_is_removed() {
+    let state = Arc::new(Mutex::new(Ews::default()));
+    let (keep, gone) = {
+        let mut g = state.lock().unwrap();
+        let keep = g.add("F-inbox", "Se queda", 1);
+        let gone = g.add("F-inbox", "Lo borra otro cliente", 2);
+        g.add("F-inbox", "Otro", 3);
+        g.delete_on_walk = Some(gone.clone());
+        (keep, gone)
+    };
+    let h = Arc::clone(&state);
+    let base = serve(move |req| handle(&h, req)).await;
+    let mut acc = account();
+    acc.incoming.host = base.clone();
+    acc.outgoing.host = base.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    let secrets = Arc::new(MemoryStore::default());
+    secrets.set("exch", SecretPurpose::Incoming, "secreto").unwrap();
+    let opts = SyncOptions {
+        poll_interval: Duration::from_secs(3600),
+        graph_inbox_poll: Duration::from_secs(3600),
+        backfill: false,
+        ..Default::default()
+    };
+    let sh = SyncEngine::start_with(Arc::clone(&store), vec![acc], None, secrets, opts);
+    sh.sync_now_wait("exch").await.unwrap();
+    assert!(local(&store, &keep).is_some());
+    assert!(local(&store, &gone).is_none(), "lo borrado durante el recorrido no se queda");
 }
