@@ -802,6 +802,24 @@ impl Store {
     }
 
     /// Cambia las banderas de un mensaje.
+    /// F5.4: cambia el asunto guardado de un mensaje (el protegido de uno cifrado, que por fuera
+    /// solo dice «...»). Acotado; `false` si no existe o ya era ese.
+    pub fn set_subject(&self, id: MessageId, subject: &str) -> Result<bool> {
+        let subject: String = subject.chars().filter(|c| !c.is_control()).take(1_000).collect();
+        let mut changed = false;
+        self.write(|tx, _| {
+            let mut m = MailTx::open(tx)?;
+            let Some(mut env) = get_rec::<MessageEnvelope>(&m.envelopes, id.get())? else { return Ok(()) };
+            if env.subject == subject {
+                return Ok(());
+            }
+            env.subject = subject.clone();
+            changed = true;
+            put_rec(&mut m.envelopes, id.get(), &env)
+        })?;
+        Ok(changed)
+    }
+
     pub fn set_flags(&self, id: MessageId, flags: Flags) -> Result<()> {
         self.write(|tx, _| {
             let mut m = MailTx::open(tx)?;

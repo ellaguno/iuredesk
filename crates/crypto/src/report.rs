@@ -83,6 +83,9 @@ pub struct SecurityReport {
     /// Protección en línea (bloque `-----BEGIN PGP …`), menos fiable que PGP/MIME: no cubre
     /// adjuntos ni cabeceras.
     pub inline: bool,
+    /// F5.4: asunto protegido (`protected-headers="v1"`) que venía dentro de la parte cifrada.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected_subject: Option<String>,
 }
 
 /// Tono de la insignia.
@@ -96,7 +99,14 @@ pub enum Tone {
 
 impl SecurityReport {
     pub fn new(technology: Technology) -> Self {
-        SecurityReport { technology, encrypted: false, decrypt_error: None, signature: None, inline: false }
+        SecurityReport {
+            technology,
+            encrypted: false,
+            decrypt_error: None,
+            signature: None,
+            inline: false,
+            protected_subject: None,
+        }
     }
 
     /// Tono global: lo peor de cifrado y firma.

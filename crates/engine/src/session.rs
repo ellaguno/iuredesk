@@ -2105,6 +2105,13 @@ impl Session {
                 if self.bodies.len() >= BODY_CACHE {
                     self.bodies.clear();
                 }
+                // F5.4: el asunto protegido de un cifrado (por fuera solo dice «...»), en la lista.
+                if let Some(subject) = body.security.as_ref().and_then(|r| r.protected_subject.clone())
+                    && self.store.set_subject(id, &subject).unwrap_or(false)
+                {
+                    self.refresh_envelope(id);
+                    self.rebuild_rows();
+                }
                 self.bodies.insert(id, body);
                 None
             }

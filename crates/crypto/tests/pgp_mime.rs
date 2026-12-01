@@ -69,10 +69,15 @@ fn autocrypt_then_signed_then_encrypted() {
     let t3 = String::from_utf8_lossy(&m3).to_string();
     assert!(t3.contains("multipart/encrypted; protocol=\"application/pgp-encrypted\""));
     assert!(!t3.contains("Confidencial"), "el texto no viaja en claro");
-    assert!(t3.contains("Subject: Expediente 123"));
+    // F5.4: tampoco el asunto: por fuera solo «...»; dentro, protegido.
+    assert!(t3.contains("Subject: ...") && !t3.contains("Expediente 123"), "{t3}");
     let o3 = beto.open(&m3);
     let r3 = o3.report.unwrap();
     assert!(r3.encrypted);
+    assert_eq!(r3.protected_subject.as_deref(), Some("Expediente 123"));
+    let d3 = String::from_utf8_lossy(&o3.display).to_string();
+    assert!(d3.contains("Subject: Expediente 123") && !d3.contains("Subject: ..."), "{d3}");
+    assert!(!d3.contains("protected-headers") || d3.matches("Subject:").count() == 1);
     assert_eq!(r3.signature.unwrap().state, SignatureState::Verified);
     assert!(String::from_utf8_lossy(&o3.display).contains("Confidencial"));
     // Copia de «Enviados»: Ana la puede leer.
@@ -203,4 +208,26 @@ async fn wkd_lookup_against_fake_server() {
     let c = crypto();
     assert!(c.wkd_fetch(&client, "joe.doe@example.org").await.unwrap());
     assert!(c.keys.peer("joe.doe@example.org").is_some());
+}
+
+/// F5.4: un asunto con acentos (palabras codificadas) también viaja protegido y vuelve igual; solo
+/// firmar no lo toca.
+#[test]
+fn protected_subject_with_accents() {
+    let ana = crypto();
+    let beto = crypto();
+    ana.keys.generate_pgp("Ana", "ana@despacho.mx").unwrap();
+    beto.keys.generate_pgp("Beto", "beto@cliente.mx").unwrap();
+    beto.keys.import_public(ana.keys.export_pgp_public("ana@despacho.mx").unwrap().as_bytes()).unwrap();
+    ana.keys.import_public(beto.keys.export_pgp_public("beto@cliente.mx").unwrap().as_bytes()).unwrap();
+    let raw = String::from_utf8(msg("ana@despacho.mx", "beto@cliente.mx", "x"))
+        .unwrap()
+        .replace("Subject: Expediente 123", "Subject: =?UTF-8?Q?Audiencia_ma=C3=B1ana?=");
+    let m = ana.seal(raw.as_bytes(), &["beto@cliente.mx".into()], BOTH).unwrap();
+    assert!(String::from_utf8_lossy(&m).contains("Subject: ...\r\n"));
+    let r = beto.open(&m).report.unwrap();
+    assert_eq!(r.protected_subject.as_deref(), Some("Audiencia mañana"));
+    let signed = ana.seal(raw.as_bytes(), &[], SIGN).unwrap();
+    assert!(String::from_utf8_lossy(&signed).contains("Audiencia_ma=C3=B1ana"), "solo firmado: el asunto queda");
+    assert_eq!(beto.open(&signed).report.unwrap().protected_subject, None);
 }

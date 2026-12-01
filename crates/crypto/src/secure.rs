@@ -158,6 +158,11 @@ impl Crypto {
         if req.encrypt && !caps.can_encrypt {
             return Err(CryptoError::MissingRecipientKeys(caps.missing));
         }
+        // F5.4: al cifrar, el asunto real va dentro (protegido) y por fuera solo «...».
+        let split = mime::Split {
+            outer: Vec::new(),
+            entity: if req.encrypt { protect_subject(&mut outer, split.entity) } else { split.entity },
+        };
         let entity = if use_smime {
             let id = smime_own.ok_or_else(|| CryptoError::NoOwnKey(from.clone()))?;
             let mut entity = split.entity;
@@ -265,7 +270,18 @@ impl Crypto {
         {
             let _ = self.keys.learn(&from, k, KeySource::Autocrypt, *prefer, date);
         }
-        let display = if report.is_some() { mime::join_message(&split.outer, &entity) } else { raw.to_vec() };
+        let mut outer = split.outer.clone();
+        // F5.4: el asunto protegido de dentro manda sobre el de fuera («...»).
+        if let Some(r) = report.as_mut()
+            && r.encrypted
+            && let Some((subject, inner)) = take_protected_subject(&entity)
+        {
+            outer.retain(|f| !f.is("subject"));
+            outer.push(mime::field("Subject", &subject));
+            r.protected_subject = Some(subject);
+            entity = inner;
+        }
+        let display = if report.is_some() { mime::join_message(&outer, &entity) } else { raw.to_vec() };
         Opened { display, report }
     }
 
@@ -570,4 +586,57 @@ fn smime_sign_entity(id: &smime::Identity, entity: &[u8]) -> Result<Vec<u8>> {
         .as_bytes(),
     );
     Ok(out)
+}
+/// F5.4: pone el asunto dentro de la entidad (`protected-headers="v1"`, como Thunderbird y
+/// Autocrypt) y deja «...» por fuera. Sin asunto, nada cambia.
+fn protect_subject(outer: &mut Vec<mime::Field>, original: Vec<u8>) -> Vec<u8> {
+    let Some(subject) = outer.iter().find(|f| f.is("subject")).map(|f| f.raw.clone()) else { return original };
+    let (head, body) = mime::split_head_body(&original);
+    let mut entity = Vec::with_capacity(original.len().saturating_add(subject.len() + 64));
+    for f in mime::parse_fields(head) {
+        if f.is("content-type") {
+            entity.extend_from_slice(
+                format!("Content-Type: {}; protected-headers=\"v1\"\r\n", f.value.trim()).as_bytes(),
+            );
+        } else {
+            entity.extend_from_slice(&f.raw);
+        }
+    }
+    entity.extend_from_slice(&subject);
+    entity.extend_from_slice(b"\r\n");
+    entity.extend_from_slice(body);
+    outer.retain(|f| !f.is("subject"));
+    outer.push(mime::field("Subject", "..."));
+    entity
+}
+
+/// F5.4: si la entidad descifrada trae `protected-headers="v1"` y un `Subject`, devuelve ese asunto
+/// (decodificado si viene como palabra codificada) y la entidad sin él.
+fn take_protected_subject(entity: &[u8]) -> Option<(String, Vec<u8>)> {
+    let (head, body) = mime::split_head_body(entity);
+    let fields = mime::parse_fields(head);
+    let ct = ContentType::of(&fields);
+    if !ct.param("protected-headers").is_some_and(|v| v.trim_matches('"').eq_ignore_ascii_case("v1")) {
+        return None;
+    }
+    let raw_subject = mime::header(&fields, "subject")?.trim().to_string();
+    let subject = decode_words(&raw_subject).chars().filter(|c| !c.is_control()).take(1_000).collect::<String>();
+    let mut out = Vec::with_capacity(entity.len());
+    for f in &fields {
+        if !f.is("subject") {
+            out.extend_from_slice(&f.raw);
+        }
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
+    Some((subject, out))
+}
+
+/// Palabras codificadas (RFC 2047) de un asunto, con `mail-parser`.
+fn decode_words(value: &str) -> String {
+    let raw = format!("Subject: {value}\r\n\r\n");
+    mail_parser::MessageParser::default()
+        .parse(raw.as_bytes())
+        .and_then(|m| m.subject().map(str::to_string))
+        .unwrap_or_else(|| value.to_string())
 }
