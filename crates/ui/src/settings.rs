@@ -105,7 +105,7 @@ pub struct AccountsUi {
 /// Abre el editor de una cuenta.
 pub(crate) fn open_editor(app: &mut DeskApp, id: &str) {
     let Some(account) = app.session.account(id).cloned() else { return };
-    let signature = app.session.signature_text(&account.email);
+    let signature = app.session.signature_markdown(&account.email);
     app.session.clear_connection_test();
     app.settings_ui.editor = Some(AccountEditor { account, signature, password: String::new() });
 }
@@ -285,13 +285,7 @@ fn accounts(app: &mut DeskApp, ui: &mut Ui, run: &mut Option<String>) {
                     ui.label(RichText::new(pick("Signature", "Firma")).color(c.text_muted));
                     let text =
                         app.settings_ui.signatures.entry(r.email.clone()).or_insert_with(|| r.signature.clone());
-                    let resp = ui.add(
-                        egui::TextEdit::multiline(text)
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(pick("Name, title, phone…", "Nombre, cargo, teléfono…")),
-                    );
-                    if resp.lost_focus() && *text != r.signature {
+                    if signature_editor(ui, ("sig-sample", &r.email), text) && *text != r.signature {
                         save_sig = Some((r.email.clone(), text.clone()));
                     }
                     return;
@@ -433,7 +427,7 @@ fn accounts(app: &mut DeskApp, ui: &mut Ui, run: &mut Option<String>) {
         app.session.close_shared_add();
     }
     if let Some((email, text)) = save_sig {
-        app.session.set_signature_text(&email, &text);
+        app.session.set_signature_markdown(&email, &text);
     }
     if let Some(id) = edit {
         open_editor(app, &id);
@@ -543,14 +537,8 @@ fn editor_window(app: &mut DeskApp, ctx: &Context) {
                         .labelled_by(l.id);
                     ui.end_row();
                 });
-                let l = ui.label(RichText::new(pick("Signature", "Firma")).color(c.text_muted));
-                ui.add(
-                    egui::TextEdit::multiline(&mut ed.signature)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(pick("Name, title, phone…", "Nombre, cargo, teléfono…")),
-                )
-                .labelled_by(l.id);
+                ui.label(RichText::new(pick("Signature", "Firma")).color(c.text_muted));
+                signature_editor(ui, ("sig-account", &ed.account.email), &mut ed.signature);
                 ui.add_space(10.0);
                 section_label(ui, pick("Identities (From:)", "Identidades (De:)"));
                 muted(
@@ -691,9 +679,9 @@ fn editor_window(app: &mut DeskApp, ctx: &Context) {
     }
     if save {
         let pw = (!ed.password.is_empty()).then(|| ed.password.clone());
-        let old_sig = app.session.signature_text(&ed.account.email);
+        let old_sig = app.session.signature_markdown(&ed.account.email);
         if ed.signature.trim() != old_sig.trim() {
-            app.session.set_signature_text(&ed.account.email, &ed.signature);
+            app.session.set_signature_markdown(&ed.account.email, &ed.signature);
         }
         match app.session.save_account(&ed.account, pw.as_deref()) {
             Ok(out) => {
@@ -1015,6 +1003,33 @@ fn today_background(app: &mut DeskApp, ui: &mut Ui) {
     if let Some(e) = &app.today.bg.error {
         ui.label(RichText::new(e.get()).color(c.danger));
     }
+}
+
+/// F1.2: la firma con el editor de la suite (Markdown con formato al escribir: negrita, enlaces,
+/// listas). Devuelve si cambió.
+fn signature_editor(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, text: &mut String) -> bool {
+    let c = theme::colors(ui);
+    let hooks =
+        iure_doc_ui::Hooks { paste: Some(std::sync::Arc::new(iure_doc_ui::SystemClipboard)), ..Default::default() };
+    let mut changed = false;
+    egui::Frame::new().fill(c.surface_alt).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
+        ui.allocate_ui(egui::vec2(ui.available_width(), 96.0), |ui| {
+            ui.set_min_height(96.0);
+            let out = iure_doc_ui::show_blocks_hooks(
+                ui,
+                egui::Id::unique(("settings-signature", salt)),
+                text,
+                pick(
+                    "Name, title, phone… (**bold**, [link](https://…))",
+                    "Nombre, cargo, teléfono… (**negrita**, [enlace](https://…))",
+                ),
+                hooks,
+            );
+            crate::widgets::named(&out.response, egui::Role::MultilineTextInput, pick("Signature", "Firma"));
+            changed = out.changed;
+        });
+    });
+    changed
 }
 
 /// UX-28: color de acento (botón principal, selección, enlaces, foco). El kit lo aclara u

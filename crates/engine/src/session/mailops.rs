@@ -93,20 +93,22 @@ impl Session {
         self.signatures.placement
     }
 
-    /// Texto de la firma de una dirección (para editarla en los ajustes).
-    pub fn signature_text(&self, email: &str) -> String {
+    /// F1.2: la firma de una dirección en Markdown (para editarla en los ajustes con el editor de
+    /// la suite): conserva negritas, enlaces e imágenes; los saltos de línea duros van como dos
+    /// espacios al final (no se ven al editar).
+    pub fn signature_markdown(&self, email: &str) -> String {
         let ident = Identity { name: String::new(), email: email.to_string(), signature: None, reply_to: None };
-        self.signatures.for_identity(&ident, false).map(|b| b.to_plain().trim_end().to_string()).unwrap_or_default()
+        self.signatures.for_identity(&ident, false).map(|b| signature_md(&b)).unwrap_or_default()
     }
 
-    /// Guarda la firma (texto) de una dirección, para mensajes nuevos y respuestas.
-    pub fn set_signature_text(&mut self, email: &str, text: &str) {
+    /// F1.2: guarda la firma (Markdown) de una dirección, para mensajes nuevos y respuestas.
+    pub fn set_signature_markdown(&mut self, email: &str, text: &str) {
         let name = format!("firma {email}");
         if text.trim().is_empty() {
             let _ = self.signatures.remove(&name);
             self.signatures.assign(email, IdentitySignatures::default());
         } else {
-            self.signatures.upsert(Signature { name: name.clone(), body: RichBody::from_plain(text) });
+            self.signatures.upsert(Signature { name: name.clone(), body: RichBody::from_markdown(text) });
             self.signatures.assign(email, IdentitySignatures { new_message: Some(name.clone()), reply: Some(name) });
         }
         if let Err(e) = self.signatures.save(&self.store) {
@@ -370,7 +372,7 @@ impl Session {
                 email: a.email.clone(),
                 server: a.incoming.host.clone(),
                 status: aid.and_then(|x| self.account_sync(x).cloned()),
-                signature: self.signature_text(&a.email),
+                signature: self.signature_markdown(&a.email),
                 kind: a.kind,
                 account: Some(a.clone()),
             });
@@ -384,7 +386,7 @@ impl Session {
                     email: l.email.clone(),
                     server: String::new(),
                     status: None,
-                    signature: self.signature_text(&l.email),
+                    signature: self.signature_markdown(&l.email),
                     kind: iuredesk_model::account::AccountKind::Generic,
                     account: None,
                 });
@@ -528,6 +530,27 @@ pub(crate) fn reauth_upgrade(
     Some(AuthMethod::OAuth2 { provider })
 }
 
+/// Markdown de una firma, con los saltos duros como dos espacios (no `\\`) fuera del código.
+pub(crate) fn signature_md(body: &RichBody) -> String {
+    let md = body.to_markdown();
+    let mut out = String::with_capacity(md.len());
+    let mut fence = false;
+    for line in md.split_inclusive('\n') {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fence = !fence;
+        }
+        let body = line.trim_end_matches('\n');
+        if !fence && body.ends_with('\\') && !body.ends_with("\\\\") && line.ends_with('\n') {
+            out.push_str(body.get(..body.len() - 1).unwrap_or(body));
+            out.push_str("  \n");
+        } else {
+            out.push_str(line);
+        }
+    }
+    out.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod reauth_tests {
     use super::reauth_upgrade;
@@ -568,5 +591,25 @@ mod reauth_tests {
         assert_eq!(reauth_upgrade(&i, |_| true), None);
         let o = acct(AccountKind::Gmail, AuthMethod::OAuth2 { provider: OAuthProvider::Google });
         assert_eq!(reauth_upgrade(&o, |_| true), None);
+    }
+}
+
+#[cfg(test)]
+mod signature_tests {
+    use super::{RichBody, signature_md};
+
+    /// F1.2: una firma vieja (texto plano) conserva sus renglones al pasar por el editor, y una con
+    /// formato conserva negrita y enlace.
+    #[test]
+    fn signatures_survive_markdown_editing() {
+        let plain = RichBody::from_plain("Laura Méndez\nDespacho Méndez\n+52 55 5555 0100");
+        let md = signature_md(&plain);
+        assert!(md.lines().all(|l| !l.ends_with('\\')), "saltos sin barra invertida a la vista: {md:?}");
+        assert_eq!(RichBody::from_markdown(&md).to_plain().trim_end(), plain.to_plain().trim_end());
+        let rich = RichBody::from_markdown("**Laura** · [despacho](https://despacho.example.org)");
+        let back = RichBody::from_markdown(&signature_md(&rich));
+        assert_eq!(back, rich);
+        assert!(back.to_html_fragment().contains("<strong>Laura</strong>"));
+        assert!(back.to_html_fragment().contains("https://despacho.example.org"));
     }
 }
