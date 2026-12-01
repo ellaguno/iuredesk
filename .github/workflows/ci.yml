@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Acceso a repos privados de la suite (opcional)
         env:
           SUITE_REPOS_TOKEN: ${{ secrets.SUITE_REPOS_TOKEN }}
@@ -60,7 +60,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Acceso a repos privados de la suite (opcional)
         shell: bash
         env:
@@ -71,7 +71,7 @@ jobs:
             exit 0
           fi
           git config --global url."https://x-access-token:${SUITE_REPOS_TOKEN}@github.com/".insteadOf "https://github.com/"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Rust estable
