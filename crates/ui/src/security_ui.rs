@@ -329,9 +329,86 @@ fn agenda_print(app: &mut DeskApp) -> (String, String, PrintOptions) {
     (html, file_stem(&title), PrintOptions { paper: paper(), title, ..Default::default() })
 }
 
-/// Imprime un PDF por el sistema: `lp` (CUPS) en Linux/BSD; si no está, o en Windows/macOS, se abre
-/// con el visor del sistema para imprimir desde ahí.
+/// F5.4: imprime por el portal del escritorio (`org.freedesktop.portal.Print`): el diálogo de
+/// impresión del sistema (impresora, copias, páginas) y luego el PDF por descriptor. `None` si no
+/// hay portal; `Some(false)` si se canceló.
+#[cfg(target_os = "linux")]
+fn portal_print(path: &std::path::Path, title: &str) -> Option<bool> {
+    use std::collections::HashMap;
+    use std::os::fd::AsFd;
+    use zbus::zvariant::{OwnedValue, Value};
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let file = std::fs::File::open(path).ok()?;
+    let conn = zbus::blocking::Connection::session().ok()?;
+    let sender = conn.unique_name()?.trim_start_matches(':').replace('.', "_");
+    // Cada paso: suscribirse a su respuesta antes de llamar (para no perderla) y esperarla.
+    let wait_for = |token: &str| -> Option<zbus::blocking::MessageIterator> {
+        let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.portal.Request")
+            .ok()?
+            .member("Response")
+            .ok()?
+            .path(path)
+            .ok()?
+            .build();
+        zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(4)).ok()
+    };
+    let answer = |mut it: zbus::blocking::MessageIterator| -> Option<(u32, HashMap<String, OwnedValue>)> {
+        let msg = it.next()?.ok()?;
+        msg.body().deserialize::<(u32, HashMap<String, OwnedValue>)>().ok()
+    };
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (t1, t2) = (format!("iuredesk_prep_{n}"), format!("iuredesk_print_{n}"));
+    // 1. El diálogo.
+    let it = wait_for(&t1)?;
+    let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
+    opts.insert("handle_token", Value::from(t1.as_str()));
+    let empty: HashMap<&str, Value<'_>> = HashMap::new();
+    conn.call_method(
+        Some("org.freedesktop.portal.Desktop"),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.portal.Print"),
+        "PreparePrint",
+        &("", title, &empty, &empty, opts),
+    )
+    .ok()?;
+    let (code, results) = answer(it)?;
+    if code != 0 {
+        return Some(false);
+    }
+    let token: u32 = results.get("token").and_then(|v| u32::try_from(v).ok())?;
+    // 2. El PDF.
+    let it = wait_for(&t2)?;
+    let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
+    opts.insert("handle_token", Value::from(t2.as_str()));
+    opts.insert("token", Value::from(token));
+    conn.call_method(
+        Some("org.freedesktop.portal.Desktop"),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.portal.Print"),
+        "Print",
+        &("", title, zbus::zvariant::Fd::from(file.as_fd()), opts),
+    )
+    .ok()?;
+    let (code, _) = answer(it)?;
+    Some(code == 0)
+}
+
+/// Imprime un PDF por el sistema: el portal de impresión del escritorio (diálogo del sistema) y,
+/// si no hay, `lp` (CUPS) en Linux/BSD; si tampoco, o en Windows/macOS, se abre con el visor del
+/// sistema para imprimir desde ahí.
 fn print_pdf(path: &std::path::Path) -> Notice {
+    #[cfg(target_os = "linux")]
+    {
+        let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "IureDesk".into());
+        match portal_print(path, &title) {
+            Some(true) => return Notice::info("Sent to the printer.", "Enviado a la impresora."),
+            Some(false) => return Notice::info("Printing cancelled.", "Impresión cancelada."),
+            None => {}
+        }
+    }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Ok(out) = std::process::Command::new("lp").arg("--").arg(path).output()
