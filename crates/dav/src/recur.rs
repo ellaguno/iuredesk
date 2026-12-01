@@ -8,9 +8,12 @@
 //! - Topes: ventana máxima, repeticiones máximas por consulta, y la expansión de una serie rota o
 //!   maliciosa no tumba las demás: se anota en [`Expansion::errors`] y se sigue.
 //!
-//! Limitaciones conocidas: `RANGE=THISANDFUTURE` se trata como una excepción de una sola
-//! repetición; `EXRULE` (obsoleta) se ignora; los `RDATE` de tipo periodo usan la duración de la
-//! serie.
+//! - `RECURRENCE-ID;RANGE=THISANDFUTURE` (F2.2): la excepción vale para esa repetición y todas
+//!   las siguientes, con el mismo corrimiento de hora y sus datos, hasta la siguiente excepción de
+//!   ese tipo; una excepción de una sola repetición sigue mandando sobre la suya.
+//!
+//! Limitaciones conocidas: `EXRULE` (obsoleta) se ignora; los `RDATE` de tipo periodo usan la
+//! duración de la serie.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
@@ -315,14 +318,32 @@ impl<'a> Ctx<'a> {
             ex_instants.iter().map(|v| self.value_in(v, series_tz, all_day).utc).collect();
         occs.retain(|o| !ex_dates.contains(&o.date) && !ex_instants.contains(&o.utc));
 
-        // Excepciones por RECURRENCE-ID.
+        // Excepciones por RECURRENCE-ID (las de `RANGE=THISANDFUTURE`, aparte).
+        let is_future = |o: &Component| {
+            o.prop("RECURRENCE-ID")
+                .and_then(|p| p.param("RANGE"))
+                .is_some_and(|r| r.trim().eq_ignore_ascii_case("THISANDFUTURE"))
+        };
         let mut by_rid: Vec<(Occ, bool, &'a Component)> = overrides
             .iter()
+            .filter(|o| !is_future(o))
             .filter_map(|o| {
                 let rid = EventView::new(o).recurrence_id()?;
                 Some((self.value_in(&rid, series_tz, all_day), rid.is_date(), *o))
             })
             .collect();
+        // (repetición original, corrimiento de su inicio, componente), en orden.
+        let mut futures: Vec<(Occ, Duration, &'a Component)> = overrides
+            .iter()
+            .filter(|o| is_future(o))
+            .filter_map(|o| {
+                let v = EventView::new(o);
+                let rid = self.value_in(&v.recurrence_id()?, series_tz, all_day);
+                let start = v.dtstart().map(|s| self.value_in(&s, series_tz, all_day))?;
+                Some((rid, start.utc - rid.utc, *o))
+            })
+            .collect();
+        futures.sort_by_key(|(k, _, _)| k.utc);
 
         for occ in &occs {
             let found = by_rid.iter().position(
@@ -331,12 +352,28 @@ impl<'a> Ctx<'a> {
                 },
             );
             let rid = if all_day { self.midnight(occ.date) } else { occ.utc };
-            match found {
-                Some(pos) => {
+            // La última excepción «esta y las siguientes» que ya empezó.
+            let future = futures.iter().rev().find(|(k, _, _)| k.utc <= occ.utc);
+            match (found, future) {
+                (Some(pos), _) => {
                     let (_, _, comp) = by_rid.swap_remove(pos);
                     self.push_single(uid, comp, Some(rid), true, out);
                 }
-                None => {
+                (None, Some((_, shift, comp))) => {
+                    let v = EventView::new(comp);
+                    let own = v.dtstart().unwrap_or_else(|| start.clone());
+                    let span = self.span(&v, &own);
+                    let moved = occ.utc.checked_add_signed(*shift).unwrap_or(occ.utc);
+                    let value = if all_day {
+                        DateTimeValue::Date(
+                            occ.date.checked_add_signed(Duration::days(shift.num_days())).unwrap_or(occ.date),
+                        )
+                    } else {
+                        DateTimeValue::Utc(moved)
+                    };
+                    self.push(uid, comp, &value, span, Some(rid), true, out);
+                }
+                (None, None) => {
                     let value = if all_day { DateTimeValue::Date(occ.date) } else { DateTimeValue::Utc(occ.utc) };
                     self.push(uid, master, &value, span, Some(rid), false, out);
                 }
@@ -481,6 +518,43 @@ DTEND;TZID=America/New_York:20260302T100000\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nEND:
         assert_eq!(hours, vec![14, 13, 13, 13]);
         assert!(e.instances.iter().all(|i| i.end - i.start == Duration::hours(1)));
         assert!(!e.truncated);
+    }
+
+    /// F2.2: `RANGE=THISANDFUTURE` cambia esa repetición y las siguientes (hora y datos); una
+    /// excepción de una sola repetición sigue mandando sobre la suya.
+    #[test]
+    fn this_and_future_applies_to_the_rest() {
+        let c = cal("BEGIN:VEVENT\r\nUID:s\r\nDTSTART:20261005T090000Z\r\nDURATION:PT1H\r\n\
+SUMMARY:Junta\r\nRRULE:FREQ=WEEKLY;COUNT=6\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID;RANGE=THISANDFUTURE:20261019T090000Z\r\n\
+DTSTART:20261019T100000Z\r\nDTEND:20261019T113000Z\r\nSUMMARY:Junta nueva\r\nEND:VEVENT\r\n\
+BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID:20261102T090000Z\r\nDTSTART:20261102T153000Z\r\n\
+DTEND:20261102T163000Z\r\nSUMMARY:Junta movida\r\nEND:VEVENT\r\n");
+        let e = run(&c, utc(2026, 10, 1), utc(2026, 12, 1));
+        let got: Vec<(u32, u32, u32, String)> = e
+            .instances
+            .iter()
+            .map(|i| {
+                let summary = EventView::new(i.component).summary().unwrap_or_default();
+                (i.start.day(), i.start.hour(), i.start.minute(), summary)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (5, 9, 0, "Junta".to_string()),
+                (12, 9, 0, "Junta".to_string()),
+                (19, 10, 0, "Junta nueva".to_string()),
+                (26, 10, 0, "Junta nueva".to_string()),
+                (2, 15, 30, "Junta movida".to_string()),
+                (9, 10, 0, "Junta nueva".to_string()),
+            ]
+        );
+        // La duración también es la de la excepción (1 h 30 min) en las que siguen.
+        assert_eq!(e.instances[3].end - e.instances[3].start, Duration::minutes(90));
+        // Cada una sigue identificada por su repetición original.
+        assert_eq!(e.instances[3].recurrence_id, Some(Utc.with_ymd_and_hms(2026, 10, 26, 9, 0, 0).unwrap()));
+        assert!(e.instances[3].overridden && !e.instances[1].overridden);
     }
 
     #[test]
