@@ -203,6 +203,13 @@ pub struct Prefs {
     /// Avisar con una notificación del escritorio cuando llega correo.
     #[serde(default = "yes")]
     pub notify_new_mail: bool,
+    /// R1.2: icono en la bandeja del sistema (abrir, nuevo mensaje, salir; no leídos).
+    #[serde(default = "yes")]
+    pub tray_icon: bool,
+    /// R1.2: al cerrar la ventana, IureDesk sigue en la bandeja (y avisando); «Salir» en el menú
+    /// del icono lo cierra.
+    #[serde(default)]
+    pub close_to_tray: bool,
     /// Cada cuántos segundos se consultan los avisos y menciones de Iurefficient (60–3600).
     #[serde(default = "default_iure_poll")]
     pub iure_poll_secs: u32,
@@ -490,6 +497,8 @@ impl Default for Prefs {
             mark_read_delay_ms: default_read_delay(),
             send_undo_secs: default_undo_send(),
             notify_new_mail: true,
+            tray_icon: true,
+            close_to_tray: false,
             iure_poll_secs: default_iure_poll(),
             cal_view: crate::calendar::nav::CalView::default(),
             task_view: crate::tasks_view::TaskView::default(),

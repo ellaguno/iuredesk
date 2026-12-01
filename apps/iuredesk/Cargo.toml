@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 iuredesk-engine = { workspace = true }
+iuredesk-model = { workspace = true }
 iuredesk-store = { workspace = true }
 iuredesk-accounts = { workspace = true }
 iuredesk-ui = { workspace = true }

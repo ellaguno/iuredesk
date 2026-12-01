@@ -122,8 +122,16 @@ fn notifier(wake: &Wake) -> Option<Notifier> {
 /// Icono de la ventana (X11, Windows y macOS; en Wayland el escritorio lo toma del `.desktop` por
 /// el `app_id`).
 fn window_icon() -> Option<egui::IconData> {
-    const PNG: &[u8] = include_bytes!("../../../assets/icons/iuredesk-128.png");
-    let mut dec = png::Decoder::new(std::io::Cursor::new(PNG));
+    decode_icon(include_bytes!("../../../assets/icons/iuredesk-128.png"))
+}
+
+/// R1.2: icono de la bandeja del sistema (64 px; el sistema lo reduce).
+fn tray_icon_rgba() -> Option<egui::IconData> {
+    decode_icon(include_bytes!("../../../assets/icons/iuredesk-64.png"))
+}
+
+fn decode_icon(png_bytes: &[u8]) -> Option<egui::IconData> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(png_bytes));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut reader = dec.read_info().ok()?;
     let mut buf = vec![0; reader.output_buffer_size()?];
@@ -379,7 +387,17 @@ fn main() -> ExitCode {
     let app_wake = wake.clone();
     let creator = move |cc: &eframe::CreationContext<'_>| -> Result<Box<dyn eframe::App>, _> {
         let _ = ctx_slot.set(cc.egui_ctx.clone());
-        Ok(Box::new(App { app, _bridge: bridge, minimize, wake: app_wake }))
+        Ok(Box::new(App {
+            app,
+            _bridge: bridge,
+            minimize,
+            wake: app_wake,
+            tray: None,
+            tray_tried: false,
+            quit: Arc::new(AtomicBool::new(false)),
+            quitting: false,
+            unread_at: None,
+        }))
     };
     match eframe::run_native("IureDesk", options, Box::new(creator)) {
         Ok(()) => ExitCode::SUCCESS,
@@ -492,6 +510,72 @@ struct App {
     minimize: bool,
     /// Bandeja de lo que llega con la ventana abierta (aquí entran los Apple Events de macOS).
     wake: Wake,
+    /// R1.2: icono en la bandeja del sistema (se crea en el primer cuadro: macOS lo pide con el
+    /// bucle de eventos en marcha) y si ya se intentó con la preferencia actual.
+    tray: Option<iuredesk_desktop::tray::Tray>,
+    tray_tried: bool,
+    /// «Salir» desde la bandeja: cerrar de verdad aunque «Seguir en la bandeja» esté puesto.
+    quit: Arc<AtomicBool>,
+    quitting: bool,
+    unread_at: Option<std::time::Instant>,
+}
+
+impl App {
+    /// R1.2: pone o quita el icono según la preferencia, y le pasa los no leídos.
+    fn tray(&mut self, ctx: &egui::Context) {
+        let want = self.app.session.prefs.tray_icon;
+        if !want {
+            self.tray = None;
+            self.tray_tried = false;
+            return;
+        }
+        if self.tray.is_none() && !self.tray_tried {
+            self.tray_tried = true;
+            let (wake, quit, ctx2) = (self.wake.clone(), Arc::clone(&self.quit), ctx.clone());
+            let on: iuredesk_desktop::tray::OnTray = Arc::new(move |e| {
+                use iuredesk_desktop::tray::TrayEvent;
+                match e {
+                    // Lo que entra por `wake` trae la ventana al frente.
+                    TrayEvent::Open => wake.push(vec![iuredesk_desktop::notify::FOCUS_LINK.to_string()]),
+                    TrayEvent::NewMessage => wake.push(vec!["mailto:".to_string()]),
+                    TrayEvent::Quit => quit.store(true, Ordering::Release),
+                }
+                ctx2.request_repaint();
+            });
+            let labels = iuredesk_desktop::tray::TrayLabels {
+                open: iuredesk_engine::pick("Open IureDesk", "Abrir IureDesk").to_string(),
+                new_message: iuredesk_engine::pick("New message", "Nuevo mensaje").to_string(),
+                quit: iuredesk_engine::pick("Quit", "Salir").to_string(),
+            };
+            self.tray = tray_icon_rgba()
+                .and_then(|i| iuredesk_desktop::tray::Tray::start(i.rgba, i.width.min(i.height), &labels, on));
+        }
+        // Los no leídos, cada pocos segundos.
+        if let Some(t) = &mut self.tray
+            && self.unread_at.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3))
+        {
+            self.unread_at = Some(std::time::Instant::now());
+            let n = self.app.session.unified_unread(iuredesk_model::FolderRole::Inbox);
+            t.set_unread(n, iuredesk_engine::lang::spanish());
+        }
+    }
+
+    /// R1.2: con «Seguir en la bandeja», cerrar la ventana la minimiza y IureDesk sigue
+    /// sincronizando y avisando. No se oculta: una ventana oculta deja de recibir cuadros en
+    /// algunos sistemas (y entonces «Abrir» desde la bandeja no se atendería), y en GNOME sin la
+    /// extensión de AppIndicator el icono no se ve y no habría cómo volver.
+    fn close_to_tray(&mut self, ctx: &egui::Context) {
+        if self.quit.swap(false, Ordering::AcqRel) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let keep = self.tray.is_some() && self.app.session.prefs.close_to_tray && !self.quitting;
+        if keep && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -504,6 +588,9 @@ impl eframe::App for App {
         if !from_os.is_empty() {
             self.wake.push(from_os);
         }
+        let ctx = ui.ctx().clone();
+        self.tray(&ctx);
+        self.close_to_tray(&ctx);
         self.app.ui(ui);
     }
 

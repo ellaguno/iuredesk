@@ -28,6 +28,7 @@ pub mod launch;
 pub mod memory;
 pub mod notify;
 pub mod store;
+pub mod tray;
 
 /// Identificador de la app: id de AppStream y de Flatpak, `CFBundleIdentifier` en macOS y
 /// `AppUserModelID` en Windows (el acceso directo del instalador debe llevar este mismo).

@@ -1299,6 +1299,27 @@ fn mail(app: &mut DeskApp, ui: &mut Ui) {
         app.session.prefs.notify_new_mail = nm;
         app.session.save_prefs();
     }
+    // R1.2: bandeja del sistema.
+    let mut tray = app.session.prefs.tray_icon;
+    if ui.checkbox(&mut tray, pick("Icon in the system tray", "Icono en la bandeja del sistema")).changed() {
+        app.session.prefs.tray_icon = tray;
+        app.session.save_prefs();
+    }
+    let mut keep = app.session.prefs.close_to_tray;
+    let r = ui.add_enabled(
+        tray,
+        egui::Checkbox::new(
+            &mut keep,
+            pick(
+                "When closing the window, keep running in the tray (and notifying)",
+                "Al cerrar la ventana, seguir en la bandeja (y avisando)",
+            ),
+        ),
+    );
+    if r.changed() {
+        app.session.prefs.close_to_tray = keep;
+        app.session.save_prefs();
+    }
     let mut today = app.session.prefs.show_today;
     if ui.checkbox(&mut today, pick("Show the Today panel", "Mostrar el panel Hoy")).changed() {
         app.session.prefs.show_today = today;
