@@ -161,7 +161,7 @@ fn clock(secs: f64) -> String {
 }
 
 /// Botón redondo ▶ / ⏸ (o girando mientras llega el audio).
-fn play_button(ui: &mut Ui, playing: bool, loading: bool, tip: &str) -> egui::Response {
+pub(crate) fn play_button(ui: &mut Ui, playing: bool, loading: bool, tip: &str) -> egui::Response {
     let c = theme::colors(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
     iurefficient_ui::a11y::button(&resp, tip);

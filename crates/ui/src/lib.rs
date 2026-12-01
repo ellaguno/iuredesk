@@ -57,6 +57,7 @@ mod today_bg;
 mod today_news;
 mod today_projects;
 mod today_weather;
+mod transcript_ui;
 mod update_ui;
 mod widgets;
 

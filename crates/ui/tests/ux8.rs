@@ -553,6 +553,42 @@ fn meeting_without_minutes_says_why() {
     assert!(h.query_all_by_label_contains("Sin minuta: Configura tu llave de OpenRouter.").next().is_some());
 }
 
+/// S1.17: la transcripción llega como una frase por párrafo con su hora como enlace; la nota se
+/// lee de vuelta con los mismos tiempos, y la hora lleva a la grabación (si ya no está, se dice).
+#[test]
+fn transcript_note_has_playable_times() {
+    use iuredesk_engine::suite::{MeetingInfo, MeetingResult};
+    use iuredesk_engine::transcript;
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app(dir.path()));
+    settle(&mut h);
+    let missing = dir.path().join("no-existe.wav");
+    h.state_mut().meeting_transcript_for_tests(&MeetingResult {
+        title: "Llamada".into(),
+        text: "[00:00:04] Ana: Buenos días.\n[00:01:30] Luis: Revisemos el contrato.\n".into(),
+        audio: missing.clone(),
+        open_link: None,
+        summary: None,
+        minutes: None,
+        docs_problem: None,
+        meeting: MeetingInfo::default(),
+    });
+    settle(&mut h);
+    let s = &h.state().session;
+    let n = s.notes().into_iter().find(|n| Some(n.id) == s.note_focus()).unwrap();
+    assert!(n.body.contains("[00:01:30](iuredesk://play?t=90) **Luis:** Revisemos el contrato."), "{}", n.body);
+    let segs = transcript::from_markdown(&n.body);
+    assert_eq!(segs.iter().map(|s| s.start).collect::<Vec<_>>(), vec![4, 90]);
+    assert_eq!(transcript::audio_path(&n.body), Some(missing.clone()));
+    // La hora de una frase: la grabación ya no está → se dice, sin fallar.
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().follow_note_link(&ctx, "iuredesk://play?t=90");
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("La grabación ya no está").next().is_some());
+}
+
 /// IureEditor en las notas: Ctrl+clic en `[[Título]]` abre esa nota; si no existe, la crea con ese
 /// título (como IureEditor con sus archivos).
 #[test]

@@ -239,7 +239,22 @@ pub fn on_transcript(app: &mut DeskApp, m: &MeetingResult) {
     }
     let folder = meeting_folder(app, m);
     let links = note_links(m);
-    let mut notes = vec![(pick("Transcript", "Transcripción"), m.text.trim().to_string())];
+    // S1.17: una frase por párrafo con su hora como enlace (clic → se oye desde ahí); editar o
+    // borrar frases no mueve las demás.
+    let segments = iuredesk_engine::transcript::parse_timestamped(&m.text);
+    let transcript = if segments.iter().any(|s| s.start > 0) {
+        format!(
+            "_{}_\n\n{}",
+            pick(
+                "Click the time of a sentence to listen from there.",
+                "Un clic en la hora de una frase la reproduce desde ahí."
+            ),
+            iuredesk_engine::transcript::to_markdown(&segments)
+        )
+    } else {
+        m.text.trim().to_string()
+    };
+    let mut notes = vec![(pick("Transcript", "Transcripción"), transcript)];
     if let Some(d) = &m.summary {
         notes.push((pick("Summary", "Resumen"), d.content.trim().to_string()));
     }

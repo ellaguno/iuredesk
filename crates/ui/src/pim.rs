@@ -23,6 +23,8 @@ pub struct PimState {
     /// UX-30: nombre de la carpeta nueva que se está escribiendo.
     new_folder: Option<String>,
     pub(crate) note_edit: Option<NoteEdit>,
+    /// S1.17: la grabación de una reunión, desde su transcripción.
+    pub(crate) transcript_player: crate::transcript_ui::TranscriptPlayer,
     /// S1.12: corrector ortográfico de las notas (se crea al editar la primera; carga los
     /// diccionarios del sistema en otro hilo).
     pub(crate) speller: Option<std::sync::Arc<iure_doc_ui::Speller>>,
@@ -937,6 +939,8 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
             // enlace lo abre.
             let id = edit.id;
             let mut body = edit.body.clone();
+            // S1.17: la barra de la grabación que suena, si es la de esta nota.
+            app.pim.transcript_player.bar(ui, id);
             let notes_dir = app.session.note_dir_of(id);
             let mindmap_layout = crate::note_preview::layout_of(app.session.prefs.mindmap_layout);
             let diagrams: std::sync::Arc<dyn iure_doc_ui::DiagramRenderer> =
@@ -993,6 +997,14 @@ pub(crate) fn follow_note_link(app: &mut DeskApp, ctx: &egui::Context, link: &st
         } else if lower.starts_with("iuretranscribe:") {
             // UX-31: la grabación de una reunión, en IureTranscribe.
             app.suite.hub.run(iuredesk_engine::suite::SuiteAction::OpenTranscribeLink(link.to_string()));
+        } else if let Some(secs) = iuredesk_engine::transcript::play_secs(link) {
+            // S1.17: la hora de una frase de la transcripción: la grabación desde ahí.
+            if let Some(e) = app.pim.note_edit.as_ref() {
+                let (id, body) = (e.id, e.body.clone());
+                if let Some(n) = app.pim.transcript_player.play_at(id, &body, secs) {
+                    app.notice(n);
+                }
+            }
         } else if lower.starts_with("iuredesk:") {
             // UX-31: la cita de la reunión (`iuredesk://event/<UID>`) y demás enlaces propios.
             crate::opened::handle(app, ctx, &[link.to_string()]);

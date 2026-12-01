@@ -38,6 +38,7 @@ pub mod time;
 pub mod today;
 pub mod today_bg;
 pub mod today_layout;
+pub mod transcript;
 pub mod update;
 pub mod weather;
 

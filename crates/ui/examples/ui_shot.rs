@@ -584,7 +584,7 @@ fn main() -> Result<(), String> {
                 |kind, content: &str| GeneratedDoc { kind, path: "/tmp/reunion.md".into(), content: content.into() };
             app.meeting_transcript_for_tests(&iuredesk_engine::suite::MeetingResult {
                 title: occ.summary.clone(),
-                text: "[00:00:01] Buenos días a todos.\n[00:00:09] Revisemos el presupuesto.".into(),
+                text: "[00:00:01] Laura: Buenos días a todos.\n[00:00:09] Pablo: Revisemos el presupuesto del trimestre.\n[00:02:41] Laura: El caso Ramírez necesita un perito.".into(),
                 audio: "/home/laura/Grabaciones/2026-10-21 09-00 Comité de socios.wav".into(),
                 open_link: Some("iuretranscribe://open?path=%2Fhome%2Flaura%2FGrabaciones%2Freunion.wav".into()),
                 summary: Some(doc(DocKind::Summary, "Se revisó el presupuesto del trimestre.")),
@@ -597,6 +597,12 @@ fn main() -> Result<(), String> {
             });
             app.session.notes_fs_flush(Duration::from_secs(10));
             app.session.notes_fs_flush(Duration::from_secs(10));
+            // S1.17: `--transcript`: abierta la transcripción (en vez de la minuta).
+            if args.iter().any(|a| a == "--transcript")
+                && let Some(n) = app.session.notes().into_iter().find(|n| n.title.starts_with("Transcripción"))
+            {
+                app.session.set_note_focus(Some(n.id));
+            }
         }
     }
     if args.iter().any(|a| a == "--task-editor") {
