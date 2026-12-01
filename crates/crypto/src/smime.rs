@@ -577,12 +577,25 @@ impl Identity {
                 return Err(CryptoError::Malformed("no es un mensaje cifrado CMS".into()));
             }
             let ed: EnvelopedData = ci.content.decode_as()?;
-            let PrivKey::Rsa(key) = &self.key else {
-                return Err(CryptoError::Unsupported("descifrar con claves EC".into()));
-            };
             let me = self.ias();
             let mut cek = None;
-            for ri in ed.recip_infos.0.iter() {
+            // F5.4: con una clave EC propia, el acuerdo de claves (RFC 5753).
+            if let PrivKey::P256(sk) = &self.key {
+                let secret = p256::SecretKey::from(sk.as_nonzero_scalar());
+                for ri in ed.recip_infos.0.iter() {
+                    let RecipientInfo::Kari(k) = ri else { continue };
+                    if let Some(c) = crate::smime_ecdh::open_p256(k, &me, &secret)? {
+                        cek = Some(c);
+                        break;
+                    }
+                }
+            }
+            let rsa_key = match &self.key {
+                PrivKey::Rsa(k) => Some(k),
+                PrivKey::P256(_) => None,
+            };
+            for ri in ed.recip_infos.0.iter().filter(|_| cek.is_none()) {
+                let Some(key) = rsa_key else { break };
                 let RecipientInfo::Ktri(k) = ri else { continue };
                 let for_me = match &k.rid {
                     RecipientIdentifier::IssuerAndSerialNumber(i) => {
@@ -655,16 +668,23 @@ pub fn encrypt(content: &[u8], recipients: &[Vec<u8>]) -> Result<Vec<u8>> {
     guard("cifrar S/MIME", || {
         let mut rng = rand::thread_rng();
         let mut infos = Vec::new();
+        let mut ec = Vec::new();
         for der in recipients {
             let c = Certificate::from_der(der)?;
             let spki_der = c.tbs_certificate.subject_public_key_info.to_der()?;
-            let pk = RsaPublicKey::from_public_key_der(&spki_der)
-                .map_err(|_| CryptoError::Unsupported("cifrar a certificados no RSA".into()))?;
-            let rid = RecipientIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+            let ias = IssuerAndSerialNumber {
                 issuer: c.tbs_certificate.issuer.clone(),
                 serial_number: c.tbs_certificate.serial_number.clone(),
-            });
-            infos.push((rid, pk));
+            };
+            // F5.4: certificados EC (P-256/P-384) por acuerdo de claves (RFC 5753).
+            if let Some(key) = crate::smime_ecdh::EcPublic::from_spki_der(&spki_der) {
+                ec.push(crate::smime_ecdh::EcdhRecipient { rid: ias, key });
+                continue;
+            }
+            let pk = RsaPublicKey::from_public_key_der(&spki_der).map_err(|_| {
+                CryptoError::Unsupported("cifrar a certificados que no son RSA ni EC P-256/P-384".into())
+            })?;
+            infos.push((RecipientIdentifier::IssuerAndSerialNumber(ias), pk));
         }
         let mut rngs: Vec<rand::rngs::ThreadRng> = infos.iter().map(|_| rand::thread_rng()).collect();
         let mut b = EnvelopedDataBuilder::new(None, content, ContentEncryptionAlgorithm::Aes256Cbc, None)
@@ -672,6 +692,9 @@ pub fn encrypt(content: &[u8], recipients: &[Vec<u8>]) -> Result<Vec<u8>> {
         for ((rid, pk), r) in infos.into_iter().zip(rngs.iter_mut()) {
             let ri = KeyTransRecipientInfoBuilder::new(rid, KeyEncryptionInfo::Rsa(pk), r)
                 .map_err(|e| CryptoError::Internal(e.to_string()))?;
+            b.add_recipient_info(ri).map_err(|e| CryptoError::Internal(e.to_string()))?;
+        }
+        for ri in ec {
             b.add_recipient_info(ri).map_err(|e| CryptoError::Internal(e.to_string()))?;
         }
         let ed = b.build_with_rng(&mut rng).map_err(|e| CryptoError::Internal(e.to_string()))?;

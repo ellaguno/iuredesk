@@ -183,8 +183,10 @@ der = { version = "0.7", features = ["std", "pem", "oid"] }
 spki = { version = "0.7", features = ["std"] }
 const-oid = { version = "0.9", features = ["db"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
-p256 = { version = "0.13", default-features = false, features = ["std", "ecdsa", "pem", "pkcs8"] }
-p384 = { version = "0.13", default-features = false, features = ["std", "ecdsa", "pkcs8"] }
+p256 = { version = "0.13", default-features = false, features = ["std", "ecdsa", "ecdh", "pem", "pkcs8"] }
+p384 = { version = "0.13", default-features = false, features = ["std", "ecdsa", "ecdh", "pkcs8"] }
+# F5.4: S/MIME a certificados EC (RFC 5753): envolver la clave de contenido con AES Key Wrap.
+aes-kw = { version = "0.2", features = ["alloc"] }
 ecdsa = { version = "0.16", default-features = false, features = ["std", "der", "verifying"] }
 sha1 = { version = "0.10", features = ["oid"] }
 signature = { version = "2", features = ["std"] }

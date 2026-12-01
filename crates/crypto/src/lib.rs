@@ -27,6 +27,7 @@ pub mod openpgp;
 pub mod report;
 pub mod secure;
 pub mod smime;
+mod smime_ecdh;
 pub mod wkd;
 
 pub use error::{CryptoError, Result};

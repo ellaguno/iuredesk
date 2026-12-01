@@ -22,6 +22,7 @@ sha1 = { workspace = true }
 sha2 = { workspace = true }
 signature = { workspace = true }
 aes = { workspace = true }
+aes-kw = { workspace = true }
 cbc = { workspace = true }
 rand = { workspace = true }
 p12-keystore = { workspace = true }

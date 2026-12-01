@@ -4257,6 +4257,7 @@ name = "iuredesk-crypto"
 version = "0.1.0-beta.13"
 dependencies = [
  "aes",
+ "aes-kw",
  "base64 0.22.1",
  "cbc",
  "chrono",

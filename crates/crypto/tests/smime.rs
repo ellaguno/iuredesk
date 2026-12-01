@@ -186,3 +186,70 @@ fn garbage_cms_never_panics() {
     let r = c.open(raw).report.unwrap();
     assert!(matches!(r.signature.unwrap().state, SignatureState::Invalid(_)));
 }
+
+/// Hoja con clave EC P-256 (firmada por la CA RSA) y su `.p12`.
+fn leaf_p256(ca: &Ca, email: &str, serial: u32) -> (p256::SecretKey, Certificate) {
+    use p256::pkcs8::EncodePublicKey as _;
+    let key = p256::SecretKey::random(&mut rand::thread_rng());
+    let der = key.public_key().to_public_key_der().unwrap();
+    let spki = SubjectPublicKeyInfoOwned::try_from(der.as_bytes()).unwrap();
+    let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(ca.key.clone());
+    let mut b = CertificateBuilder::new(
+        Profile::Leaf {
+            issuer: ca.cert.tbs_certificate.subject.clone(),
+            enable_key_agreement: true,
+            enable_key_encipherment: false,
+        },
+        SerialNumber::from(serial),
+        Validity::from_now(Duration::from_secs(3600 * 24)).unwrap(),
+        Name::from_str(&format!("CN=Persona EC {serial}")).unwrap(),
+        spki,
+        &signer,
+    )
+    .unwrap();
+    b.add_extension(&SubjectAltName(vec![GeneralName::Rfc822Name(Ia5String::new(email).unwrap())])).unwrap();
+    (key, b.build::<rsa::pkcs1v15::Signature>().unwrap())
+}
+
+fn p12_ec(key: &p256::SecretKey, cert: &Certificate, ca: &Ca, password: &str) -> Vec<u8> {
+    use p256::pkcs8::EncodePrivateKey as _;
+    let pkcs8 = key.to_pkcs8_der().unwrap();
+    let chain = vec![
+        p12_keystore::Certificate::from_der(&cert.to_der().unwrap()).unwrap(),
+        p12_keystore::Certificate::from_der(&ca.cert.to_der().unwrap()).unwrap(),
+    ];
+    let mut ks = p12_keystore::KeyStore::new();
+    ks.add_entry(
+        "yo",
+        p12_keystore::KeyStoreEntry::PrivateKeyChain(p12_keystore::PrivateKeyChain::new(
+            pkcs8.as_bytes(),
+            [2u8; 20],
+            chain,
+        )),
+    );
+    ks.writer(password).write().unwrap()
+}
+
+/// F5.4: cifrar a un certificado EC (P-256, RFC 5753: ECDH + X9.63 + AES Key Wrap) y descifrar
+/// con la clave EC propia; el remitente RSA lee su copia; un tercero no.
+#[test]
+fn encrypt_to_ec_certificate() {
+    let ca = ca("CA EC");
+    let (ka, ca_cert) = leaf(&ca, "ana@despacho.mx", 30);
+    let (kb, cb_cert) = leaf_p256(&ca, "beto@cliente.mx", 31);
+    let ana = Crypto::in_memory(Arc::new(MemoryVault::default()), TrustStore::empty());
+    ana.keys.import_p12(&p12(&ka, &ca_cert, &ca, "a"), "a").unwrap();
+    let beto = Crypto::in_memory(Arc::new(MemoryVault::default()), TrustStore::empty());
+    beto.keys.import_p12(&p12_ec(&kb, &cb_cert, &ca, "b"), "b").unwrap();
+    ana.keys.learn_smime("beto@cliente.mx", &cb_cert.to_der().unwrap()).unwrap();
+    let req = SealRequest { sign: false, encrypt: true, prefer_smime: true };
+    let sealed = ana.seal(MSG, &["beto@cliente.mx".into()], req).unwrap();
+    assert!(!String::from_utf8_lossy(&sealed).contains("versión final"));
+    let opened = beto.open(&sealed);
+    let r = opened.report.unwrap();
+    assert!(r.encrypted && r.decrypt_error.is_none(), "{r:?}");
+    assert!(String::from_utf8_lossy(&opened.display).contains("versión final"));
+    assert!(ana.open(&sealed).report.unwrap().decrypt_error.is_none(), "la copia de Enviados");
+    let eve = Crypto::in_memory(Arc::new(MemoryVault::default()), TrustStore::empty());
+    assert!(eve.open(&sealed).report.unwrap().decrypt_error.is_some());
+}
