@@ -76,6 +76,10 @@ pub struct Peer {
     pub prefer_encrypt: PreferEncrypt,
     pub first_seen: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
+    /// F5.4: la huella la comprobaste tú por otro medio (en persona, por teléfono). Se pierde si
+    /// la clave cambia.
+    #[serde(default)]
+    pub verified: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -348,6 +352,7 @@ impl KeyStore {
                         prefer_encrypt: prefer,
                         first_seen: when,
                         last_seen: when,
+                        verified: false,
                     };
                 }
                 Learned::Changed
@@ -366,6 +371,7 @@ impl KeyStore {
                         prefer_encrypt: prefer,
                         first_seen: when,
                         last_seen: when,
+                        verified: false,
                     },
                 );
                 Learned::New
@@ -375,6 +381,22 @@ impl KeyStore {
             self.save(&st)?;
         }
         Ok(outcome)
+    }
+
+    /// F5.4: marca (o desmarca) como comprobada por ti la clave de `addr`, solo si su huella sigue
+    /// siendo `fingerprint` (la que viste). `false` si no hay clave o ya es otra.
+    pub fn set_verified(&self, addr: &str, fingerprint: &str, verified: bool) -> Result<bool> {
+        let mut st = self.lock();
+        let Some(p) = st.peers.get_mut(&norm(addr)) else { return Ok(false) };
+        let same = p.fingerprint.eq_ignore_ascii_case(fingerprint.trim());
+        if !same {
+            return Ok(false);
+        }
+        if p.verified != verified {
+            p.verified = verified;
+            self.save(&st)?;
+        }
+        Ok(true)
     }
 
     /// Contacto conocido.
@@ -545,5 +567,27 @@ mod tests {
             Learned::Changed
         );
         assert_eq!(ks.peer("c@x.org").unwrap().fingerprint, openpgp::fingerprint(&k1));
+    }
+
+    /// F5.4: «la comprobé yo» se guarda, solo vale para la huella que se vio y se pierde si la
+    /// clave cambia.
+    #[test]
+    fn manual_verification_follows_the_key() {
+        let ks = KeyStore::in_memory(Arc::new(MemoryVault::default()));
+        let k1 = openpgp::generate("D", "d@x.org", "p").unwrap().to_public_key();
+        let k2 = openpgp::generate("D", "d@x.org", "p").unwrap().to_public_key();
+        let t0 = Utc::now();
+        ks.learn("d@x.org", &k1, KeySource::Autocrypt, PreferEncrypt::Mutual, t0).unwrap();
+        let f1 = openpgp::fingerprint(&k1);
+        assert!(!ks.peer("d@x.org").unwrap().verified);
+        assert!(!ks.set_verified("d@x.org", &openpgp::fingerprint(&k2), true).unwrap(), "otra huella: no");
+        assert!(ks.set_verified("D@x.org", &f1.to_lowercase(), true).unwrap());
+        assert!(ks.peer("d@x.org").unwrap().verified);
+        assert!(!ks.set_verified("nadie@x.org", &f1, true).unwrap());
+        // Llega otra clave (más reciente): ya no está comprobada.
+        ks.learn("d@x.org", &k2, KeySource::Autocrypt, PreferEncrypt::Mutual, t0 + chrono::Duration::seconds(1))
+            .unwrap();
+        let p = ks.peer("d@x.org").unwrap();
+        assert_eq!((p.fingerprint == openpgp::fingerprint(&k2), p.verified), (true, false));
     }
 }

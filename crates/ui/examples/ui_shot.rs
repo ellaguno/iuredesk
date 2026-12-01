@@ -961,6 +961,24 @@ fn main() -> Result<(), String> {
             later(&mut harness);
         }
     }
+    // F5.4: `--keys`: la ventana de claves con dos contactos (uno con la huella comprobada).
+    if diagram_flag("--keys")
+        && let Some(c) = iuredesk_engine::security::get()
+    {
+        use iuredesk_engine::iuredesk_crypto::{autocrypt::PreferEncrypt, keystore::KeySource, openpgp};
+        for (i, a) in ["carmen.brown@example.net", "pablo@despacho.example.org"].iter().enumerate() {
+            if let Ok(k) = openpgp::generate("", a, "x") {
+                let pk = k.to_public_key();
+                let _ = c.keys.learn(a, &pk, KeySource::Autocrypt, PreferEncrypt::Mutual, chrono::Utc::now());
+                if i == 0 {
+                    let _ = c.keys.set_verified(a, &openpgp::fingerprint(&pk), true);
+                }
+            }
+        }
+        let ctx = harness.ctx.clone();
+        harness.state_mut().run(&ctx, "security.keys");
+        later(&mut harness);
+    }
     // F2.4: `--editor --date-picker`: el mes desplegado junto a la fecha de inicio.
     if diagram_flag("--date-picker") {
         use egui_kittest::kittest::Queryable;

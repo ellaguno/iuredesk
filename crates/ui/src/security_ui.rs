@@ -95,10 +95,25 @@ pub fn badge(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, report: Op
             for line in r.details(es) {
                 ui.add(egui::Label::new(RichText::new(line).color(theme::colors(ui).text)).wrap());
             }
+            // F5.4: si comprobaste tú la huella de quien firma.
+            if let Some(line) = verified_line(r) {
+                ui.add(egui::Label::new(RichText::new(line).color(theme::colors(ui).success)).wrap());
+            }
         });
     }
     ui.data_mut(|d| d.insert_temp(key, open));
     ui.add_space(6.0);
+}
+
+/// F5.4: «Huella comprobada por ti» si la clave con que firmó es la que marcaste.
+fn verified_line(r: &SecurityReport) -> Option<&'static str> {
+    let sig = r.signature.as_ref()?;
+    let (addr, fpr) = (sig.signer_addr.as_deref()?, sig.fingerprint.as_deref()?);
+    let c = security::get()?;
+    let p = c.keys.peer(addr)?;
+    let bare = |f: &str| f.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_uppercase();
+    (p.verified && bare(&p.fingerprint) == bare(fpr))
+        .then(|| pick("Fingerprint checked by you.", "Huella comprobada por ti."))
 }
 
 /// Estado de los interruptores de un redactor.
@@ -609,6 +624,38 @@ pub fn frame(app: &mut DeskApp, ctx: &Context) {
                             .small()
                             .color(col.text_muted),
                         );
+                        // F5.4: comprobada por otro medio (la huella leída en persona o por teléfono).
+                        if p.verified {
+                            ui.label(RichText::new(pick("✓ checked", "✓ comprobada")).color(col.success).small());
+                        }
+                        let (label, tip) = if p.verified {
+                            (
+                                pick("Unmark", "Quitar marca"),
+                                pick("You no longer vouch for this fingerprint", "Ya no confirmas esta huella"),
+                            )
+                        } else {
+                            (
+                                pick("Mark as checked", "Marcar como comprobada"),
+                                pick(
+                                    "Only if you compared this fingerprint with the person (in person or by phone).",
+                                    "Solo si comparaste esta huella con la persona (en persona o por teléfono).",
+                                ),
+                            )
+                        };
+                        if ui.small_button(label).on_hover_text(tip).clicked() {
+                            let (addr, fpr, v) = (p.addr.clone(), p.fingerprint.clone(), !p.verified);
+                            actions.push(Box::new(move |app: &mut DeskApp| {
+                                let ok = security::get()
+                                    .and_then(|c| c.keys.set_verified(&addr, &fpr, v).ok())
+                                    .unwrap_or(false);
+                                if !ok {
+                                    app.notice(iuredesk_engine::Notice::error(iuredesk_engine::lang::Text::new(
+                                        "The key changed in the meantime: check the new fingerprint.",
+                                        "La clave cambió mientras tanto: comprueba la huella nueva.",
+                                    )));
+                                }
+                            }));
+                        }
                     });
                 }
             });
