@@ -38,6 +38,31 @@ struct Resp {
     body: Value,
 }
 
+/// Personas por consulta de `getSchedule` (Graph acepta hasta 100).
+const MAX_SCHEDULES: usize = 100;
+/// Días por consulta de `getSchedule` (Graph acepta hasta 62).
+const MAX_SCHEDULE_DAYS: i64 = 62;
+
+/// F2.4: disponibilidad de `emails` entre `from` y `to` (`POST /me/calendar/getSchedule`): por
+/// persona, sus intervalos ocupados o `None` si Graph no lo sabe.
+pub(crate) async fn schedule(
+    ctx: &Ctx,
+    base: &str,
+    emails: &[String],
+    from: chrono::DateTime<Utc>,
+    to: chrono::DateTime<Utc>,
+) -> Result<Vec<Option<gmap::Busy>>> {
+    let emails: Vec<String> = emails.iter().take(MAX_SCHEDULES).cloned().collect();
+    let to = to.min(from + Duration::days(MAX_SCHEDULE_DAYS));
+    let g = Graph::new(ctx, base)?;
+    let body = gmap::schedule_request(&emails, from, to);
+    let r = g.request(ctx, Method::POST, &g.url("/me/calendar/getSchedule"), Some(&body), None).await?;
+    if !r.status.is_success() {
+        return Err(Graph::error(&r, "getSchedule"));
+    }
+    Ok(gmap::schedule_from_graph(&r.body, &emails))
+}
+
 impl Graph {
     pub fn new(ctx: &Ctx, base: &str) -> Result<Self> {
         let client = GraphClient::new(ctx.account.account.clone(), ctx.creds.tokens()?, base, ctx.opts.timeout)?

@@ -3,8 +3,9 @@
 //! - CalDAV con buzón de salida de agenda (RFC 6638: iCloud, Fastmail, Nextcloud, Stalwart): un
 //!   `POST` `VFREEBUSY` con todos los asistentes a la vez.
 //! - Exchange local (F8.4): `GetUserAvailability` (hasta 42 días por consulta).
-//! - Sin buzón de salida, o en Microsoft 365 (`getSchedule` queda pendiente), la respuesta es
-//!   «disponibilidad desconocida» (`busy: None`) y la interfaz lo dice así.
+//! - Microsoft 365 (F2.4): `getSchedule` de Graph (hasta 100 personas y 62 días por consulta).
+//! - Sin buzón de salida, la respuesta es «disponibilidad desconocida» (`busy: None`) y la
+//!   interfaz lo dice así.
 
 use chrono::{DateTime, Utc};
 use iuredesk_model::CalendarId;
@@ -58,8 +59,12 @@ impl PimSyncHandle {
         let acct = self.calendar_account(calendar).ok_or_else(|| PimError::NotFound(calendar.to_string()))?;
         let Some(slot) = self.slot_by_acct(acct) else { return Ok(unknown(&attendees)) };
         let ctx = std::sync::Arc::clone(&slot.ctx);
-        if let PimSource::Ews { url } = &ctx.account.source {
-            let found = crate::ews::availability(&ctx, url, &attendees, from, to).await?;
+        let found = match &ctx.account.source {
+            PimSource::Ews { url } => Some(crate::ews::availability(&ctx, url, &attendees, from, to).await?),
+            PimSource::Graph { base_url } => Some(crate::graph::schedule(&ctx, base_url, &attendees, from, to).await?),
+            PimSource::Dav { .. } => None,
+        };
+        if let Some(found) = found {
             return Ok(attendees
                 .iter()
                 .enumerate()

@@ -791,6 +791,48 @@ pub fn task_patch(old: Option<&Task>, new: &Task) -> Map<String, Value> {
     m
 }
 
+/// Intervalos ocupados de una persona: (inicio, fin, provisional).
+pub type Busy = Vec<(DateTime<Utc>, DateTime<Utc>, bool)>;
+
+/// F2.4: respuesta de `getSchedule` → por cada correo de `emails` (en ese orden), sus intervalos
+/// ocupados, o `None` si Graph no lo sabe (error por persona, no encontrada). `free` no cuenta;
+/// `tentative` es provisional; `busy`, `oof` y `workingElsewhere`, ocupado.
+pub fn schedule_from_graph(v: &Value, emails: &[String]) -> Vec<Option<Busy>> {
+    let items: Vec<&Value> =
+        v.get("value").and_then(Value::as_array).map(|a| a.iter().take(500).collect()).unwrap_or_default();
+    emails
+        .iter()
+        .map(|email| {
+            let it = items.iter().find(|i| s(i, "scheduleId").trim().eq_ignore_ascii_case(email.trim()))?;
+            if it.get("error").is_some_and(|e| !e.is_null()) {
+                return None;
+            }
+            let list = it.get("scheduleItems").and_then(Value::as_array)?;
+            Some(
+                list.iter()
+                    .take(2_000)
+                    .filter(|x| !s(x, "status").eq_ignore_ascii_case("free"))
+                    .filter_map(|x| {
+                        let start = graph_instant(x.get("start")?)?;
+                        let end = graph_instant(x.get("end")?)?;
+                        (end > start).then(|| (start, end, s(x, "status").eq_ignore_ascii_case("tentative")))
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// Cuerpo de `getSchedule` (horas en UTC).
+pub fn schedule_request(emails: &[String], from: DateTime<Utc>, to: DateTime<Utc>) -> Value {
+    json!({
+        "schedules": emails,
+        "startTime": { "dateTime": from.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC" },
+        "endTime": { "dateTime": to.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC" },
+        "availabilityViewInterval": 30,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
@@ -822,6 +864,42 @@ mod tests {
         for k in CONTACT_SELECT.split(',') {
             assert!(!k.is_empty() && !k.contains(' '), "{k}");
         }
+    }
+
+    /// F2.4: `getSchedule` → intervalos ocupados por persona (en el orden pedido); `free` no
+    /// cuenta, `tentative` es provisional y una persona con error o que no vino queda en `None`.
+    #[test]
+    fn schedule_response() {
+        let v = json!({"value": [
+            {"scheduleId": "Bea@Contoso.com", "scheduleItems": [
+                {"status": "busy", "start": {"dateTime": "2026-12-01T15:00:00.0000000", "timeZone": "UTC"},
+                 "end": {"dateTime": "2026-12-01T16:00:00.0000000", "timeZone": "UTC"}},
+                {"status": "free", "start": {"dateTime": "2026-12-01T17:00:00", "timeZone": "UTC"},
+                 "end": {"dateTime": "2026-12-01T18:00:00", "timeZone": "UTC"}},
+                {"status": "tentative", "start": {"dateTime": "2026-12-01T19:00:00", "timeZone": "UTC"},
+                 "end": {"dateTime": "2026-12-01T19:30:00", "timeZone": "UTC"}},
+                {"status": "oof", "start": {"dateTime": "2026-12-02T00:00:00", "timeZone": "UTC"},
+                 "end": {"dateTime": "2026-12-01T00:00:00", "timeZone": "UTC"}}
+            ]},
+            {"scheduleId": "fuera@otra.com", "error": {"message": "no encontrado", "responseCode": "error"}}
+        ]});
+        let emails = vec!["bea@contoso.com".to_string(), "fuera@otra.com".to_string(), "nadie@x.com".to_string()];
+        let got = schedule_from_graph(&v, &emails);
+        assert_eq!(got.len(), 3);
+        let bea = got[0].as_ref().unwrap();
+        assert_eq!(bea.len(), 2, "sin el libre ni el intervalo al revés");
+        assert_eq!(bea[0].0, Utc.with_ymd_and_hms(2026, 12, 1, 15, 0, 0).unwrap());
+        assert!(!bea[0].2 && bea[1].2, "el provisional se marca");
+        assert_eq!(got[1], None);
+        assert_eq!(got[2], None);
+        assert!(schedule_from_graph(&json!({"value": "basura"}), &emails).iter().all(Option::is_none));
+        let req = schedule_request(
+            &emails,
+            Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 12, 2, 0, 0, 0).unwrap(),
+        );
+        assert_eq!(req["startTime"]["dateTime"], "2026-12-01T00:00:00");
+        assert_eq!(req["schedules"].as_array().unwrap().len(), 3);
     }
 
     #[test]
