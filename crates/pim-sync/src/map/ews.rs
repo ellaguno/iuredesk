@@ -339,6 +339,8 @@ pub fn item_json(e: &Element, me: &[String], user_tz: Tz) -> Option<Value> {
         "isAllDay": all_day,
         "originalStartTimeZone": zone_name,
         "showAs": show_as,
+        // F2.4: `Normal`, `Personal`, `Private` o `Confidential`, en minúsculas como Graph.
+        "sensitivity": text(e, "Sensitivity", 40).unwrap_or_default().to_ascii_lowercase(),
         "isCancelled": boolean(e, "IsCancelled").unwrap_or(false),
         "isReminderOn": boolean(e, "ReminderIsSet").unwrap_or(false),
         "reminderMinutesBeforeStart": num(e, "ReminderMinutesBeforeStart").unwrap_or(15).min(40_000),
@@ -423,6 +425,16 @@ fn fields(patch: &Map<String, Value>, user_tz: Tz) -> Vec<Field> {
     let mut add = |uri, xml, order| out.push(Field { uri, xml, order });
     if let Some(s) = patch.get("subject").and_then(Value::as_str) {
         add("item:Subject", Some(format!("<t:Subject>{}</t:Subject>", esc(s))), 0);
+    }
+    // F2.4: en el esquema va justo tras `Subject` (mismo orden y el orden es estable).
+    if let Some(sens) = patch.get("sensitivity").and_then(Value::as_str) {
+        let v = match sens {
+            "private" => "Private",
+            "personal" => "Personal",
+            "confidential" => "Confidential",
+            _ => "Normal",
+        };
+        add("item:Sensitivity", Some(format!("<t:Sensitivity>{v}</t:Sensitivity>")), 0);
     }
     if let Some(b) = patch.get("body") {
         let c = b.get("content").and_then(Value::as_str).unwrap_or_default();

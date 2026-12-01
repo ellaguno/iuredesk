@@ -658,7 +658,10 @@ fn editor_body(app: &mut DeskApp, ui: &mut Ui, f: &mut Full) {
             });
         crate::widgets::named(&combo.response, egui::Role::ComboBox, pick("Show as", "Mostrar como"));
         ui.add_space(8.0);
-        ui.checkbox(&mut f.draft.private, pick("Private", "Privado"));
+        ui.checkbox(&mut f.draft.private, pick("Private", "Privado")).on_hover_text(pick(
+            "People who share this calendar see it only as «busy» (CLASS:PRIVATE on the server).",
+            "Quien comparte este calendario lo ve solo como «ocupado» (CLASS:PRIVATE en el servidor).",
+        ));
     });
 
     // Descripción.

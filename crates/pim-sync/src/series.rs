@@ -76,13 +76,14 @@ pub fn exclude_occurrence(master: &Event, at: &EventTime) -> Event {
 
 /// «Solo este evento» como excepción de la serie (R4.5): la serie con la aparición que empezaba en
 /// `at` cambiada por lo editado. `None` si `edited` cambia algo que una excepción no lleva
-/// (invitados, organizador, recordatorios, disponibilidad, videollamada o calendario): entonces se
+/// (invitados, organizador, recordatorios, disponibilidad, privacidad, videollamada o calendario): entonces se
 /// separa con [`detach_occurrence`].
 pub fn override_occurrence(master: &Event, at: &EventTime, edited: &Event) -> Option<Event> {
     let fits = edited.attendees == master.attendees
         && edited.organizer == master.organizer
         && edited.reminders == master.reminders
         && edited.transparency == master.transparency
+        && edited.class == master.class
         && edited.online_meeting == master.online_meeting
         && edited.calendar == master.calendar;
     if !fits {

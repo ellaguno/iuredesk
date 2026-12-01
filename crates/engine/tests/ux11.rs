@@ -144,7 +144,7 @@ fn edits_send_updates_and_cancellations() {
     let before = s.outbox_entries().len();
 
     // Solo se mueve: actualización a los dos y `SEQUENCE` nueva.
-    let mut e = iuredesk_engine::calendar::draft::EventDraft::from_event(&ev, None, Zone::utc(), false);
+    let mut e = iuredesk_engine::calendar::draft::EventDraft::from_event(&ev, None, Zone::utc());
     e.start_min += 60;
     e.end_min += 60;
     assert_eq!(
@@ -159,7 +159,7 @@ fn edits_send_updates_and_cancellations() {
     assert!(out.iter().any(|o| o.subject.starts_with("Actualizada:")));
 
     // Quitar a Beto sin cambiar nada más: solo su cancelación.
-    let mut e = iuredesk_engine::calendar::draft::EventDraft::from_event(&moved, None, Zone::utc(), false);
+    let mut e = iuredesk_engine::calendar::draft::EventDraft::from_event(&moved, None, Zone::utc());
     e.attendees.retain(|a| a.mailbox.addr != "beto@contoso.com");
     let sum = s.invite_summary(&e).unwrap();
     assert_eq!((sum.plan.invite.len(), sum.plan.update.len(), sum.plan.cancel.len()), (0, 0, 1));
@@ -198,7 +198,7 @@ fn server_scheduling_sends_nothing_from_here_and_meet_is_requested() {
     assert_eq!(m.provider, MeetingProvider::GoogleMeet);
     assert!(m.is_pending(), "la crea la sincronización");
     // Apagarla antes de que exista la quita; una ya creada se conserva.
-    let mut e = iuredesk_engine::calendar::draft::EventDraft::from_event(&ev, None, Zone::utc(), false);
+    let mut e = iuredesk_engine::calendar::draft::EventDraft::from_event(&ev, None, Zone::utc());
     assert!(e.video_call);
     e.video_call = false;
     s.save_event_draft(&e, SeriesScope::All).unwrap();
@@ -231,7 +231,7 @@ fn google_html_descriptions_open_as_markdown_and_save_back_as_html() {
     ev.description = "<p><strong>Agenda</strong><br>📅 <strong>Fecha:</strong> 3 nov</p>\n\n-::~:~::~:~:~:~::~:~::-\nÚnase con Google Meet: https://meet.google.com/abc\n-::~:~::~:~:~:~::~:~::-".into();
     s.store().put_event(&ev).unwrap();
     let ev = saved(&s, "Revisión del contrato");
-    let mut e = iuredesk_engine::calendar::draft::EventDraft::from_event(&ev, None, Zone::utc(), false);
+    let mut e = iuredesk_engine::calendar::draft::EventDraft::from_event(&ev, None, Zone::utc());
     assert!(e.description.contains("**Agenda**") && !e.description.contains("<p>"), "{}", e.description);
     assert!(e.description_shown.conference.contains("meet.google.com/abc"));
     // Guardar sin tocarla: idéntica.

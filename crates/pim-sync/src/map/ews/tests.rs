@@ -225,3 +225,32 @@ proptest::proptest! {
         }
     }
 }
+
+/// F2.4: la clasificación va y vuelve por Exchange (`Sensitivity`) y por Graph (`sensitivity`).
+#[test]
+fn sensitivity_round_trips() {
+    use iuredesk_model::Classification;
+    let read = |s: &str| {
+        let x = ITEM.replace("<t:Subject>", &format!("<t:Sensitivity>{s}</t:Sensitivity><t:Subject>"));
+        event_from_graph(&item_json(&parse(&x), &[], chrono_tz::UTC).unwrap()).class
+    };
+    assert_eq!(event_from_graph(&item_json(&parse(ITEM), &[], chrono_tz::UTC).unwrap()).class, Classification::Public);
+    assert_eq!(read("Normal"), Classification::Public);
+    assert_eq!(read("Personal"), Classification::Private);
+    assert_eq!(read("Private"), Classification::Private);
+    assert_eq!(read("Confidential"), Classification::Confidential);
+    // Editar: solo cambia la clasificación, y `Sensitivity` va tras `Subject` (orden del esquema).
+    let old = event_from_graph(&item_json(&parse(ITEM), &[], chrono_tz::UTC).unwrap());
+    let mut new = old.clone();
+    new.class = Classification::Private;
+    let patch = event_patch(Some(&old), &new);
+    assert_eq!(patch.get("sensitivity").and_then(Value::as_str), Some("private"));
+    assert_eq!(patch.len(), 1, "{patch:?}");
+    let u = update_xml(&patch, chrono_tz::UTC);
+    assert!(u.contains("<t:Sensitivity>Private</t:Sensitivity>"), "{u}");
+    // Con el asunto también: `Subject` antes que `Sensitivity` en el elemento creado.
+    new.summary = "Otro".into();
+    let c = create_xml(&event_patch(None, &new), chrono_tz::UTC);
+    let (subj, sens) = (c.find("<t:Subject>").unwrap(), c.find("<t:Sensitivity>").unwrap());
+    assert!(subj < sens, "{c}");
+}

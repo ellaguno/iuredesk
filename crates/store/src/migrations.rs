@@ -5,8 +5,8 @@
 
 use chrono::{DateTime, Utc};
 use iuredesk_model::{
-    AccountId, Attendee, CalendarId, Event, EventId, EventStatus, EventTime, Mailbox, Note, NoteId, OnlineMeeting,
-    Reminder, Task, TaskId, TaskListId, TaskStatus, Transparency,
+    AccountId, Attendee, CalendarId, Classification, Event, EventId, EventOverride, EventStatus, EventTime, Mailbox,
+    Note, NoteId, OnlineMeeting, Reminder, Task, TaskId, TaskListId, TaskStatus, Transparency,
 };
 use redb::{ReadableTable, WriteTransaction};
 use serde::{Deserialize, Serialize};
@@ -158,6 +158,81 @@ pub(crate) struct EventV3 {
     pub online_meeting: Option<OnlineMeeting>,
 }
 
+/// `Event` del esquema 4 (antes de F2.4).
+#[derive(Serialize, Deserialize)]
+pub(crate) struct EventV4 {
+    pub id: EventId,
+    pub calendar: CalendarId,
+    pub uid: String,
+    pub summary: String,
+    pub location: String,
+    pub description: String,
+    pub start: EventTime,
+    pub end: EventTime,
+    pub rrule: Option<String>,
+    pub exdates: Vec<String>,
+    pub organizer: Option<Mailbox>,
+    pub attendees: Vec<Attendee>,
+    pub reminders: Vec<Reminder>,
+    pub status: EventStatus,
+    pub transparency: Transparency,
+    pub sequence: u32,
+    pub remote_id: Option<String>,
+    pub etag: Option<String>,
+    pub updated: Option<DateTime<Utc>>,
+    pub online_meeting: Option<OnlineMeeting>,
+    pub overrides: Vec<EventOverride>,
+}
+
+/// Marca local de «Privado» de antes de F2.4 (`sync_state`), por `UID`.
+pub(crate) fn legacy_private_key(uid: &str) -> String {
+    format!("cal-private/{}", uid.chars().take(300).collect::<String>())
+}
+
+/// 4 → 5 (F2.4): `Event` gana su clasificación (`CLASS`). Lo que se había marcado «Privado» en
+/// este equipo (la marca local de antes) pasa a `Private`; lo demás, `Public` hasta que el
+/// servidor diga otra cosa.
+pub(crate) fn v4_to_v5(tx: &WriteTransaction) -> Result<()> {
+    let state = tx.open_table(SYNC_STATE)?;
+    let mut t = tx.open_table(EVENTS)?;
+    let mut out = Vec::new();
+    for row in t.iter()? {
+        let (k, v) = row?;
+        if let Ok(o) = codec::decode::<EventV4>(v.value()) {
+            let private = state.get(legacy_private_key(&o.uid).as_str())?.is_some_and(|g| g.value() == b"1");
+            let new = Event {
+                id: o.id,
+                calendar: o.calendar,
+                uid: o.uid,
+                summary: o.summary,
+                location: o.location,
+                description: o.description,
+                start: o.start,
+                end: o.end,
+                rrule: o.rrule,
+                exdates: o.exdates,
+                organizer: o.organizer,
+                attendees: o.attendees,
+                reminders: o.reminders,
+                status: o.status,
+                transparency: o.transparency,
+                sequence: o.sequence,
+                remote_id: o.remote_id,
+                etag: o.etag,
+                updated: o.updated,
+                online_meeting: o.online_meeting,
+                overrides: o.overrides,
+                class: if private { Classification::Private } else { Classification::Public },
+            };
+            out.push((k.value(), new));
+        }
+    }
+    for (k, v) in out {
+        put_rec(&mut t, k, &v)?;
+    }
+    Ok(())
+}
+
 /// Marca en `sync_state`: hay eventos migrados al esquema 4 cuyas excepciones siguen solo en el
 /// objeto crudo. `iuredesk-pim-sync` las lee una vez al arrancar y borra la marca (la capa del
 /// almacén no sabe leer iCalendar).
@@ -171,7 +246,7 @@ pub(crate) fn v3_to_v4(tx: &WriteTransaction) -> Result<()> {
     for row in t.iter()? {
         let (k, v) = row?;
         if let Ok(o) = codec::decode::<EventV3>(v.value()) {
-            let new = Event {
+            let new = EventV4 {
                 id: o.id,
                 calendar: o.calendar,
                 uid: o.uid,
@@ -396,5 +471,55 @@ mod tests {
         assert_eq!(e.online_meeting.map(|m| m.join_url).as_deref(), Some("https://teams.example/x"));
         assert!(e.overrides.is_empty());
         assert_eq!(s.sync_state(OVERRIDES_BACKFILL_KEY).unwrap(), Some(vec![1]), "marca para leerlas del crudo");
+    }
+
+    /// F2.4: un almacén del esquema 4 se abre con la clasificación puesta; lo marcado «Privado»
+    /// en este equipo (marca local de antes) pasa a `Private`.
+    #[test]
+    fn migrates_events_to_v5_with_their_class() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = Utc.with_ymd_and_hms(2026, 11, 30, 10, 0, 0).unwrap();
+        let ev = |id: u64, uid: &str| EventV4 {
+            id: EventId(id),
+            calendar: CalendarId(1),
+            uid: uid.into(),
+            summary: "Cita".into(),
+            location: String::new(),
+            description: String::new(),
+            start: EventTime::DateTime { utc: at, tzid: None },
+            end: EventTime::DateTime { utc: at + chrono::Duration::hours(1), tzid: None },
+            rrule: None,
+            exdates: vec![],
+            organizer: None,
+            attendees: vec![],
+            reminders: vec![],
+            status: EventStatus::Confirmed,
+            transparency: Transparency::Opaque,
+            sequence: 0,
+            remote_id: None,
+            etag: None,
+            updated: Some(at),
+            online_meeting: None,
+            overrides: vec![],
+        };
+        {
+            let s = Store::open(dir.path()).unwrap();
+            let tx = s.db.begin_write().unwrap();
+            {
+                let mut t = tx.open_table(EVENTS).unwrap();
+                put_rec(&mut t, 1, &ev(1, "medico")).unwrap();
+                put_rec(&mut t, 2, &ev(2, "junta")).unwrap();
+                let mut st = tx.open_table(SYNC_STATE).unwrap();
+                st.insert(legacy_private_key("medico").as_str(), b"1".as_slice()).unwrap();
+                st.insert(legacy_private_key("junta").as_str(), b"0".as_slice()).unwrap();
+                let mut meta = tx.open_table(crate::tables::META).unwrap();
+                meta.insert(crate::META_SCHEMA, 4u32.to_le_bytes().as_slice()).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let s = Store::open(dir.path()).unwrap();
+        assert_eq!(s.get_event(EventId(1)).unwrap().unwrap().class, Classification::Private);
+        let j = s.get_event(EventId(2)).unwrap().unwrap();
+        assert_eq!((j.class, j.summary.as_str()), (Classification::Public, "Cita"));
     }
 }

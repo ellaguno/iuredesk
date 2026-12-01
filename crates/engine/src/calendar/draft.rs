@@ -173,7 +173,7 @@ impl EventDraft {
 
     /// Formulario de un evento existente. `occurrence` = (inicio, fin) de la aparición pulsada
     /// si el evento se repite (el formulario muestra esas fechas).
-    pub fn from_event(ev: &Event, occurrence: Option<(EventTime, EventTime)>, zone: Zone, private: bool) -> Self {
+    pub fn from_event(ev: &Event, occurrence: Option<(EventTime, EventTime)>, zone: Zone) -> Self {
         // Se edita en la zona del usuario; la del evento (`TZID`) se conserva al guardar.
         let tz: Option<Tz> = None;
         let (start, end) = occurrence.clone().unwrap_or_else(|| (ev.start.clone(), ev.end.clone()));
@@ -207,7 +207,8 @@ impl EventDraft {
         d.reminders = ev.reminders.iter().map(|r| r.minutes_before).collect();
         d.attendees = ev.attendees.clone();
         d.busy = ev.transparency == Transparency::Opaque;
-        d.private = private;
+        // F2.4: de la clasificación del evento (`CLASS`), que viaja con él al servidor.
+        d.private = ev.class.is_private();
         d.video_call = ev.online_meeting.is_some();
         d.base = Some(ev.clone());
         d
@@ -351,6 +352,12 @@ impl EventDraft {
             ev.organizer = self.base.as_ref().and_then(|b| b.organizer.clone());
         }
         ev.transparency = if self.busy { Transparency::Opaque } else { Transparency::Transparent };
+        // F2.4: «Privado»; si ya era confidencial (otro cliente), se conserva.
+        ev.class = match (self.private, self.base.as_ref().map(|b| b.class)) {
+            (false, _) => iuredesk_model::Classification::Public,
+            (true, Some(c)) if c.is_private() => c,
+            (true, _) => iuredesk_model::Classification::Private,
+        };
         ev
     }
 }
@@ -388,6 +395,30 @@ mod tests {
         assert!(d.problem(Zone::utc()).is_none());
     }
 
+    /// F2.4: «Privado» es la clasificación del evento (va al servidor); la confidencial se
+    /// conserva y desmarcarlo la vuelve pública.
+    #[test]
+    fn private_is_the_event_class() {
+        use iuredesk_model::Classification as C;
+        let start = Utc.with_ymd_and_hms(2026, 10, 21, 15, 0, 0).unwrap();
+        let ev = Event {
+            uid: "u@x".into(),
+            start: EventTime::DateTime { utc: start, tzid: None },
+            end: EventTime::DateTime { utc: start + Duration::hours(1), tzid: None },
+            class: C::Confidential,
+            ..Default::default()
+        };
+        let mut d = EventDraft::from_event(&ev, None, Zone::utc());
+        assert!(d.private);
+        assert_eq!(d.to_event(Zone::utc(), None).class, C::Confidential);
+        d.private = false;
+        assert_eq!(d.to_event(Zone::utc(), None).class, C::Public);
+        let mut d = EventDraft::from_event(&Event { class: C::Public, ..ev }, None, Zone::utc());
+        assert!(!d.private);
+        d.private = true;
+        assert_eq!(d.to_event(Zone::utc(), None).class, C::Private);
+    }
+
     #[test]
     fn event_zone_round_trip_and_keeps_unknown_fields() {
         let start = Utc.with_ymd_and_hms(2026, 10, 21, 15, 0, 0).unwrap();
@@ -403,7 +434,7 @@ mod tests {
             reminders: vec![Reminder { minutes_before: 10 }],
             ..Default::default()
         };
-        let d = EventDraft::from_event(&ev, None, Zone::utc(), false);
+        let d = EventDraft::from_event(&ev, None, Zone::utc());
         assert_eq!(d.start_min, 15 * 60, "se edita en la zona del usuario (UTC)");
         assert_eq!(d.tz, None);
         let back = d.to_event(Zone::utc(), None);

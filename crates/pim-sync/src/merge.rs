@@ -51,6 +51,7 @@ pub fn merge_event(base: &Event, local: &Event, server: &Event) -> Option<Event>
             transparency,
             online_meeting,
             overrides,
+            class,
         ]
     );
     if conflict {

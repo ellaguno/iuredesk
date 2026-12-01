@@ -18,8 +18,8 @@ use iuredesk_dav::ical::{Component, Property};
 use iuredesk_dav::tz::local_to_utc;
 use iuredesk_dav::value::{self, DateTimeValue, format_utc};
 use iuredesk_model::{
-    Attendee, AttendeeRole, Event, EventOverride, EventStatus, EventTime, Mailbox, MeetingProvider, OnlineMeeting,
-    PartStat, Reminder, Task, TaskStatus, Transparency,
+    Attendee, AttendeeRole, Classification, Event, EventOverride, EventStatus, EventTime, Mailbox, MeetingProvider,
+    OnlineMeeting, PartStat, Reminder, Task, TaskStatus, Transparency,
 };
 
 /// Recordatorios máximos que se leen de un evento.
@@ -159,6 +159,23 @@ fn transp_of(comp: &Component) -> Transparency {
     }
 }
 
+/// F2.4: `CLASS` (lo que no se conoce, como `X-…`, cuenta como privado: RFC 5545 §3.8.1.3).
+fn class_of(comp: &Component) -> Classification {
+    match comp.text("CLASS").map(|s| s.trim().to_ascii_uppercase()).as_deref() {
+        None | Some("") | Some("PUBLIC") => Classification::Public,
+        Some("CONFIDENTIAL") => Classification::Confidential,
+        Some(_) => Classification::Private,
+    }
+}
+
+fn class_text(c: Classification) -> &'static str {
+    match c {
+        Classification::Public => "PUBLIC",
+        Classification::Private => "PRIVATE",
+        Classification::Confidential => "CONFIDENTIAL",
+    }
+}
+
 fn utc_prop(comp: &Component, name: &str) -> Option<DateTime<Utc>> {
     let v = DateTimeValue::from_property(comp.prop(name)?).ok()?;
     Some(match v {
@@ -281,6 +298,7 @@ pub fn event_from_component(cal: &ICalendar, comp: &Component, user_tz: Tz) -> E
         reminders,
         status: status_of(comp),
         transparency: transp_of(comp),
+        class: class_of(comp),
         sequence: view.sequence(),
         updated: utc_prop(comp, "LAST-MODIFIED").or_else(|| view.dtstamp()),
         online_meeting: meeting_from(comp),
@@ -713,6 +731,10 @@ pub fn patch_event(cal: &mut ICalendar, old: &Event, new: &Event, user_tz: Tz, n
         comp.set(Property::new("TRANSP", t));
         changed = true;
     }
+    if old.class != new.class {
+        comp.set(Property::new("CLASS", class_text(new.class)));
+        changed = true;
+    }
     if old.sequence != new.sequence {
         comp.set(Property::new("SEQUENCE", &new.sequence.to_string()));
         changed = true;
@@ -755,6 +777,9 @@ fn new_vevent(ev: &Event, now: DateTime<Utc>) -> Component {
     }
     if ev.transparency == Transparency::Transparent {
         c.push(Property::new("TRANSP", "TRANSPARENT"));
+    }
+    if ev.class.is_private() {
+        c.push(Property::new("CLASS", class_text(ev.class)));
     }
     c.properties.extend(exdate_props(&ev.exdates));
     for r in &ev.reminders {
@@ -944,6 +969,31 @@ END:VEVENT\r\n\
 BEGIN:VEVENT\r\nUID:serie-1\r\nRECURRENCE-ID;TZID=Europe/Madrid:20261019T090000\r\nDTSTAMP:20261001T000000Z\r\n\
 DTSTART;TZID=Europe/Madrid:20261019T113000\r\nDTEND;TZID=Europe/Madrid:20261019T123000\r\n\
 SUMMARY:Reunión movida\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    /// F2.4: `CLASS` se lee (lo desconocido cuenta como privado), se escribe al crear y al editar.
+    #[test]
+    fn class_round_trip() {
+        let with = |class: &str| SERIES.replace("TRANSP:OPAQUE\r\n", &format!("TRANSP:OPAQUE\r\nCLASS:{class}\r\n"));
+        let read = |ics: &str| events_from_ics(&ICalendar::parse(ics).unwrap(), chrono_tz::UTC).remove(0).class;
+        assert_eq!(read(SERIES), Classification::Public);
+        assert_eq!(read(&with("PRIVATE")), Classification::Private);
+        assert_eq!(read(&with("confidential")), Classification::Confidential);
+        assert_eq!(read(&with("X-SOLO-YO")), Classification::Private, "lo desconocido, privado");
+        // Editar: solo cambia `CLASS`.
+        let mut cal = ICalendar::parse(SERIES).unwrap();
+        let old = events_from_ics(&cal, chrono_tz::UTC).remove(0);
+        let mut new = old.clone();
+        new.class = Classification::Private;
+        assert!(patch_event(&mut cal, &old, &new, chrono_tz::UTC, Utc::now()));
+        assert!(cal.to_ics().contains("CLASS:PRIVATE"));
+        assert_eq!(events_from_ics(&cal, chrono_tz::UTC).remove(0).class, Classification::Private);
+        // Crear: solo se escribe si no es público.
+        let mut e = old.clone();
+        e.class = Classification::Public;
+        assert!(!new_event_ics(&e, Utc::now()).to_ics().contains("CLASS"));
+        e.class = Classification::Confidential;
+        assert!(new_event_ics(&e, Utc::now()).to_ics().contains("CLASS:CONFIDENTIAL"));
+    }
 
     #[test]
     fn reads_series() {

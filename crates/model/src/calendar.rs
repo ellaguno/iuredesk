@@ -142,6 +142,26 @@ pub enum Transparency {
     Transparent,
 }
 
+/// Clasificación de un evento (`CLASS` de iCalendar; `sensitivity` de Microsoft 365; F2.4).
+/// Quien comparte el calendario ve un evento privado o confidencial solo como «ocupado».
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Classification {
+    /// Público (`PUBLIC`, lo de siempre).
+    #[default]
+    Public,
+    /// Privado (`PRIVATE`).
+    Private,
+    /// Confidencial (`CONFIDENTIAL`).
+    Confidential,
+}
+
+impl Classification {
+    /// ¿Se oculta a quien comparte el calendario?
+    pub fn is_private(self) -> bool {
+        self != Classification::Public
+    }
+}
+
 /// Servicio de una reunión en línea (UX-11).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MeetingProvider {
@@ -241,6 +261,8 @@ pub struct Event {
     pub online_meeting: Option<OnlineMeeting>,
     /// Apariciones cambiadas de la serie (R4.5, esquema 4 del almacén).
     pub overrides: Vec<EventOverride>,
+    /// Clasificación (F2.4, esquema 5 del almacén).
+    pub class: Classification,
 }
 
 impl Event {

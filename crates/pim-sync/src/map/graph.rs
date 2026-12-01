@@ -10,8 +10,8 @@
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use iuredesk_model::{
-    Attendee, AttendeeRole, Contact, Event, EventStatus, EventTime, Labeled, Mailbox, MeetingProvider, OnlineMeeting,
-    PartStat, PostalAddress, Reminder, Task, TaskStatus, Transparency,
+    Attendee, AttendeeRole, Classification, Contact, Event, EventStatus, EventTime, Labeled, Mailbox, MeetingProvider,
+    OnlineMeeting, PartStat, PostalAddress, Reminder, Task, TaskStatus, Transparency,
 };
 use serde_json::{Map, Value, json};
 
@@ -344,6 +344,12 @@ pub fn event_from_graph(v: &Value) -> Event {
             EventStatus::Confirmed
         },
         transparency: if show_as == "free" { Transparency::Transparent } else { Transparency::Opaque },
+        // F2.4: `personal` (Outlook lo trata como privado para quien comparte) cuenta como privado.
+        class: match s(v, "sensitivity") {
+            "private" | "personal" => Classification::Private,
+            "confidential" => Classification::Confidential,
+            _ => Classification::Public,
+        },
         remote_id: v.get("id").and_then(Value::as_str).map(str::to_string),
         etag: etag(v),
         updated: v
@@ -454,6 +460,14 @@ pub fn event_patch(old: Option<&Event>, new: &Event) -> Map<String, Value> {
             _ => "busy",
         };
         m.insert("showAs".into(), json!(show));
+    }
+    if full || old.class != new.class {
+        let sens = match new.class {
+            Classification::Public => "normal",
+            Classification::Private => "private",
+            Classification::Confidential => "confidential",
+        };
+        m.insert("sensitivity".into(), json!(sens));
     }
     if full || old.reminders != new.reminders {
         match new.reminders.first() {

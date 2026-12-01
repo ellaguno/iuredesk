@@ -341,21 +341,6 @@ impl Session {
         self.store.get_event(id).ok().flatten()
     }
 
-    fn private_key(uid: &str) -> String {
-        format!("cal-private/{}", uid.chars().take(300).collect::<String>())
-    }
-
-    /// ¿Marcado como privado? (Por ahora solo en este equipo: el modelo aún no tiene `CLASS`.)
-    pub fn event_private(&self, uid: &str) -> bool {
-        !uid.is_empty() && self.store.sync_state(&Self::private_key(uid)).ok().flatten().is_some_and(|v| v == b"1")
-    }
-
-    fn set_event_private(&self, uid: &str, private: bool) {
-        if !uid.is_empty() {
-            let _ = self.store.put_sync_state(&Self::private_key(uid), if private { b"1" } else { b"0" });
-        }
-    }
-
     // ------------------------------------------------------------------ formularios
 
     /// Formulario para un evento nuevo de `start` a `end` (horas locales).
@@ -378,7 +363,7 @@ impl Session {
         } else {
             None
         };
-        let mut d = EventDraft::from_event(&ev, occ, self.zone, self.event_private(&ev.uid));
+        let mut d = EventDraft::from_event(&ev, occ, self.zone);
         // R4.5: una aparición de una serie de Microsoft 365 también pregunta el alcance.
         if !ev.is_recurring() && self.graph_series_master(ev.id).is_some() {
             d.occurrence = Some(ev.start.clone());
@@ -471,17 +456,6 @@ impl Session {
         let edited = self.draft_event(d);
         let new = d.id.is_none();
         let mut out = self.apply_edit(d.id, d.occurrence.clone(), edited.clone(), scope)?;
-        // `UID` final (los nuevos lo reciben al guardar).
-        let uid = match d.id {
-            Some(id) => self.calendar_event(id).map(|e| e.uid).unwrap_or(edited.uid),
-            None => out.created.first().and_then(|id| self.calendar_event(*id)).map(|e| e.uid).unwrap_or_default(),
-        };
-        for id in &out.created {
-            if let Some(e) = self.calendar_event(*id) {
-                self.set_event_private(&e.uid, d.private);
-            }
-        }
-        self.set_event_private(&uid, d.private);
         // UX-11: invitaciones, actualizaciones y cancelaciones (por correo si el servidor no las
         // manda), sobre el evento tal como quedó guardado.
         let saved = match d.id {
