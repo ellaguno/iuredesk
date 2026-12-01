@@ -1,5 +1,5 @@
 //! R1.2: lo que el sistema operativo le pasa a IureDesk al abrirlo (o a la instancia abierta):
-//! enlaces `mailto:`, archivos `.eml` / `.ics` / `.vcf` (por ruta o `file://`) y enlaces propios
+//! enlaces `mailto:`, archivos `.eml` / `.msg` / `.ics` / `.vcf` (por ruta o `file://`) y enlaces propios
 //! `iuredesk://`:
 //!
 //! - `iuredesk://message/<Message-ID>` abre ese mensaje (con o sin `<>`, codificado con `%XX`).
@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use iuredesk_model::{Contact, Event, FolderId, Mailbox};
+
+use iuredesk_import::msg::MsgContent;
 
 use crate::body::MessageBody;
 use crate::calendar::invite::{Invitation, parse_ics, parse_invitation};
@@ -38,6 +40,8 @@ pub enum FileKind {
     Ics,
     /// Contactos (`.vcf`).
     Vcf,
+    /// F5.1: elemento suelto de Outlook (`.msg`): correo, contacto o cita (lo demás, como mensaje).
+    Msg,
 }
 
 impl FileKind {
@@ -48,6 +52,7 @@ impl FileKind {
             "eml" => Some(Self::Eml),
             "ics" | "ical" | "icalendar" | "ifb" | "vcs" => Some(Self::Ics),
             "vcf" | "vcard" => Some(Self::Vcf),
+            "msg" => Some(Self::Msg),
             _ => None,
         }
     }
@@ -345,27 +350,45 @@ fn unreadable(path: &Path, what_en: &str, what_es: &str) -> Text {
     Text::new(format!("“{name}” does not look like {what_en}."), format!("«{name}» no parece {what_es}."))
 }
 
+/// Un mensaje RFC 822 de solo lectura (de un `.eml` o convertido de un `.msg`).
+fn message(path: &Path, raw: Vec<u8>, mine: &[String], tz: chrono_tz::Tz) -> Result<Opened, Text> {
+    if mail_parser::MessageParser::default().parse(&raw).is_none() {
+        return Err(unreadable(path, "an email message", "un mensaje de correo"));
+    }
+    let (env, _) = iuredesk_sync::parse::envelope_from_raw(&raw, FolderId::default(), Utc::now());
+    let invitation = parse_invitation(&raw, mine, tz).map(Box::new);
+    Ok(Opened::Message(Box::new(OpenedMessage {
+        path: path.to_path_buf(),
+        subject: env.subject,
+        from: env.from,
+        to: env.to,
+        cc: env.cc,
+        date: env.date,
+        body: crate::body::parse(&raw),
+        invitation,
+    })))
+}
+
 /// Lee un archivo para mostrarlo. `mine` son mis direcciones (para la invitación) y `tz` la zona
 /// del usuario.
 pub fn load(path: &Path, kind: FileKind, mine: &[String], tz: chrono_tz::Tz) -> Result<Opened, Text> {
     match kind {
-        FileKind::Eml => {
-            let raw = read_capped(path, MAX_EML)?;
-            if mail_parser::MessageParser::default().parse(&raw).is_none() {
-                return Err(unreadable(path, "an email message", "un mensaje de correo"));
+        FileKind::Eml => message(path, read_capped(path, MAX_EML)?, mine, tz),
+        FileKind::Msg => {
+            let data = read_capped(path, MAX_EML)?;
+            match iuredesk_import::msg::convert(&data, MAX_EML, tz) {
+                Ok(MsgContent::Mail(raw)) => message(path, raw, mine, tz),
+                Ok(MsgContent::Contact(c, _)) => {
+                    Ok(Opened::Contacts(OpenedContacts { path: path.to_path_buf(), contacts: vec![*c], total: 1 }))
+                }
+                Ok(MsgContent::Event(e)) => Ok(Opened::Calendar(Box::new(OpenedCalendar {
+                    path: path.to_path_buf(),
+                    invitation: None,
+                    events: vec![*e],
+                    total: 1,
+                }))),
+                Err(_) => Err(unreadable(path, "an Outlook item", "un elemento de Outlook")),
             }
-            let (env, _) = iuredesk_sync::parse::envelope_from_raw(&raw, FolderId::default(), Utc::now());
-            let invitation = parse_invitation(&raw, mine, tz).map(Box::new);
-            Ok(Opened::Message(Box::new(OpenedMessage {
-                path: path.to_path_buf(),
-                subject: env.subject,
-                from: env.from,
-                to: env.to,
-                cc: env.cc,
-                date: env.date,
-                body: crate::body::parse(&raw),
-                invitation,
-            })))
         }
         FileKind::Ics => {
             let raw = read_capped(path, MAX_PIM)?;

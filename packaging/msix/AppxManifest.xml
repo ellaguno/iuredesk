@@ -96,6 +96,14 @@
             </uap:SupportedFileTypes>
           </uap3:FileTypeAssociation>
         </uap3:Extension>
+        <uap3:Extension Category="windows.fileTypeAssociation" Executable="iuredesk.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:FileTypeAssociation Name="msg" Parameters="&quot;%1&quot;">
+            <uap:DisplayName>Outlook item</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.msg</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
         <!-- `iuredesk` en la terminal (el servidor MCP, `iuredesk mailto:…`) y la ruta estable
              que se registra en Claude Desktop y VS Code como servidor MCP. -->
         <uap3:Extension Category="windows.appExecutionAlias" Executable="iuredesk.exe" EntryPoint="Windows.FullTrustApplication">

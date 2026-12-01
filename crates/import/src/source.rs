@@ -12,7 +12,7 @@ use crate::mail::{Target, import_eml_files, import_emlx_files, import_maildir, i
 use crate::report::{Notice, SkipReason, SourceKind};
 use crate::sink::Sink;
 use crate::util::{ext, file_name, files_in, head, subdirs};
-use crate::{apple, pim, pst, thunderbird};
+use crate::{apple, msg, pim, pst, thunderbird};
 
 /// Profundidad máxima del recorrido de un directorio cualquiera.
 const MAX_WALK_DEPTH: usize = 24;
@@ -66,6 +66,7 @@ pub fn detect(path: &Path) -> Option<SourceKind> {
     match ext(path).as_str() {
         "pst" | "ost" => Some(SourceKind::OutlookPst),
         "eml" => Some(SourceKind::Eml),
+        "msg" if msg::is_msg_file(path) => Some(SourceKind::OutlookMsg),
         "emlx" => Some(SourceKind::Emlx),
         "ics" | "ical" | "icalendar" | "vcs" => Some(SourceKind::Ics),
         "vcf" | "vcard" => Some(SourceKind::Vcf),
@@ -165,6 +166,9 @@ pub(crate) fn import_path(sink: &mut Sink<'_>, path: &Path) -> Result<()> {
             }
             import_maildir(sink, path, &t)
         }
+        SourceKind::OutlookMsg => {
+            msg::import_msg_files(sink, &[path.to_path_buf()], &Target::new(account, vec![parent_name]))
+        }
         SourceKind::Eml => import_eml_files(sink, &[path.to_path_buf()], &Target::new(account, vec![parent_name])),
         SourceKind::Emlx => import_emlx_files(sink, &[path.to_path_buf()], &Target::new(account, vec![parent_name])),
         SourceKind::Ics => {
@@ -199,6 +203,7 @@ fn import_dir(
     let here = if rel.is_empty() { vec![file_name(dir)] } else { rel.clone() };
     let mut eml = Vec::new();
     let mut emlx = Vec::new();
+    let mut msgs = Vec::new();
     // Contenedores PIM por directorio (Takeout: `Calendar/Trabajo.ics`, `Contacts/Mis contactos/…vcf`).
     let mut others: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for f in files_in(dir) {
@@ -209,6 +214,7 @@ fn import_dir(
         match detect(&f) {
             Some(SourceKind::Eml) => eml.push(f),
             Some(SourceKind::Emlx) => emlx.push(f),
+            Some(SourceKind::OutlookMsg) => msgs.push(f),
             Some(SourceKind::Mbox) => {
                 let mut path = rel.clone();
                 path.push(pim::stem_name(&f, "mbox"));
@@ -230,6 +236,7 @@ fn import_dir(
         }
     }
     import_eml_files(sink, &eml, &Target::new(account.clone(), here.clone()))?;
+    msg::import_msg_files(sink, &msgs, &Target::new(account.clone(), here.clone()))?;
     emlx.sort_by_key(|f| {
         let n = file_name(f);
         (n.split('.').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(u64::MAX), n)

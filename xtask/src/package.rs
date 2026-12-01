@@ -718,7 +718,7 @@ mod tests {
         for (k, v, d) in &want {
             assert!(has(k, v, d), "falta {k} [{v}] = {d}\n{writes:#?}");
         }
-        for ext in ["eml", "ics", "vcf"] {
+        for ext in ["eml", "ics", "vcf", "msg"] {
             let progid = format!("IureDesk.{ext}");
             assert!(has(&format!(r"Software\Classes\{progid}\shell\open\command"), "", open), "{ext}");
             assert!(has(&format!(r"Software\Classes\.{ext}\OpenWithProgids"), &progid, ""), "{ext}");

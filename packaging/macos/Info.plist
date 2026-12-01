@@ -7,7 +7,7 @@
   documento en macOS (la configuración no declara `deepLinkProtocols` ni `fileAssociations`).
   - iuredesk: enlaces de las notificaciones y de otras apps de la suite.
   - mailto: IureDesk aparece como lector de correo en Mail → Ajustes → General.
-  - .eml, .ics, .vcf: «Abrir con»; rango Alternate (no se apropia del tipo).
+  - .eml, .msg, .ics, .vcf: «Abrir con»; rango Alternate (no se apropia del tipo).
 -->
 <plist version="1.0">
 <dict>
@@ -58,6 +58,22 @@
       <key>CFBundleTypeMIMETypes</key>
       <array>
         <string>message/rfc822</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Outlook item</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>msg</string>
+      </array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array>
+        <string>application/vnd.ms-outlook</string>
       </array>
     </dict>
     <dict>

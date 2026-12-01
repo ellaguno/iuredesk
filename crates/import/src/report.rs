@@ -26,6 +26,8 @@ pub enum SourceKind {
     AppleMailbox,
     /// Archivo de Outlook (`.pst`, `.ost`).
     OutlookPst,
+    /// Elemento suelto de Outlook (`.msg`: correo, contacto, cita, tarea o nota).
+    OutlookMsg,
     /// Archivo mbox (incluido el de Gmail Takeout).
     Mbox,
     /// Directorio Maildir (`cur/`, `new/`).
@@ -55,6 +57,8 @@ impl SourceKind {
             (Self::AppleMailbox, false) => "Buzón de Apple Mail",
             (Self::OutlookPst, true) => "Outlook data file",
             (Self::OutlookPst, false) => "Archivo de datos de Outlook",
+            (Self::OutlookMsg, true) => "Outlook item (.msg)",
+            (Self::OutlookMsg, false) => "Elemento de Outlook (.msg)",
             (Self::Mbox, _) => "mbox",
             (Self::Maildir, _) => "Maildir",
             (Self::Eml, true) => "Email file (.eml)",

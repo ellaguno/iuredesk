@@ -4328,6 +4328,7 @@ version = "0.1.0-beta.13"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "cfb",
  "chrono",
  "chrono-tz",
  "dirs",
@@ -4446,6 +4447,7 @@ name = "iuredesk-import"
 version = "0.1.0-beta.13"
 dependencies = [
  "base64 0.22.1",
+ "cfb",
  "chrono",
  "chrono-tz",
  "dirs",

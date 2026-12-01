@@ -38,7 +38,8 @@ const PKEY_AUMID: &str = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5";
 const CABINET: &str = "producto.cab";
 
 /// Tipos de archivo: extensión y descripción del ProgID.
-const FILE_TYPES: &[(&str, &str)] = &[("eml", "E-mail message"), ("ics", "iCalendar file"), ("vcf", "vCard contact")];
+const FILE_TYPES: &[(&str, &str)] =
+    &[("eml", "E-mail message"), ("ics", "iCalendar file"), ("vcf", "vCard contact"), ("msg", "Outlook item")];
 
 /// Un GUID estable derivado de un texto (los códigos de componente no deben cambiar entre
 /// versiones; el de producto cambia con cada versión).
@@ -772,7 +773,7 @@ mod tests {
         assert!(has(0, "IureDesk.mailto", "URL Protocol", ""));
         assert!(has(0, "IureDesk.mailto\\shell\\open\\command", "", open));
         assert!(has(0, &format!("AppUserModelId\\{ID}"), "IconUri", "[#iuredesk.ico]"));
-        for ext in ["eml", "ics", "vcf"] {
+        for ext in ["eml", "ics", "vcf", "msg"] {
             assert!(has(0, &format!(".{ext}\\OpenWithProgids"), &format!("IureDesk.{ext}"), ""), "{ext}");
             assert!(has(0, &format!("IureDesk.{ext}\\shell\\open\\command"), "", open), "{ext}");
             assert!(has(2, &format!("{CAPS_KEY}\\FileAssociations"), &format!(".{ext}"), &format!("IureDesk.{ext}")));

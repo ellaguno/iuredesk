@@ -53,6 +53,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macr
 base64 = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+# Generar `.msg` de Outlook para las pruebas de abrir archivos.
+cfb = { workspace = true }
 iuredesk-imap = { workspace = true, features = ["test-server"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync", "macros", "net", "io-util"] }
 

@@ -57,6 +57,7 @@
     <mediatype>text/calendar</mediatype>
     <mediatype>text/vcard</mediatype>
     <mediatype>message/rfc822</mediatype>
+    <mediatype>application/vnd.ms-outlook</mediatype>
     <mediatype>x-scheme-handler/iuredesk</mediatype>
   </provides>
   <supports>

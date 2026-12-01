@@ -118,6 +118,8 @@ regex = { version = "1", default-features = false, features = ["std", "perf", "u
 # importación (F5.1): lector PST de Microsoft (Rust puro, MIT) y, solo en pruebas, su bifurcación
 # con escritor para generar archivos PST sintéticos
 outlook-pst = "1.2"
+# Archivos compuestos OLE (mensajes sueltos de Outlook `.msg`).
+cfb = "0.16"
 pst-writer = { package = "outlook-pst-rw", version = "1.2.14" }
 anyhow = "1"
 # recurrencias RFC 5545 (Rust puro; ver la elección en crates/dav/src/lib.rs)

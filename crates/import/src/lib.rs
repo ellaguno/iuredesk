@@ -1,5 +1,5 @@
 //! Migración a IureDesk (capa L3): importa correo, contactos, calendario, tareas y notas desde
-//! Thunderbird, Apple Mail, Outlook (`.pst`), Gmail Takeout y formatos sueltos (`.mbox`, Maildir,
+//! Thunderbird, Apple Mail, Outlook (`.pst`, `.msg`), Gmail Takeout y formatos sueltos (`.mbox`, Maildir,
 //! `.eml`, `.emlx`, `.ics`, `.vcf`). Todo local: nada sale de la máquina.
 //!
 //! # Uso
@@ -46,6 +46,7 @@ pub mod error;
 pub mod headers;
 pub mod mail;
 pub mod mbox;
+pub mod msg;
 pub mod pim;
 pub mod pst;
 pub mod report;

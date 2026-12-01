@@ -15,6 +15,7 @@ cargo run -p iuredesk-import --example import -- --detect
 | Thunderbird | `profiles.ini` (Linux `~/.thunderbird`, snap, Flatpak; macOS `~/Library/Thunderbird`; Windows `%APPDATA%\Thunderbird`), `prefs.js` (cuentas, nombres, correo de la identidad, nombres de libretas), carpetas mbox (`X`, `X.sbd/`; `.msf` ignorado) o Maildir, `abook*.sqlite`/`history.sqlite` | `X-Mozilla-Status`/`Status2`/`Keys` → banderas y palabras clave; los expurgados sin compactar se omiten. `ImapMail` es una caché sin conexión: se importa y se avisa. Calendario local (`calendar-data/local.sqlite`): aviso para exportar a `.ics`. `.mab` (formato antiguo): aviso. RSS/NNTP: se ignoran con aviso. |
 | Apple Mail | `~/Library/Mail/V<n>` más reciente; `Buzón.mbox/…/Messages/*.emlx`, paquetes anidados, `Buzón.mbox/mbox` exportado | Banderas y fecha del plist. `.partial.emlx`: se reinsertan los adjuntos de `Attachments/<id>/<parte>/`; si faltan, aviso. Contactos/Calendario: `.vcf`/`.ics` exportados. |
 | Outlook | `.pst` Unicode y ANSI | Correo con carpetas, adjuntos, mensajes incrustados, banderas (leído, borrador, marcado, respondido, reenviado) y categorías; cabeceras de transporte originales si están; cuerpo HTML con su código de página, texto o RTF (LZFu). Contactos (correos, teléfonos, direcciones, foto), citas (zona de Windows → IANA, día completo, asistentes, recordatorio, repetición → `RRULE`/`EXDATE`), tareas, notas. Listas de distribución y diario: omitidos con motivo. Repeticiones movidas una a una: aviso. |
+| Outlook `.msg` | Mensajes sueltos ([MS-OXMSG]) | Lo mismo que un elemento del PST, uno por archivo: correo (con destinatarios, adjuntos, mensajes incrustados y categorías) a la carpeta del archivo; contactos, citas, tareas y notas a su sitio. También se abren sin importar (doble clic / «Abrir con»). |
 | Outlook `.ost` | — | El lector no admite los OST de Outlook 2013+: aviso con la alternativa (agregar la cuenta, o en Outlook *Archivo › Abrir y exportar › Importar o exportar* → `.pst`; o arrastrar correos a una carpeta para obtener `.eml`, y exportar el calendario como `.ics`). |
 | Gmail Takeout | `Mail/*.mbox` con `X-Gmail-Labels`; `Calendar/*.ics`; `Contacts/*/*.vcf` | Etiquetas → carpeta (Papelera > Spam > Borradores > Recibidos > Enviados > primera etiqueta propia > Archivo) + palabras clave; `Unread`/`Starred` → banderas. Cuenta «Gmail (Takeout)». |
 | Genéricos | `.mbox` (mboxo/mboxrd), Maildir y Maildir++ (`.Carpeta.Sub`), `.eml` sueltos o en carpetas (la ruta da la carpeta), `.emlx`, `.ics` (`VEVENT` → calendario, `VTODO` → tareas, `VJOURNAL` → notas), `.vcf` multi-tarjeta (vCard 2.1 *quoted-printable*, 3.0, 4.0; UTF-16 con BOM) | |
@@ -46,6 +47,12 @@ cargo run -p iuredesk-import --example import -- --detect
   sabemos frágiles (`lookup_guid`, `lookup_string`) se sustituyen por lecturas propias acotadas.
   Las pruebas generan PST sintéticos con `outlook-pst-rw` (bifurcación MIT con escritor, solo
   `dev-dependency`).
+- **MSG:** `cfb` 0.16 (MIT, Rust puro) lee el archivo compuesto OLE; el `.msg` se convierte a la
+  misma vista neutral que el PST (`PstItem`) y se aprovechan sus conversiones. Las propiedades de
+  tamaño variable se toman de los flujos `__substg1.0_…` aunque falten en la tabla de propiedades
+  (hay escritores que las omiten). Todo el archivo en memoria con el tope de mensaje; topes de
+  destinatarios, adjuntos, anidamiento y flujos; el lector corre en `catch_unwind`. Pruebas con
+  `.msg` generados por el escritor de `cfb` y prueba de propiedades con bytes cambiados.
 - **SQLite de Thunderbird:** lector propio de solo lectura (`src/sqlite.rs`, ~500 líneas): árbol B de
   tablas, desbordamiento, registros, UTF-8/16 y WAL (tramas válidas hasta la última confirmación).
   Los lectores puros de crates.io eran jóvenes y con `unwrap` sobre datos del archivo; SQLite en C

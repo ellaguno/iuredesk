@@ -216,3 +216,44 @@ fn enlace_a_un_mensaje_y_archivo_en_segundo_plano() {
     let got = got.expect("llega el resultado");
     assert!(got.result.is_err_and(|e| e.es.contains("no existe")));
 }
+
+/// F5.1: un `.msg` de Outlook se abre como mensaje de solo lectura (o como contacto).
+#[test]
+fn msg_de_outlook_se_abre() {
+    use std::io::Write;
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+    let build = |props: &[(u16, &str)]| -> Vec<u8> {
+        let mut cf = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+        cf.create_stream("/__properties_version1.0").unwrap().write_all(&[0u8; 32]).unwrap();
+        for (id, v) in props {
+            cf.create_stream(format!("/__substg1.0_{id:04X}001F")).unwrap().write_all(&utf16(v)).unwrap();
+        }
+        cf.into_inner().into_inner()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Cotización.msg");
+    let mail = build(&[
+        (0x001A, "IPM.Note"),
+        (0x0037, "Cotización de mobiliario"),
+        (0x1000, "Le envío la cotización."),
+        (0x0C1A, "Proveedor"),
+        (0x5D01, "ventas@proveedor.example"),
+    ]);
+    std::fs::write(&path, mail).unwrap();
+    assert_eq!(FileKind::of(&path), Some(FileKind::Msg));
+    let Opened::Message(m) = load(&path, FileKind::Msg, &[], chrono_tz::UTC).unwrap() else { panic!("mensaje") };
+    assert_eq!(m.subject, "Cotización de mobiliario");
+    assert_eq!(m.from[0].addr, "ventas@proveedor.example");
+    assert!(m.body.text.contains("cotización"));
+    let card = dir.path().join("contacto.msg");
+    std::fs::write(&card, build(&[(0x001A, "IPM.Contact"), (0x3001, "Beatriz Gómez"), (0x3A06, "Beatriz")])).unwrap();
+    let Opened::Contacts(c) = load(&card, FileKind::Msg, &[], chrono_tz::UTC).unwrap() else { panic!("contacto") };
+    assert_eq!(c.contacts[0].full_name, "Beatriz Gómez");
+    // Un `.msg` que no es de Outlook: error humano, sin pánico.
+    let bad = dir.path().join("roto.msg");
+    std::fs::write(&bad, b"hola").unwrap();
+    let e = load(&bad, FileKind::Msg, &[], chrono_tz::UTC).unwrap_err();
+    assert!(e.es.contains("no parece un elemento de Outlook"), "{e:?}");
+}

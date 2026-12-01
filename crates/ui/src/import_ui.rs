@@ -102,8 +102,8 @@ pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
     section_label(ui, pick("Import", "Importar"));
     ui.label(
         RichText::new(pick(
-            "Bring mail, contacts and calendars from Outlook (.pst), Thunderbird, Apple Mail, Gmail Takeout, mbox, .eml, .ics or .vcf. Everything stays on this computer.",
-            "Trae correo, contactos y calendarios de Outlook (.pst), Thunderbird, Apple Mail, Gmail Takeout, mbox, .eml, .ics o .vcf. Todo se queda en este equipo.",
+            "Bring mail, contacts and calendars from Outlook (.pst, .msg), Thunderbird, Apple Mail, Gmail Takeout, mbox, .eml, .ics or .vcf. Everything stays on this computer.",
+            "Trae correo, contactos y calendarios de Outlook (.pst, .msg), Thunderbird, Apple Mail, Gmail Takeout, mbox, .eml, .ics o .vcf. Todo se queda en este equipo.",
         ))
         .color(c.text_muted),
     );

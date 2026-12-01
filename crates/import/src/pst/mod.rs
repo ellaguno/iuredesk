@@ -108,7 +108,7 @@ const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> (u32, u16, u16, [u8; 8]
     (d1, d2, d3, d4)
 }
 const C000_46: [u8; 8] = [0xC0, 0, 0, 0, 0, 0, 0, 0x46];
-const SETS: [((u32, u16, u16, [u8; 8]), PropSet); 6] = [
+pub(crate) const SETS: [((u32, u16, u16, [u8; 8]), PropSet); 6] = [
     (guid(0x0006_2002, 0, 0, C000_46), PropSet::Appointment),
     (guid(0x0006_2003, 0, 0, C000_46), PropSet::Task),
     (guid(0x0006_2004, 0, 0, C000_46), PropSet::Address),
@@ -153,7 +153,7 @@ fn named_map(store: &dyn Store) -> NamedMap {
 }
 
 /// Cadena del flujo de nombres (longitud u32 + UTF-16).
-fn string_at(buf: &[u8], off: u32) -> Option<String> {
+pub(crate) fn string_at(buf: &[u8], off: u32) -> Option<String> {
     let at = usize::try_from(off).ok()?;
     let len = usize::try_from(u32::from_le_bytes(buf.get(at..at.checked_add(4)?)?.try_into().ok()?)).ok()?;
     let start = at.checked_add(4)?;
@@ -162,7 +162,7 @@ fn string_at(buf: &[u8], off: u32) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-fn text8(b: &[u8]) -> String {
+pub(crate) fn text8(b: &[u8]) -> String {
     let b = b.split(|&c| c == 0).next().unwrap_or(&[]);
     crate::util::decode_text(b)
 }

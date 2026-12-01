@@ -68,6 +68,7 @@ Section IureDeskDefaultApps
   !insertmacro IureDeskFileType "eml" "E-mail message"
   !insertmacro IureDeskFileType "ics" "iCalendar file"
   !insertmacro IureDeskFileType "vcf" "vCard contact"
+  !insertmacro IureDeskFileType "msg" "Outlook item"
 
   ; Capacidades para «Aplicaciones predeterminadas».
   WriteRegStr SHCTX "${IUREDESK_CAPS}" "ApplicationName" "${PRODUCTNAME}"
@@ -95,6 +96,7 @@ Section un.IureDeskDefaultApps
   !insertmacro IureDeskFileTypeRemove "eml"
   !insertmacro IureDeskFileTypeRemove "ics"
   !insertmacro IureDeskFileTypeRemove "vcf"
+  !insertmacro IureDeskFileTypeRemove "msg"
   DeleteRegKey SHCTX "Software\Classes\Applications\${MAINBINARYNAME}.exe"
   DeleteRegKey SHCTX "${IUREDESK_AUMID}"
 
