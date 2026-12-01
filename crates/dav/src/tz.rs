@@ -509,6 +509,143 @@ fn iana_matching(vtz: &Component, year: i32) -> Option<Tz> {
     preferred.chain(rest).find(matches)
 }
 
+// ----------------------------------------------------------------- VTIMEZONE al crear
+
+/// `±HHMM` de un desfase en segundos.
+fn offset_text(secs: i32) -> String {
+    let sign = if secs < 0 { '-' } else { '+' };
+    let a = secs.unsigned_abs();
+    format!("{sign}{:02}{:02}", a / 3600, (a % 3600) / 60)
+}
+
+/// Desfase de `tz` en el instante `at` (segundos).
+fn offset_at(tz: Tz, at: DateTime<Utc>) -> i32 {
+    at.with_timezone(&tz).offset().fix().local_minus_utc()
+}
+
+/// Cambios de desfase de `tz` entre `from` y `to`: (instante UTC del cambio, desfase antes,
+/// desfase después). Se busca por días y luego al minuto; acotado.
+fn transitions(tz: Tz, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<(DateTime<Utc>, i32, i32)> {
+    let mut out = Vec::new();
+    let mut t = from;
+    let mut prev = offset_at(tz, t);
+    let day = chrono::Duration::days(1);
+    for _ in 0..(366 * 6) {
+        if t >= to || out.len() >= 24 {
+            break;
+        }
+        let next = t + day;
+        let off = offset_at(tz, next);
+        if off != prev {
+            // Búsqueda binaria del minuto del cambio dentro de ese día.
+            let (mut lo, mut hi) = (t, next);
+            while hi - lo > chrono::Duration::minutes(1) {
+                let mid = lo + (hi - lo) / 2;
+                if offset_at(tz, mid) == prev { lo = mid } else { hi = mid }
+            }
+            // Los cambios caen en minuto exacto: `hi` está en `(cambio, cambio + 1 min]`.
+            let ts = hi.timestamp();
+            let at = DateTime::<Utc>::from_timestamp(ts - ts.rem_euclid(60), 0).unwrap_or(hi);
+            out.push((at, prev, off));
+            prev = off;
+        }
+        t = next;
+    }
+    out
+}
+
+/// Regla anual (`BYMONTH`, `BYDAY` como `2SU` o `-1SU`) del día local `d`.
+fn rule_of_day(d: chrono::NaiveDate) -> (u32, String) {
+    let wd = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+    let name = wd.get(d.weekday().num_days_from_monday() as usize).copied().unwrap_or("SU");
+    let days_in_month = (1..=31u32).rev().find(|n| d.with_day(*n).is_some()).unwrap_or(28);
+    let n: i32 = if d.day() + 7 > days_in_month { -1 } else { ((d.day() - 1) / 7 + 1) as i32 };
+    (d.month(), format!("{n}{name}"))
+}
+
+/// El día que da la regla anual (`month`, `2SU`/`-1SU`) en `year`.
+fn rule_day(year: i32, rule: &(u32, String)) -> Option<chrono::NaiveDate> {
+    let (month, byday) = rule;
+    let (n, wd) = byday.split_at(byday.len().saturating_sub(2));
+    let n: i32 = n.parse().ok()?;
+    let wd = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"].iter().position(|w| *w == wd)? as u32;
+    let days: Vec<chrono::NaiveDate> = (1..=31u32)
+        .filter_map(|d| chrono::NaiveDate::from_ymd_opt(year, *month, d))
+        .filter(|d| d.weekday().num_days_from_monday() == wd)
+        .collect();
+    if n < 0 { days.last().copied() } else { days.get(usize::try_from(n - 1).ok()?).copied() }
+}
+
+/// ¿La regla anual da el día local `d`?
+fn rule_matches(d: chrono::NaiveDate, rule: &(u32, String)) -> bool {
+    rule_of_day(d) == *rule
+}
+
+/// F2.3: `VTIMEZONE` de una zona IANA para un elemento creado aquí (RFC 5545 pide uno por cada
+/// `TZID`). Lleva `X-LIC-LOCATION` (lo que leen casi todos) y, para quien no la lea, las reglas
+/// del horario de verano como las escriben Outlook y Apple: un `STANDARD` y un `DAYLIGHT` con
+/// `RRULE:FREQ=YEARLY;BYMONTH=…;BYDAY=…`, sacadas de los cambios reales del año del evento. Si la
+/// zona no sigue una regla fija (los cambios del año siguiente no coinciden), van los cambios
+/// tal cual, uno por observancia, de un año antes a tres después. Sin cambios, un solo `STANDARD`.
+pub fn vtimezone(tz: Tz, around: DateTime<Utc>) -> Component {
+    use crate::ical::Property;
+    let mut c = Component::new("VTIMEZONE");
+    c.push(Property::new("TZID", tz.name()));
+    c.push(Property::new("X-LIC-LOCATION", tz.name()));
+    let observance = |kind: &str, at: DateTime<Utc>, before: i32, after: i32, rule: Option<&(u32, String)>| {
+        let mut o = Component::new(kind);
+        // `DTSTART` en la hora local de antes del cambio (RFC 5545 §3.6.5). Con regla, en 1970
+        // (como Outlook y Apple, que usan 1601 o 1970): así rige todo el periodo del evento.
+        let mut local = at.naive_utc() + chrono::Duration::seconds(i64::from(before));
+        if let Some(day) = rule.and_then(|r| rule_day(1970, r)) {
+            local = day.and_time(local.time());
+        }
+        o.push(Property::new("DTSTART", &local.format("%Y%m%dT%H%M%S").to_string()));
+        if let Some((month, day)) = rule {
+            o.push(Property::new("RRULE", &format!("FREQ=YEARLY;BYMONTH={month};BYDAY={day}")));
+        }
+        o.push(Property::new("TZOFFSETFROM", &offset_text(before)));
+        o.push(Property::new("TZOFFSETTO", &offset_text(after)));
+        o
+    };
+    let from = around - chrono::Duration::days(366);
+    let to = around + chrono::Duration::days(366 * 3);
+    let list = transitions(tz, from, to);
+    if list.is_empty() {
+        let off = offset_at(tz, around);
+        c.components.push(observance("STANDARD", DateTime::<Utc>::UNIX_EPOCH, off, off, None));
+        return c;
+    }
+    // El desfase menor es el «normal»; un cambio que sube, el inicio del verano.
+    let standard = list.iter().map(|(_, _, to)| *to).min().unwrap_or(0);
+    let local_day =
+        |at: DateTime<Utc>, before: i32| (at.naive_utc() + chrono::Duration::seconds(i64::from(before))).date();
+    let up: Vec<_> = list.iter().filter(|(_, b, a)| a > b).collect();
+    let down: Vec<_> = list.iter().filter(|(_, b, a)| a < b).collect();
+    let regular = |v: &[&(DateTime<Utc>, i32, i32)]| -> Option<(u32, String)> {
+        let first = v.first()?;
+        let rule = rule_of_day(local_day(first.0, first.1));
+        let same_time = v.iter().all(|t| {
+            (t.0.naive_utc() + chrono::Duration::seconds(i64::from(t.1))).time()
+                == (first.0.naive_utc() + chrono::Duration::seconds(i64::from(first.1))).time()
+        });
+        let all = v.iter().all(|t| rule_matches(local_day(t.0, t.1), &rule) && t.1 == first.1 && t.2 == first.2);
+        (v.len() >= 2 && same_time && all).then_some(rule)
+    };
+    if let (Some(ru), Some(rd), Some(u), Some(d)) = (regular(&up), regular(&down), up.first(), down.first())
+        && up.len() + down.len() == list.len()
+    {
+        c.components.push(observance("DAYLIGHT", u.0, u.1, u.2, Some(&ru)));
+        c.components.push(observance("STANDARD", d.0, d.1, d.2, Some(&rd)));
+        return c;
+    }
+    for (at, before, after) in list {
+        let kind = if after > standard { "DAYLIGHT" } else { "STANDARD" };
+        c.components.push(observance(kind, at, before, after, None));
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -614,5 +751,43 @@ RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n";
         assert_eq!(parse_utc_offset("-0100"), Some(-3600));
         assert_eq!(parse_utc_offset("x"), None);
         assert_eq!(parse_utc_offset("+9999"), None);
+    }
+
+    /// F2.3: el `VTIMEZONE` generado lleva los cambios reales y se vuelve a leer como la misma zona.
+    #[test]
+    fn generated_vtimezone() {
+        let at = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let madrid = vtimezone(chrono_tz::Europe::Madrid, at);
+        let ics = madrid.to_ical_string();
+        assert!(ics.contains("TZID:Europe/Madrid") && ics.contains("X-LIC-LOCATION:Europe/Madrid"));
+        // Las reglas de la UE: último domingo de marzo (02:00, +0100 → +0200) y de octubre.
+        assert!(ics.contains(
+            "BEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200"
+        ), "{ics}");
+        assert!(ics.contains(
+            "BEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100"
+        ), "{ics}");
+        assert_eq!(ics.matches("BEGIN:").count(), 3, "una regla de cada: {ics}");
+        // Sin el nombre IANA, las reglas solas dan la misma zona (lo que haría otro cliente).
+        let mut anon = madrid.clone();
+        anon.properties.retain(|p| p.name != "X-LIC-LOCATION");
+        for p in anon.properties.iter_mut().filter(|p| p.name == "TZID") {
+            p.value = "Hora de Madrid".into();
+        }
+        let got = resolve_tzid("Hora de Madrid", &[&anon]).map(|z| {
+            local_to_utc(chrono::NaiveDate::from_ymd_opt(2027, 7, 1).unwrap().and_hms_opt(12, 0, 0).unwrap(), z)
+        });
+        assert_eq!(got, Some(Utc.with_ymd_and_hms(2027, 7, 1, 10, 0, 0).unwrap()), "verano: +0200");
+        // Una zona sin horario de verano: un solo STANDARD.
+        let mx = vtimezone(chrono_tz::America::Mexico_City, at).to_ical_string();
+        assert_eq!(mx.matches("BEGIN:STANDARD").count(), 1, "{mx}");
+        assert!(mx.contains("TZOFFSETTO:-0600") && !mx.contains("DAYLIGHT"));
+        // EE. UU.: segundo domingo de marzo y primero de noviembre.
+        let ny = vtimezone(chrono_tz::America::New_York, at).to_ical_string();
+        assert!(ny.contains("BYMONTH=3;BYDAY=2SU") && ny.contains("BYMONTH=11;BYDAY=1SU"), "{ny}");
+        // El hemisferio sur: el verano a fin de año.
+        let au = vtimezone(chrono_tz::Australia::Sydney, at).to_ical_string();
+        assert!(au.contains("TZOFFSETTO:+1100") && au.contains("TZOFFSETTO:+1000"));
+        assert!(offset_text(-12_600) == "-0330" && offset_text(19_800) == "+0530");
     }
 }

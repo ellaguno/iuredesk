@@ -791,6 +791,21 @@ fn new_vevent(ev: &Event, now: DateTime<Utc>) -> Component {
 /// `VCALENDAR` nuevo con un solo `VEVENT` (para crear en el servidor).
 pub fn new_event_ics(ev: &Event, now: DateTime<Utc>) -> ICalendar {
     let mut cal = ICalendar::new();
+    // F2.3: un `VTIMEZONE` por cada zona que usa (RFC 5545; algunos servidores sin él toman la
+    // hora como flotante).
+    let mut zones: Vec<Tz> = Vec::new();
+    for t in [&ev.start, &ev.end] {
+        if let EventTime::DateTime { tzid: Some(z), .. } = t
+            && let Ok(tz) = z.parse::<Tz>()
+            && tz != chrono_tz::UTC
+            && !zones.contains(&tz)
+        {
+            zones.push(tz);
+        }
+    }
+    for tz in zones {
+        cal.root.components.push(iuredesk_dav::tz::vtimezone(tz, ev.start.to_utc()));
+    }
     cal.root.components.push(new_vevent(ev, now));
     if !ev.overrides.is_empty() {
         let none = Event { overrides: Vec::new(), ..ev.clone() };
@@ -993,6 +1008,32 @@ SUMMARY:Reunión movida\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         assert!(!new_event_ics(&e, Utc::now()).to_ics().contains("CLASS"));
         e.class = Classification::Confidential;
         assert!(new_event_ics(&e, Utc::now()).to_ics().contains("CLASS:CONFIDENTIAL"));
+    }
+
+    /// F2.3: un evento creado aquí con zona lleva su `VTIMEZONE` (uno por zona) y se lee igual.
+    #[test]
+    fn new_event_carries_its_vtimezone() {
+        let at = Utc.with_ymd_and_hms(2026, 12, 3, 15, 0, 0).unwrap();
+        let ev = Event {
+            uid: "nuevo@iuredesk".into(),
+            summary: "Llamada".into(),
+            start: EventTime::DateTime { utc: at, tzid: Some("America/New_York".into()) },
+            end: EventTime::DateTime { utc: at + Duration::hours(1), tzid: Some("America/New_York".into()) },
+            ..Default::default()
+        };
+        let ics = new_event_ics(&ev, at).to_ics();
+        assert_eq!(ics.matches("BEGIN:VTIMEZONE").count(), 1, "{ics}");
+        assert!(ics.contains("TZID:America/New_York") && ics.contains("BYMONTH=11;BYDAY=1SU"));
+        assert!(ics.find("BEGIN:VTIMEZONE") < ics.find("BEGIN:VEVENT"));
+        let back = events_from_ics(&ICalendar::parse(&ics).unwrap(), chrono_tz::UTC).remove(0);
+        assert_eq!(back.start, ev.start);
+        // En UTC no hace falta.
+        let utc = Event {
+            start: EventTime::DateTime { utc: at, tzid: None },
+            end: EventTime::DateTime { utc: at, tzid: None },
+            ..ev
+        };
+        assert!(!new_event_ics(&utc, at).to_ics().contains("VTIMEZONE"));
     }
 
     #[test]
