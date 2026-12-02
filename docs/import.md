@@ -16,7 +16,7 @@ cargo run -p iuredesk-import --example import -- --detect
 | Apple Mail | `~/Library/Mail/V<n>` más reciente; `Buzón.mbox/…/Messages/*.emlx`, paquetes anidados, `Buzón.mbox/mbox` exportado | Banderas y fecha del plist. `.partial.emlx`: se reinsertan los adjuntos de `Attachments/<id>/<parte>/`; si faltan, aviso. Contactos/Calendario: `.vcf`/`.ics` exportados. |
 | Outlook | `.pst` Unicode y ANSI | Correo con carpetas, adjuntos, mensajes incrustados, banderas (leído, borrador, marcado, respondido, reenviado) y categorías; cabeceras de transporte originales si están; cuerpo HTML con su código de página, texto o RTF (LZFu). Contactos (correos, teléfonos, direcciones, foto), citas (zona de Windows → IANA, día completo, asistentes, recordatorio, repetición → `RRULE`/`EXDATE`), tareas, notas. Listas de distribución → grupos de contactos (los miembros de Exchange sin dirección SMTP se avisan). Diario: omitido con motivo. Repeticiones movidas o editadas una a una: apariciones cambiadas de la serie (hora, asunto, lugar, disponibilidad y su texto); solo las ilegibles se avisan. |
 | Outlook `.msg` | Mensajes sueltos ([MS-OXMSG]) | Lo mismo que un elemento del PST, uno por archivo: correo (con destinatarios, adjuntos, mensajes incrustados y categorías) a la carpeta del archivo; contactos, citas, tareas y notas a su sitio. También se abren sin importar (doble clic / «Abrir con»). |
-| Outlook `.ost` | — | El lector no admite los OST de Outlook 2013+: aviso con la alternativa (agregar la cuenta, o en Outlook *Archivo › Abrir y exportar › Importar o exportar* → `.pst`; o arrastrar correos a una carpeta para obtener `.eml`, y exportar el calendario como `.ics`). |
+| Outlook `.ost` | Outlook 2013+ (páginas de 4 KiB, bloques zlib) y anteriores | Igual que un `.pst` (es la copia sin conexión del buzón); como el almacén no nombra su subárbol IPM, se toma el `IPM_SUBTREE` con carpetas bajo la raíz (nodo 0x122). Probado con los `.ost` públicos de java-libpst y pst-extractor (prueba manual `ost_real_outlook_2013` con `IUREDESK_OST_SAMPLE`). Uno que no abre (dañado, perfil cifrado): aviso con la alternativa (agregar la cuenta, o en Outlook *Archivo › Abrir y exportar › Importar o exportar* → `.pst`; o arrastrar correos a una carpeta para obtener `.eml`, y exportar el calendario como `.ics`). |
 | Gmail Takeout | `Mail/*.mbox` con `X-Gmail-Labels`; `Calendar/*.ics`; `Contacts/*/*.vcf` | Etiquetas → carpeta (Papelera > Spam > Borradores > Recibidos > Enviados > primera etiqueta propia > Archivo) + palabras clave; `Unread`/`Starred` → banderas. Cuenta «Gmail (Takeout)». |
 | Genéricos | `.mbox` (mboxo/mboxrd), Maildir y Maildir++ (`.Carpeta.Sub`), `.eml` sueltos o en carpetas (la ruta da la carpeta), `.emlx`, `.ics` (`VEVENT` → calendario, `VTODO` → tareas, `VJOURNAL` → notas), `.vcf` multi-tarjeta (vCard 2.1 *quoted-printable*, 3.0, 4.0; UTF-16 con BOM) | |
 
@@ -45,7 +45,7 @@ cargo run -p iuredesk-import --example import -- --detect
 
 ## Decisiones
 
-- **PST:** `outlook-pst` 1.2 (Microsoft, MIT, Rust puro; depende de `byteorder`, `thiserror`,
+- **PST/OST:** `outlook-pst-ost` 1.3.0 (fijado con `=`; nombre de biblioteca `outlook_pst`): el `outlook-pst` 1.2.0 de Microsoft más el formato OST de Outlook 2013+ y tres arreglos de lectura, publicado por terceros hasta que Microsoft los integre; su diff con el original se revisó entero (≈ 400 líneas, sin `unsafe`, red ni procesos; `flate2` con `miniz_oxide`/`zlib-rs`). Base: `outlook-pst` 1.2 (Microsoft, MIT, Rust puro; depende de `byteorder`, `thiserror`,
   `tracing`). Lee bajo demanda. Algunas rutas hacen `expect`/indexan sobre datos del archivo: cada
   elemento se lee dentro de `catch_unwind` y un pánico cuenta como «elemento dañado»; las rutas que
   sabemos frágiles (`lookup_guid`, `lookup_string`) se sustituyen por lecturas propias acotadas.
@@ -79,5 +79,4 @@ cargo run -p iuredesk-import --example import -- --detect
 - Adjuntos de más de 128 MiB dentro de un `.pst` o un `.msg` (se omite ese adjunto con motivo) y
   `.emlx` gigantes; abrir en la app un mensaje de varios GB lo lee entero en memoria.
 - Diario de Outlook; en las repeticiones cambiadas de Outlook, los asistentes y recordatorios propios de cada una (se heredan de la serie).
-- OST modernos (bloques comprimidos de 4 KiB).
 - Comando del motor/UI (asistente de migración) que llame a `find_installed` + `Importer`.

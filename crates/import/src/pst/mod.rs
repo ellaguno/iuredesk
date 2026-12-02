@@ -9,13 +9,19 @@
 //! informa como «elemento dañado» sin detener la importación. `outlook-pst-rw` (bifurcación MIT
 //! con escritor) solo se usa en las pruebas para generar PST sintéticos.
 //!
-//! **OST.** Los `.ost` de Outlook 2013+ usan bloques de 4 KiB comprimidos que el lector no
-//! admite: se avisa y se propone agregar la cuenta (los datos están en el servidor) o exportar un
-//! `.pst` desde Outlook.
+//! **OST (F5.1, 2026-12).** El lector es `outlook-pst-ost` 1.3.0 (mismo nombre de biblioteca,
+//! `outlook_pst`): el 1.2.0 de Microsoft más el formato de los `.ost` de Outlook 2013 y posteriores
+//! (`wVer` 36: páginas de 4 KiB, bloques en ranuras de 512 bytes con trailer de 24 y comprimidos con
+//! zlib, verificados por CRC) y tres arreglos de lectura para archivos reales (`cFree` viejo en el
+//! montón, mensajes sin subnodos, `PtypMultipleGuid` sin contador). Es una bifurcación no oficial;
+//! su diff con el original (≈ 400 líneas, sin `unsafe`, red ni procesos) se revisó entero, y se
+//! fija con `=1.3.0`. Un `.ost` que aun así no abre (dañado, o de un perfil cifrado) se avisa y se
+//! propone agregar la cuenta (los datos están en el servidor) o exportar un `.pst`.
 //!
 //! Correo (con carpetas y adjuntos; el MIME se regenera a partir de las propiedades y, si están,
-//! se conservan las cabeceras de transporte originales), contactos, citas (con repeticiones),
-//! tareas y notas. Las listas de distribución y el diario se omiten con motivo.
+//! se conservan las cabeceras de transporte originales), contactos, citas (con repeticiones y sus
+//! apariciones cambiadas), tareas, notas y listas de distribución (como grupos). El diario se
+//! omite con motivo.
 
 pub mod map;
 pub mod recur;
@@ -309,8 +315,38 @@ fn node_of_entry_bytes(b: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..)?.try_into().ok()?))
 }
 
+/// La carpeta de arriba del buzón: la que nombra el almacén (`PidTagIpmSubTreeEntryId`) o, en un
+/// `.ost`, que no la nombra, el `IPM_SUBTREE` con carpetas bajo la raíz del archivo (nodo 0x122:
+/// «Root - Mailbox» y «Root - Public», cada una con el suyo); si no aparece, la raíz.
+fn top_folder(store: &Rc<dyn Store>) -> std::io::Result<EntryId> {
+    if let Ok(e) = store.properties().ipm_sub_tree_entry_id() {
+        return Ok(e);
+    }
+    const NID_ROOT_FOLDER: u32 = 0x122;
+    let root = store.properties().make_entry_id(NodeId::from(NID_ROOT_FOLDER))?;
+    let children = |entry: &EntryId| -> Vec<EntryId> {
+        let Ok(f) = store.open_folder(entry) else { return Vec::new() };
+        let Some(h) = f.hierarchy_table() else { return Vec::new() };
+        h.rows_matrix()
+            .take(1_000)
+            .filter_map(|row| store.properties().make_entry_id(NodeId::from(u32::from(row.id()))).ok())
+            .collect()
+    };
+    for top in children(&root) {
+        for sub in children(&top) {
+            let Ok(f) = store.open_folder(&sub) else { continue };
+            let name = f.properties().display_name().unwrap_or_default();
+            let has_folders = f.hierarchy_table().is_some_and(|t| t.rows_matrix().next().is_some());
+            if name.trim_end_matches('\0') == "IPM_SUBTREE" && has_folders {
+                return Ok(sub);
+            }
+        }
+    }
+    Ok(root)
+}
+
 fn collect_folders(store: &Rc<dyn Store>) -> std::io::Result<Vec<FolderInfo>> {
-    let root = store.properties().ipm_sub_tree_entry_id()?;
+    let root = top_folder(store)?;
     let mut out = Vec::new();
     let mut stack: Vec<(EntryId, Vec<String>, usize)> = vec![(root, Vec::new(), 0)];
     while let Some((entry, path, depth)) = stack.pop() {

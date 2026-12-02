@@ -587,3 +587,29 @@ fn huge_messages_are_streamed() {
     let r2 = Importer::new(&store).options(again).run(&[mbox, eml], |_| {}).unwrap();
     assert_eq!((r2.counts.messages, r2.counts.duplicates), (0, 4), "{r2:?}");
 }
+
+/// F5.1: un `.ost` real de Outlook 2013 o posterior (páginas de 4 KiB, bloques zlib). No hay uno
+/// sintético: se prueba a mano con `IUREDESK_OST_SAMPLE=/ruta/al.ost cargo test -p iuredesk-import
+/// --test import ost_real -- --ignored --nocapture`.
+#[test]
+#[ignore = "necesita un .ost real en IUREDESK_OST_SAMPLE"]
+fn ost_real_outlook_2013() {
+    let Ok(path) = std::env::var("IUREDESK_OST_SAMPLE") else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("store")).unwrap();
+    let r = Importer::new(&store).run(&[PathBuf::from(&path)], |_| {}).unwrap();
+    println!("{}", r.summary("es"));
+    for s in &r.skipped {
+        println!("omitido: {} — {:?}", s.location, s.reason);
+    }
+    for a in store.account_labels().unwrap() {
+        for f in store.folders(a.id).unwrap() {
+            let msgs = store.list_envelopes(f.id, 0, 3).unwrap();
+            let subjects: Vec<String> =
+                msgs.iter().map(|m| format!("«{}» de {:?}", m.subject, m.from.first().map(|x| &x.addr))).collect();
+            println!("{} [{:?}] {}", f.remote_path, f.role, subjects.join(" · "));
+        }
+    }
+    assert!(!r.notices.iter().any(|n| matches!(n, Notice::OstUnsupported { .. })), "{:?}", r.notices);
+    assert!(r.counts.messages > 0 && r.counts.folders > 0, "{r:?}");
+}

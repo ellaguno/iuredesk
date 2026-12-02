@@ -117,7 +117,9 @@ rcgen = "0.14"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 # importación (F5.1): lector PST de Microsoft (Rust puro, MIT) y, solo en pruebas, su bifurcación
 # con escritor para generar archivos PST sintéticos
-outlook-pst = "1.2"
+# El `outlook-pst` 1.2.0 de Microsoft con el formato de los OST de Outlook 2013+ (páginas de 4 KiB,
+# bloques zlib) y tres arreglos de lectura; bifurcación no oficial, diff revisado (docs/import.md).
+outlook-pst = { package = "outlook-pst-ost", version = "=1.3.0" }
 # Archivos compuestos OLE (mensajes sueltos de Outlook `.msg`).
 cfb = "0.16"
 pst-writer = { package = "outlook-pst-rw", version = "1.2.14" }
