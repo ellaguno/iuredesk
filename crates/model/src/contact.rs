@@ -55,6 +55,30 @@ pub struct PostalAddress {
     pub country: String,
 }
 
+/// Persona o grupo (`KIND` de vCard 4; `X-ADDRESSBOOKSERVER-KIND` en Apple).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContactKind {
+    /// Una persona u organización.
+    #[default]
+    Individual,
+    /// Grupo / lista de distribución: sus [`Contact::members`].
+    Group,
+}
+
+/// Miembro de un grupo: otro contacto (por su `UID`) o una dirección suelta.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupMember {
+    /// `UID` del contacto miembro (`MEMBER:urn:uuid:…`), si lo es.
+    pub uid: Option<String>,
+    /// Nombre visible (de la lista importada; con `uid` manda el del contacto).
+    pub name: String,
+    /// Dirección (`MEMBER:mailto:…`, o la que tenía al importarse).
+    pub email: String,
+}
+
+/// Grupos con más miembros se recortan (datos externos).
+pub const MAX_GROUP_MEMBERS: usize = 5_000;
+
 /// Contacto (`VCARD`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contact {
@@ -94,9 +118,18 @@ pub struct Contact {
     pub etag: Option<String>,
     /// Última modificación.
     pub updated: Option<DateTime<Utc>>,
+    /// Persona o grupo (F5.1, esquema 6).
+    pub kind: ContactKind,
+    /// Miembros, si es un grupo.
+    pub members: Vec<GroupMember>,
 }
 
 impl Contact {
+    /// ¿Es un grupo (lista de distribución)?
+    pub fn is_group(&self) -> bool {
+        self.kind == ContactKind::Group
+    }
+
     /// Correo principal, si hay.
     pub fn primary_email(&self) -> Option<&str> {
         self.emails.first().map(|e| e.value.as_str())

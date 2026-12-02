@@ -231,3 +231,59 @@ fn read_only_contacts_cannot_be_edited() {
     assert_eq!(books.len(), 1);
     assert!(s.contacts().iter().any(|c| c.full_name == "Nuevo" && c.address_book == books[0].id));
 }
+
+/// F5.1: un grupo (lista de distribución) con un contacto de la libreta (por `UID`) y una
+/// dirección suelta: se guarda limpio, sus miembros toman el nombre y correo al día del
+/// contacto, el redactor lo sugiere con sus direcciones y lo inválido se dice.
+#[test]
+fn contact_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    let st = s.store().clone();
+    let book = st.put_address_book(&AddressBook { name: "Local".into(), ..Default::default() }).unwrap();
+    let ana = st.put_contact(&contact(book, "Ana", "ana.vcf")).unwrap();
+    assert!(matches!(s.run("contacts.new_group").unwrap(), Outcome::Assist(a) if a == "contacts.new_group"));
+
+    // Miembros desde lo escrito: un contacto (por su nombre o correo) o una dirección.
+    let by_name = s.group_member_from(book, "Ana").unwrap();
+    assert_eq!((by_name.uid.as_deref(), by_name.email.as_str()), (Some("uid-Ana"), "ana@contoso.com"));
+    let by_mail = s.group_member_from(book, "ANA@contoso.com").unwrap();
+    assert_eq!(by_mail.uid.as_deref(), Some("uid-Ana"));
+    let loose = s.group_member_from(book, "Luis Gil <luis@externo.mx>").unwrap();
+    assert_eq!((loose.uid.clone(), loose.name.as_str(), loose.email.as_str()), (None, "Luis Gil", "luis@externo.mx"));
+    assert!(s.group_member_from(book, "Nadie").is_none());
+
+    let group = Contact {
+        address_book: book,
+        kind: iuredesk_model::ContactKind::Group,
+        full_name: "  Equipo del caso  ".into(),
+        members: vec![by_name.clone(), loose.clone(), by_mail, iuredesk_model::GroupMember::default()],
+        ..Default::default()
+    };
+    s.save_contact_edit(group.clone()).unwrap();
+    let saved = s.contacts().iter().find(|c| c.is_group()).cloned().expect("el grupo");
+    assert_eq!(saved.full_name, "Equipo del caso");
+    assert_eq!(saved.members.len(), 2, "sin repetidos ni vacíos: {:?}", saved.members);
+
+    // Si Ana cambia de correo, el grupo usa el nuevo.
+    let mut a = st.get_contact(ana).unwrap().unwrap();
+    a.emails = vec![Labeled::new("work", "ana.lopez@contoso.com")];
+    st.put_contact(&a).unwrap();
+    let to: Vec<String> = s.group_mailboxes(&saved).into_iter().map(|m| m.addr).collect();
+    assert_eq!(to, ["ana.lopez@contoso.com", "luis@externo.mx"]);
+    let sug = s.suggest_groups("equipo", 5);
+    assert_eq!(sug.len(), 1);
+    assert_eq!(sug[0].1.len(), 2);
+    assert!(s.suggest_addresses("equipo", 5).is_empty(), "un grupo no es una dirección");
+
+    // Sin nombre o con una dirección mala: aviso y no se guarda.
+    let mut bad = group.clone();
+    bad.full_name = " ".into();
+    let Outcome::Notice(n) = s.save_contact_edit(bad).unwrap() else { panic!() };
+    assert!(n.text.es.contains("nombre al grupo"));
+    let mut bad = group;
+    bad.full_name = "Otro".into();
+    bad.members = vec![iuredesk_model::GroupMember { email: "no es correo".into(), ..Default::default() }];
+    let Outcome::Notice(n) = s.save_contact_edit(bad).unwrap() else { panic!() };
+    assert!(n.text.es.contains("no parece una dirección"), "{:?}", n.text);
+}

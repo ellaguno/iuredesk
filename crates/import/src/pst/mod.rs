@@ -186,6 +186,9 @@ fn convert(v: &PropertyValue) -> Option<Prop> {
         PropertyValue::Binary(b) => Prop::Bin(b.buffer().to_vec()),
         PropertyValue::MultipleString8(v) => Prop::Strs(v.iter().take(1_000).map(|s| text8(s.buffer())).collect()),
         PropertyValue::MultipleUnicode(v) => Prop::Strs(v.iter().take(1_000).map(|s| text16(s.buffer())).collect()),
+        PropertyValue::MultipleBinary(v) => {
+            Prop::Bins(v.iter().take(iuredesk_model::MAX_GROUP_MEMBERS).map(|b| b.buffer().to_vec()).collect())
+        }
         _ => return None,
     })
 }
@@ -475,12 +478,15 @@ pub(crate) fn import_pst(sink: &mut Sink<'_>, path: &Path) -> Result<()> {
                 let (c, photo) = map::contact(&item);
                 sink.contact(account, &folder_name, c, photo)?;
             } else if class.starts_with("ipm.distlist") {
-                sink.skip(
-                    loc(),
-                    SkipReason::Unsupported {
-                        what: sink.opts.text("distribution list", "lista de distribución").into(),
-                    },
-                );
+                // F5.1: la lista pasa a ser un grupo de contactos.
+                let (g, dropped) = map::dist_list(&item);
+                if dropped > 0 {
+                    sink.notice(Notice::GroupMembersWithoutAddress {
+                        group: g.full_name.clone(),
+                        count: dropped as u64,
+                    });
+                }
+                sink.contact(account, &folder_name, g, None)?;
             } else if class.starts_with("ipm.appointment") {
                 let (ev, modified) = map::event(&item, tz);
                 modified_total = modified_total.saturating_add(u64::from(modified > 0));

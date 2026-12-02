@@ -108,6 +108,9 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
                 if icons::icon_button(ui, Icon::Plus, pick("New contact", "Nuevo contacto"), true).clicked() {
                     app.run(&ctx, "contacts.new");
                 }
+                if icons::icon_button(ui, Icon::Contacts, pick("New group", "Nuevo grupo"), true).clicked() {
+                    app.run(&ctx, "contacts.new_group");
+                }
             });
         });
         ui.add_space(6.0);
@@ -198,14 +201,19 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
                         row.painter().galley(pos2(l1.left(), y), g, col.text_muted);
                         row.describe(&name);
                     }
-                    // Segunda línea: empresa, correo o teléfono que no sea ya el nombre.
+                    // Segunda línea: empresa, correo o teléfono que no sea ya el nombre (un grupo:
+                    // cuántos son).
                     let phone = ct.phones.first().map_or("", |p| p.value.as_str());
-                    let sub = [ct.org.as_str(), ct.primary_email().unwrap_or(""), phone]
-                        .into_iter()
-                        .map(str::trim)
-                        .find(|s| !s.is_empty() && *s != name)
-                        .unwrap_or("")
-                        .to_string();
+                    let sub = if ct.is_group() {
+                        group_size(ct.members.len())
+                    } else {
+                        [ct.org.as_str(), ct.primary_email().unwrap_or(""), phone]
+                            .into_iter()
+                            .map(str::trim)
+                            .find(|s| !s.is_empty() && *s != name)
+                            .unwrap_or("")
+                            .to_string()
+                    };
                     row.text_in(l2, Align::Min, &sub, theme::small_font(&ctx), col.text_muted);
                     let _ = selected;
                 },
@@ -296,6 +304,10 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
                 });
             });
             ui.add_space(14.0);
+            if ct.is_group() {
+                group_detail(app, ui, ct);
+                return;
+            }
             let email = ct.primary_email().map(str::to_string);
             ui.horizontal(|ui| {
                 if let Some(e) = &email
@@ -362,6 +374,64 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
             }
         });
     });
+}
+
+/// «Grupo · N miembros».
+fn group_size(n: usize) -> String {
+    let (en, es) = if n == 1 { ("member", "miembro") } else { ("members", "miembros") };
+    format!("{} · {n} {}", pick("Group", "Grupo"), pick(en, es))
+}
+
+/// F5.1: la ficha de un grupo: escribirle a todos, editar, eliminar y sus miembros.
+fn group_detail(app: &mut DeskApp, ui: &mut Ui, ct: &iuredesk_model::Contact) {
+    let c = theme::colors(ui);
+    let members = app.session.group_members(ct);
+    let to = app.session.group_mailboxes(ct);
+    ui.label(RichText::new(group_size(members.len())).color(c.text_muted));
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if !to.is_empty()
+            && iurefficient_ui::primary_button(ui, pick("Write to the group", "Escribir al grupo")).clicked()
+        {
+            let mut d = app.session.compose_new(None);
+            d.draft.to = to.clone();
+            app.open_composer(d);
+        }
+        if app.session.contact_deletable(ct.id) {
+            if ui.button(pick("Edit", "Editar")).clicked() {
+                crate::contact_editor::open(app, ct.id);
+            }
+            if ui
+                .button(pick("Delete", "Eliminar"))
+                .on_hover_text(pick("Delete this group (not its members)", "Eliminar este grupo (no a sus miembros)"))
+                .clicked()
+            {
+                app.session.set_contact_selection(vec![ct.id]);
+                let ctx = ui.ctx().clone();
+                app.run(&ctx, "contacts.delete");
+            }
+        }
+    });
+    ui.add_space(14.0);
+    hairline(ui);
+    ui.add_space(10.0);
+    if members.is_empty() {
+        ui.label(
+            RichText::new(pick("This group has no members yet.", "Este grupo aún no tiene miembros."))
+                .color(c.text_muted),
+        );
+    }
+    for m in members.iter().take(2_000) {
+        let name = if m.name.trim().is_empty() { m.email.clone() } else { m.name.clone() };
+        let addr =
+            if m.email.trim().is_empty() { pick("(no email)", "(sin correo)").to_string() } else { m.email.clone() };
+        info_row(ui, if m.uid.is_some() { Icon::Person } else { Icon::Mail }, &name, &addr);
+        ui.add_space(4.0);
+    }
+    if !ct.notes.is_empty() {
+        ui.add_space(6.0);
+        info_row(ui, Icon::Notes, pick("Notes", "Notas"), &ct.notes);
+    }
 }
 
 /// Menú contextual de la lista de contactos.

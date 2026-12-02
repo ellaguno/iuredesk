@@ -4,8 +4,12 @@
 //! CardDAV— y se puede deshacer). Las libretas de solo lectura (Iurefficient) lo dicen.
 //! UX-10: crear y editar (`save_contact_edit`), también local primero y con deshacer; al subirlo,
 //! `pim-sync` mezcla con la vCard del servidor, así que lo que el editor no muestra se conserva.
+//! F5.1: grupos (listas de distribución): sus miembros son otros contactos (por `UID`) o
+//! direcciones sueltas; en el redactor un grupo se vuelve sus direcciones.
 
-use iuredesk_model::{AddressBook, AddressBookId, Contact, ContactId, Labeled, PostalAddress};
+use iuredesk_model::{
+    AddressBook, AddressBookId, Contact, ContactId, GroupMember, Labeled, MAX_GROUP_MEMBERS, Mailbox, PostalAddress,
+};
 use iuredesk_pim_sync::PimError;
 use iuredesk_pim_sync::ops::PimOp;
 use iuredesk_store::PimRef;
@@ -30,6 +34,10 @@ fn clip(s: &str, max: usize) -> String {
 /// `Err` con el texto para el usuario si no tiene nada o un correo no lo parece.
 pub fn clean_contact(c: &Contact) -> std::result::Result<Contact, Text> {
     let mut c = c.clone();
+    if c.is_group() {
+        return clean_group(c);
+    }
+    c.members.clear();
     for f in [&mut c.given_name, &mut c.family_name, &mut c.nickname, &mut c.org, &mut c.title] {
         *f = clip(f, MAX_FIELD);
     }
@@ -76,6 +84,52 @@ pub fn clean_contact(c: &Contact) -> std::result::Result<Contact, Text> {
     if c.full_name.is_empty() {
         c.full_name = contact_display_name(&c).unwrap_or_default();
     }
+    Ok(c)
+}
+
+/// ¿Parece una dirección de correo?
+fn looks_like_email(v: &str) -> bool {
+    let (user, host) = v.split_once('@').unwrap_or(("", ""));
+    !user.is_empty() && host.contains('.') && !v.chars().any(char::is_whitespace)
+}
+
+/// Un grupo editado, limpio: con nombre, miembros sin repetir y con dirección o `UID`.
+fn clean_group(mut c: Contact) -> std::result::Result<Contact, Text> {
+    c.full_name = clip(&c.full_name, MAX_FIELD);
+    if c.full_name.is_empty() {
+        return Err(Text::new("Give the group a name.", "Ponle nombre al grupo."));
+    }
+    c.notes = c.notes.trim().chars().take(MAX_NOTES).collect();
+    let mut members: Vec<GroupMember> = Vec::new();
+    for m in c.members.iter().take(MAX_GROUP_MEMBERS) {
+        let m = GroupMember {
+            uid: m.uid.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(|u| clip(u, MAX_FIELD)),
+            name: clip(&m.name, MAX_FIELD),
+            email: clip(&m.email, MAX_FIELD),
+        };
+        if m.uid.is_none() && m.email.is_empty() {
+            continue;
+        }
+        if m.uid.is_none() && !looks_like_email(&m.email) {
+            return Err(Text::new(
+                format!("«{}» doesn't look like an email address.", m.email),
+                format!("«{}» no parece una dirección de correo.", m.email),
+            ));
+        }
+        let dup = members.iter().any(|o| match (&o.uid, &m.uid) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => o.email.eq_ignore_ascii_case(&m.email),
+            _ => false,
+        });
+        if !dup {
+            members.push(m);
+        }
+    }
+    c.members = members;
+    c.emails.clear();
+    c.phones.clear();
+    c.addresses.clear();
+    c.birthday = None;
     Ok(c)
 }
 
@@ -146,6 +200,86 @@ impl Session {
     /// Un contacto por id (del almacén, al día).
     pub fn contact(&self, id: ContactId) -> Option<Contact> {
         self.store.get_contact(id).ok().flatten()
+    }
+
+    /// F5.1: los miembros de un grupo con nombre y dirección al día (los que son contactos toman
+    /// los de su contacto, si sigue existiendo).
+    pub fn group_members(&self, group: &Contact) -> Vec<GroupMember> {
+        let need_lookup = group.members.iter().any(|m| m.uid.is_some());
+        let book = if need_lookup { self.store.contacts(group.address_book).unwrap_or_default() } else { Vec::new() };
+        group
+            .members
+            .iter()
+            .take(MAX_GROUP_MEMBERS)
+            .map(|m| {
+                let found = m.uid.as_deref().and_then(|u| book.iter().find(|c| c.uid == u));
+                match found {
+                    Some(c) => GroupMember {
+                        uid: m.uid.clone(),
+                        name: contact_display_name(c).unwrap_or_default(),
+                        email: c.primary_email().unwrap_or(m.email.as_str()).to_string(),
+                    },
+                    None => m.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// F5.1: las direcciones de un grupo (para escribirle): sin repetir y sin los miembros que no
+    /// tienen correo.
+    pub fn group_mailboxes(&self, group: &Contact) -> Vec<Mailbox> {
+        let mut out: Vec<Mailbox> = Vec::new();
+        for m in self.group_members(group) {
+            if !looks_like_email(&m.email) || out.iter().any(|x| x.addr.eq_ignore_ascii_case(&m.email)) {
+                continue;
+            }
+            out.push(if m.name.trim().is_empty() { Mailbox::addr(m.email) } else { Mailbox::new(m.name, m.email) });
+        }
+        out
+    }
+
+    /// F5.1: grupos cuyo nombre contiene `text`, con sus direcciones (para el redactor).
+    pub fn suggest_groups(&self, text: &str, limit: usize) -> Vec<(String, Vec<Mailbox>)> {
+        let needle = text.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.store
+            .find_contacts(&needle, 200)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.is_group() && c.full_name.to_lowercase().contains(&needle))
+            .map(|c| (c.full_name.clone(), self.group_mailboxes(&c)))
+            .filter(|(_, m)| !m.is_empty())
+            .take(limit)
+            .collect()
+    }
+
+    /// F5.1: un miembro nuevo para un grupo de la libreta `book` a partir de lo escrito: si es un
+    /// contacto de esa libreta (por dirección o nombre), por su `UID` (así lo entiende iCloud); si
+    /// no, la dirección suelta. `None` si no es ni contacto ni dirección.
+    pub fn group_member_from(&self, book: AddressBookId, text: &str) -> Option<GroupMember> {
+        let t = text.trim();
+        if t.is_empty() {
+            return None;
+        }
+        let parsed = iuredesk_compose::parse_address(t).ok();
+        let email = parsed.as_ref().map(|m| m.addr.trim().to_string()).filter(|a| looks_like_email(a));
+        let name = parsed.as_ref().and_then(|m| m.name.clone()).unwrap_or_default();
+        let candidates = self.store.contacts(book).unwrap_or_default();
+        let found = candidates.iter().filter(|c| !c.is_group()).find(|c| match &email {
+            Some(e) => c.emails.iter().any(|x| x.value.eq_ignore_ascii_case(e)),
+            None => contact_display_name(c).is_some_and(|n| n.eq_ignore_ascii_case(t)),
+        });
+        match (found, email) {
+            (Some(c), e) if !c.uid.trim().is_empty() => Some(GroupMember {
+                uid: Some(c.uid.clone()),
+                name: contact_display_name(c).unwrap_or_default(),
+                email: e.or_else(|| c.primary_email().map(str::to_string)).unwrap_or_default(),
+            }),
+            (_, Some(e)) => Some(GroupMember { uid: None, name, email: e }),
+            _ => None,
+        }
     }
 
     /// Libretas en las que se puede escribir (para «Nuevo contacto»).

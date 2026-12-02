@@ -128,6 +128,76 @@ fn contact_msg() -> Vec<u8> {
     w.finish()
 }
 
+/// *One-off entry ID* Unicode: (nombre, tipo, dirección).
+fn one_off(name: &str, kind: &str, addr: &str) -> Vec<u8> {
+    let mut b = vec![0u8; 4];
+    b.extend([0x81, 0x2B, 0x1F, 0xA4, 0xBE, 0xA3, 0x10, 0x19, 0x9D, 0x6E, 0x00, 0xDD, 0x01, 0x0F, 0x54, 0x02]);
+    b.extend(0u16.to_le_bytes());
+    b.extend(0x8000u16.to_le_bytes());
+    for f in [name, kind, addr] {
+        b.extend(utf16(f));
+        b.extend([0, 0]);
+    }
+    b
+}
+
+/// Lista de distribución: `PidLidDistributionListOneOffMembers` (PSETID_Address, LID 0x8054).
+fn dist_list_msg() -> Vec<u8> {
+    let mut w = MsgWriter::new();
+    w.fixed("", 32, &[]);
+    w.text("", 0x001A, "IPM.DistList");
+    w.text("", 0x3001, "Equipo del caso 241");
+    w.storage("/__nameid_version1.0");
+    let mut g = 0x0006_2004u32.to_le_bytes().to_vec();
+    g.extend([0, 0, 0, 0]);
+    g.extend([0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+    w.stream("/__nameid_version1.0/__substg1.0_00020102", &g);
+    let mut entry = 0x8054u32.to_le_bytes().to_vec();
+    entry.extend((3u16 << 1).to_le_bytes());
+    entry.extend(2u16.to_le_bytes()); // → 0x8002
+    w.stream("/__nameid_version1.0/__substg1.0_00030102", &entry);
+    w.stream("/__nameid_version1.0/__substg1.0_00040102", &[]);
+    let members = [
+        one_off("Ana Pérez", "SMTP", "ana@acme.mx"),
+        one_off("Luis", "SMTP", "luis@despacho.mx"),
+        one_off("Recepción", "EX", "/o=ExchangeLabs/ou=Exchange/cn=Recipients/cn=recepcion"),
+    ];
+    let mut lens = Vec::new();
+    for (i, m) in members.iter().enumerate() {
+        lens.extend((m.len() as u32).to_le_bytes());
+        lens.extend(0u32.to_le_bytes());
+        w.stream(&format!("/__substg1.0_80021102-{i:08X}"), m);
+    }
+    w.stream("/__substg1.0_80021102", &lens);
+    w.finish()
+}
+
+/// F5.1: una lista de distribución de Outlook se importa como grupo con sus miembros; los de
+/// Exchange sin dirección SMTP se avisan.
+#[test]
+fn distribution_list_becomes_a_group() {
+    let (item, _) = msg::read(&dist_list_msg(), 1 << 20).unwrap();
+    let (g, dropped) = iuredesk_import::pst::map::dist_list(&item);
+    assert!(g.is_group());
+    assert_eq!(g.full_name, "Equipo del caso 241");
+    assert_eq!(
+        g.members.iter().map(|m| (m.name.as_str(), m.email.as_str())).collect::<Vec<_>>(),
+        [("Ana Pérez", "ana@acme.mx"), ("Luis", "luis@despacho.mx")]
+    );
+    assert_eq!(dropped, 1);
+    assert!(iuredesk_import::pst::map::one_off(b"corto").is_none());
+
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("equipo.msg");
+    std::fs::write(&f, dist_list_msg()).unwrap();
+    let store = Store::open(dir.path().join("store")).unwrap();
+    let r = Importer::new(&store).options(ImportOptions::default()).run(std::slice::from_ref(&f), |_| {}).unwrap();
+    assert_eq!(r.counts.contacts, 1, "{r:?}");
+    assert!(r.notices.iter().any(|n| n.human("es").contains("1 miembros")), "{:?}", r.notices);
+    let found = store.find_contacts("Equipo", 10).unwrap();
+    assert!(found.iter().any(|c| c.is_group() && c.members.len() == 2), "{found:?}");
+}
+
 #[test]
 fn mail_msg_converts_to_rfc822() {
     let MsgContent::Mail(raw) = msg::convert(&mail_msg(), 1 << 20, chrono_tz::UTC).unwrap() else {

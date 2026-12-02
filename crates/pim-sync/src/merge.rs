@@ -69,7 +69,22 @@ pub fn merge_contact(base: &Contact, local: &Contact, server: &Contact) -> Optio
         local,
         server,
         out,
-        [full_name, given_name, family_name, nickname, emails, phones, org, title, addresses, notes, birthday, photo,]
+        [
+            full_name,
+            given_name,
+            family_name,
+            nickname,
+            emails,
+            phones,
+            org,
+            title,
+            addresses,
+            notes,
+            birthday,
+            photo,
+            kind,
+            members,
+        ]
     );
     (!conflict).then_some(out)
 }

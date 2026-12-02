@@ -48,12 +48,29 @@ enum Field {
 #[derive(Default)]
 struct Suggest {
     field: Option<Field>,
+    /// F5.1: grupos (nombre y sus direcciones), antes de las personas.
+    groups: Vec<(String, Vec<Mailbox>)>,
     items: Vec<Mailbox>,
     idx: usize,
     /// Texto de la sugerencia y generación de la libreta global con la que se calculó (si llega
     /// algo nuevo del directorio, se recalcula).
     query: String,
     generation: u64,
+}
+
+impl Suggest {
+    /// Sugerencias en total (grupos y personas).
+    fn len(&self) -> usize {
+        self.groups.len().saturating_add(self.items.len())
+    }
+
+    /// Las direcciones de la sugerencia `k` (un grupo da todas las suyas).
+    fn take(&self, k: usize) -> Option<Vec<Mailbox>> {
+        match self.groups.get(k) {
+            Some((_, members)) => Some(members.clone()),
+            None => self.items.get(k.checked_sub(self.groups.len())?).cloned().map(|m| vec![m]),
+        }
+    }
 }
 
 /// Una ventana de redacción.
@@ -340,6 +357,7 @@ pub fn show_all(app: &mut DeskApp, ctx: &Context) {
             app.session.directory_lookup(&q);
             w.suggest = Suggest {
                 field: Some(f),
+                groups: app.session.suggest_groups(&q, 3),
                 items: app.session.suggest_addresses(&q, SUGGESTIONS),
                 idx: 0,
                 generation: app.session.directory_generation(),
@@ -555,12 +573,11 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Response) {
 fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
     let id = egui::Id::unique(("compose-addr", w.id, f as u8));
     let has_focus = ui.memory(|m| m.has_focus(id));
-    let open_suggest =
-        has_focus && w.suggest.field == Some(f) && !w.suggest.items.is_empty() && !w.input(f).trim().is_empty();
+    let open_suggest = has_focus && w.suggest.field == Some(f) && w.suggest.len() > 0 && !w.input(f).trim().is_empty();
     // Teclas de la lista de sugerencias (antes de que el campo las use).
     let mut pick_idx: Option<usize> = None;
     if open_suggest {
-        let n = w.suggest.items.len();
+        let n = w.suggest.len();
         ui.input_mut(|i| {
             if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
                 w.suggest.idx = (w.suggest.idx + 1) % n.max(1);
@@ -650,11 +667,13 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
         w.touch();
     }
     if let Some(k) = pick_idx
-        && let Some(m) = w.suggest.items.get(k).cloned()
+        && let Some(picked) = w.suggest.take(k)
     {
         w.input(f).clear();
-        if !w.list(f).iter().any(|x| x.addr.eq_ignore_ascii_case(&m.addr)) {
-            w.list(f).push(m);
+        for m in picked {
+            if !w.list(f).iter().any(|x| x.addr.eq_ignore_ascii_case(&m.addr)) {
+                w.list(f).push(m);
+            }
         }
         w.suggest = Suggest::default();
         ui.memory_mut(|mem| mem.request_focus(id));
@@ -670,23 +689,42 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(rect.width().clamp(220.0, 420.0));
+                    let g = w.suggest.groups.len();
+                    for (k, (name, members)) in w.suggest.groups.iter().enumerate() {
+                        let (en, es) = if members.len() == 1 { ("person", "persona") } else { ("people", "personas") };
+                        let text = format!("{name}  ·  {} {}", members.len(), pick(en, es));
+                        let r = ui.add(egui::Button::selectable(
+                            k == w.suggest.idx,
+                            RichText::new(text).color(c.text).strong(),
+                        ));
+                        let r =
+                            r.on_hover_text(pick("Group: adds all its members", "Grupo: agrega a todos sus miembros"));
+                        if r.clicked() {
+                            chosen = Some(k);
+                        }
+                    }
                     for (k, m) in w.suggest.items.iter().enumerate() {
                         let text = match &m.name {
                             Some(n) if !n.is_empty() => format!("{n}  <{}>", m.addr),
                             _ => m.addr.clone(),
                         };
-                        let r = ui.add(egui::Button::selectable(k == w.suggest.idx, RichText::new(text).color(c.text)));
+                        let r =
+                            ui.add(egui::Button::selectable(k + g == w.suggest.idx, RichText::new(text).color(c.text)));
                         if r.clicked() {
-                            chosen = Some(k);
+                            chosen = Some(k + g);
                         }
                     }
                 });
             });
         if let Some(k) = chosen
-            && let Some(m) = w.suggest.items.get(k).cloned()
+            && let Some(picked) = w.suggest.take(k)
         {
             w.input(f).clear();
-            w.list(f).push(m);
+            for m in picked {
+                if !w.list(f).iter().any(|x| x.addr.eq_ignore_ascii_case(&m.addr)) {
+                    w.list(f).push(m);
+                }
+            }
             w.suggest = Suggest::default();
             w.touch();
         }

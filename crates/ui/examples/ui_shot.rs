@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p iuredesk-ui --example ui_shot -- /tmp/shot.png [--dark] [--density dense|compact|comfortable]
 //!  [--module today|mail|calendar|contacts|notes|tasks|assistant|onboarding|provider|manual|duplicate] [--at HH:MM] [--palette[=texto]]
-//!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--contact-photos] [--sig-logo] [--quick-steps] [--lang en|es] [--size 1440x900] [--ppp 1]
+//!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--contact-photos] [--contact-group[=edit]] [--sig-logo] [--quick-steps] [--lang en|es] [--size 1440x900] [--ppp 1]
 //!  [--ai reading|datascope|compose|triage|chat|minutes|panel] [--weather] [--today-edit] [--no-ai] [--import]
 //!  [--native-decorations | --chrome adwaita|windows|macos] [--hc] [--crop-height N]
 //!  [--reader] [--focus] [--context-collapsed] [--strip] [--attachments [--attachments-menu]] [--emoji]
@@ -646,6 +646,10 @@ fn main() -> Result<(), String> {
     if let Some(a) = args.iter().find(|a| a.starts_with("--contact-editor")) {
         let id = if a.ends_with("=new") { None } else { app.session.contacts().first().map(|c| c.id) };
         app.demo_contact_editor(id);
+    }
+    // F5.1: `--contact-group[=edit]`: un grupo de contactos en Contactos (y en su editor).
+    if let Some(a) = args.iter().find(|a| a.starts_with("--contact-group")) {
+        app.demo_contact_group(a.ends_with("=edit"));
     }
     if module == "provider" {
         app.demo_provider_step("laura.mendez@gmail.com");

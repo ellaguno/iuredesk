@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use iuredesk_model::{
-    Attendee, AttendeeRole, Contact, Event, EventStatus, EventTime, Flags, Labeled, Mailbox, Note, PartStat,
-    PostalAddress, Reminder, Task, TaskStatus, Transparency,
+    Attendee, AttendeeRole, Contact, ContactKind, Event, EventStatus, EventTime, Flags, GroupMember, Labeled, Mailbox,
+    Note, PartStat, PostalAddress, Reminder, Task, TaskStatus, Transparency,
 };
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address;
@@ -36,6 +36,8 @@ pub enum Prop {
     Bin(Vec<u8>),
     /// Lista de textos.
     Strs(Vec<String>),
+    /// Lista de binarios (miembros de una lista de distribución).
+    Bins(Vec<Vec<u8>>),
 }
 
 /// Conjunto de propiedades con nombre que se usan.
@@ -566,6 +568,80 @@ pub fn contact(item: &PstItem) -> (Contact, Option<Vec<u8>>) {
     }
     let photo = item.attachments.iter().find(|a| a.contact_photo).map(|a| a.data.clone());
     (c, photo)
+}
+
+/// `ProviderUID` de un *one-off entry ID* ([MS-OXCDATA] 2.2.5.1): una dirección suelta.
+const ONE_OFF_UID: [u8; 16] =
+    [0x81, 0x2B, 0x1F, 0xA4, 0xBE, 0xA3, 0x10, 0x19, 0x9D, 0x6E, 0x00, 0xDD, 0x01, 0x0F, 0x54, 0x02];
+
+/// Lee un *one-off entry ID*: (nombre, tipo de dirección, dirección).
+pub fn one_off(b: &[u8]) -> Option<(String, String, String)> {
+    if b.get(4..20)? != ONE_OFF_UID {
+        return None;
+    }
+    let flags = u16::from_le_bytes(b.get(22..24)?.try_into().ok()?);
+    let mut rest = b.get(24..)?;
+    let mut field = || -> Option<String> {
+        if flags & 0x8000 != 0 {
+            let units: Vec<u16> =
+                rest.chunks_exact(2).take(4096).map_while(|c| c.try_into().ok().map(u16::from_le_bytes)).collect();
+            let n = units.iter().position(|u| *u == 0)?;
+            let s = String::from_utf16_lossy(units.get(..n)?);
+            rest = rest.get(n.checked_add(1)?.checked_mul(2)?..)?;
+            Some(s)
+        } else {
+            let n = rest.iter().take(4096).position(|c| *c == 0)?;
+            let s = crate::util::decode_text(rest.get(..n)?);
+            rest = rest.get(n.checked_add(1)?..)?;
+            Some(s)
+        }
+    };
+    let name = field()?;
+    let kind = field()?;
+    let addr = field()?;
+    Some((name.trim().to_string(), kind.trim().to_string(), addr.trim().to_string()))
+}
+
+/// Lista de distribución → grupo (F5.1). Los miembros salen de
+/// `PidLidDistributionListOneOffMembers` (una dirección suelta por miembro, con su nombre); los
+/// de Exchange sin dirección SMTP se omiten. Devuelve el grupo y cuántos miembros se omitieron.
+pub fn dist_list(item: &PstItem) -> (Contact, usize) {
+    let name = item
+        .named_str(PropSet::Address, 0x8053)
+        .map(str::to_string)
+        .or_else(|| item.str(PR_DISPLAY_NAME).map(str::to_string))
+        .unwrap_or_else(|| item.subject());
+    let mut members: Vec<GroupMember> = Vec::new();
+    let mut dropped = 0usize;
+    if let Some(Prop::Bins(list)) = item.named(PropSet::Address, 0x8054) {
+        for b in list.iter().take(iuredesk_model::MAX_GROUP_MEMBERS) {
+            match one_off(b) {
+                Some((n, _, addr)) if addr.contains('@') && !addr.starts_with('/') => {
+                    if !members.iter().any(|m| m.email.eq_ignore_ascii_case(&addr)) {
+                        members.push(GroupMember { uid: None, name: n, email: addr });
+                    }
+                }
+                _ => dropped = dropped.saturating_add(1),
+            }
+        }
+    }
+    let mut h = Sha256::new();
+    h.update(name.as_bytes());
+    for m in &members {
+        h.update(b"\0");
+        h.update(m.email.to_ascii_lowercase().as_bytes());
+    }
+    let uid = format!("outlook-dl-{}", h.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect::<String>());
+    let c = Contact {
+        uid,
+        full_name: name.trim().to_string(),
+        notes: item.body_text().trim().to_string(),
+        updated: item.time(PR_LAST_MODIFICATION_TIME),
+        kind: ContactKind::Group,
+        members,
+        ..Default::default()
+    };
+    (c, dropped)
 }
 
 /// Nombre de zona de Windows de un `TZDEFINITION` (`PidLidAppointmentTimeZoneDefinitionStartDisplay`).

@@ -4,13 +4,17 @@
 //! cambiaron; grupos (`item1.EMAIL`), `X-ABLabel`, `CATEGORIES`, `IMPP`, etc. se conservan. La
 //! foto viaja aparte como bytes ([`contact_from_vcard`] la devuelve; quien llama la guarda en el
 //! almacén de blobs y pone la huella en `Contact::photo`).
+//!
+//! Grupos (F5.1): `KIND:group` + `MEMBER` (vCard 4, RFC 6350 §6.1.4/§6.6.5) o, en las tarjetas
+//! 3.0 de Apple/iCloud, `X-ADDRESSBOOKSERVER-KIND:group` + `X-ADDRESSBOOKSERVER-MEMBER`. Un miembro
+//! es `urn:uuid:<UID>` (otro contacto) o `mailto:<dirección>`; iCloud solo muestra los primeros.
 
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, Utc};
 use iuredesk_dav::ical::Property;
 use iuredesk_dav::value::{self, split_unescaped};
 use iuredesk_dav::vcard::VCard;
-use iuredesk_model::{Contact, Labeled, PostalAddress};
+use iuredesk_model::{Contact, ContactKind, GroupMember, Labeled, MAX_GROUP_MEMBERS, PostalAddress};
 
 use super::ical::replace_all;
 
@@ -115,9 +119,72 @@ pub fn contact_from_vcard(card: &VCard) -> (Contact, Option<Vec<u8>>) {
         notes: card.note().unwrap_or_default(),
         birthday: card.component.prop("BDAY").and_then(|p| parse_bday(&p.value)),
         updated: card.component.prop("REV").and_then(|p| parse_rev(&p.value)),
+        kind: group_kind(card),
+        members: group_members(card),
         ..Default::default()
     };
     (c, photo_bytes(card))
+}
+
+const KIND: &str = "KIND";
+const MEMBER: &str = "MEMBER";
+const APPLE_KIND: &str = "X-ADDRESSBOOKSERVER-KIND";
+const APPLE_MEMBER: &str = "X-ADDRESSBOOKSERVER-MEMBER";
+
+fn group_kind(card: &VCard) -> ContactKind {
+    let is_group = |name| card.component.text(name).is_some_and(|k| k.trim().eq_ignore_ascii_case("group"));
+    if is_group(KIND) || is_group(APPLE_KIND) { ContactKind::Group } else { ContactKind::Individual }
+}
+
+/// Un valor de `MEMBER` → miembro (`urn:uuid:`, `mailto:` o una dirección sin esquema).
+fn member_of(raw: &str) -> Option<GroupMember> {
+    let v = raw.trim();
+    let lower = v.to_ascii_lowercase();
+    if let Some(uid) = lower.strip_prefix("urn:uuid:").and_then(|_| v.get(9..)) {
+        let uid = uid.trim();
+        return (!uid.is_empty()).then(|| GroupMember { uid: Some(uid.to_string()), ..Default::default() });
+    }
+    let addr = if lower.starts_with("mailto:") { v.get(7..).unwrap_or("") } else { v };
+    let addr = addr.split('?').next().unwrap_or("").replace("%40", "@").replace("%2B", "+").replace("%2b", "+");
+    let addr = addr.trim();
+    (addr.contains('@') && !addr.contains(char::is_whitespace) && !addr.contains(':'))
+        .then(|| GroupMember { email: addr.to_string(), ..Default::default() })
+}
+
+fn group_members(card: &VCard) -> Vec<GroupMember> {
+    let mut out: Vec<GroupMember> = Vec::new();
+    for p in card.component.props(MEMBER).chain(card.component.props(APPLE_MEMBER)).take(MAX_GROUP_MEMBERS * 2) {
+        if let Some(m) = member_of(&p.value)
+            && !out.iter().any(|o| o.uid == m.uid && o.email.eq_ignore_ascii_case(&m.email))
+        {
+            out.push(m);
+        }
+        if out.len() >= MAX_GROUP_MEMBERS {
+            break;
+        }
+    }
+    out
+}
+
+/// Reescribe el tipo y los miembros con la forma de la tarjeta (4.0 estándar o 3.0 de Apple).
+fn patch_group(card: &mut VCard, c: &Contact) {
+    let v4 = is_v4(card);
+    for name in [KIND, MEMBER, APPLE_KIND, APPLE_MEMBER] {
+        card.component.remove(name);
+    }
+    if !c.is_group() {
+        return;
+    }
+    let (kind, member) = if v4 { (KIND, MEMBER) } else { (APPLE_KIND, APPLE_MEMBER) };
+    card.component.push(Property::new(kind, "group"));
+    for m in c.members.iter().take(MAX_GROUP_MEMBERS) {
+        let value = match m.uid.as_deref().filter(|u| !u.trim().is_empty()) {
+            Some(uid) => format!("urn:uuid:{}", uid.trim()),
+            None if m.email.contains('@') => format!("mailto:{}", m.email.trim()),
+            None => continue,
+        };
+        card.component.push(Property::new(member, &value));
+    }
 }
 
 fn is_v4(card: &VCard) -> bool {
@@ -270,6 +337,10 @@ pub fn patch_contact(card: &mut VCard, old: &Contact, new: &Contact, photo: Opti
         }
         changed = true;
     }
+    if old.kind != new.kind || old.members != new.members {
+        patch_group(card, new);
+        changed = true;
+    }
     if changed {
         card.component.set(Property::new("REV", &value::format_utc(now)));
     }
@@ -353,6 +424,45 @@ UID:abc-123\r\nEND:VCARD\r\n";
         let (back, _) = contact_from_vcard(&VCard::parse(&out).unwrap());
         assert_eq!(back.phones, new.phones);
         assert_eq!(back.org, new.org);
+    }
+
+    /// F5.1: grupos de iCloud (3.0, `X-ADDRESSBOOKSERVER-*`) y de vCard 4 (`KIND`/`MEMBER`): se
+    /// leen, se editan con la forma de su tarjeta y una tarjeta nueva de grupo sale como en iCloud.
+    #[test]
+    fn groups_apple_and_v4() {
+        let apple = "BEGIN:VCARD\r\nVERSION:3.0\r\nN:Equipo;;;;\r\nFN:Equipo\r\n\
+X-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:abc-123\r\n\
+X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:def-456\r\nUID:grp-1\r\nEND:VCARD\r\n";
+        let mut card = VCard::parse(apple).unwrap();
+        let (old, _) = contact_from_vcard(&card);
+        assert!(old.is_group());
+        assert_eq!(
+            old.members.iter().map(|m| m.uid.as_deref()).collect::<Vec<_>>(),
+            [Some("abc-123"), Some("def-456")]
+        );
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let mut new = old.clone();
+        new.members.remove(0);
+        new.members.push(GroupMember { email: "externo@otro.mx".into(), ..Default::default() });
+        assert!(patch_contact(&mut card, &old, &new, None, now));
+        let out = card.to_vcf();
+        assert!(!out.contains("abc-123") && out.contains("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:def-456"), "{out}");
+        assert!(out.contains("X-ADDRESSBOOKSERVER-MEMBER:mailto:externo@otro.mx"), "{out}");
+        assert!(!out.contains("\nKIND:"), "{out}");
+        assert_eq!(contact_from_vcard(&VCard::parse(&out).unwrap()).0.members, new.members);
+
+        let v4 = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Socios\r\nKIND:group\r\n\
+MEMBER:mailto:ana%40acme.mx\r\nMEMBER:urn:uuid:luis-1\r\nMEMBER:https://ejemplo.mx/x\r\nUID:g2\r\nEND:VCARD\r\n";
+        let (g, _) = contact_from_vcard(&VCard::parse(v4).unwrap());
+        assert!(g.is_group());
+        assert_eq!(g.members.len(), 2, "{:?}", g.members);
+        assert_eq!(g.members[0].email, "ana@acme.mx");
+        let card = new_vcard(&g, None, now).to_vcf();
+        assert!(card.contains("X-ADDRESSBOOKSERVER-KIND:group") && card.contains("urn:uuid:luis-1"), "{card}");
+        // Una persona no lleva nada de esto.
+        let (p, _) = contact_from_vcard(&VCard::parse(APPLE).unwrap());
+        assert!(!p.is_group() && p.members.is_empty());
+        assert!(!new_vcard(&p, None, now).to_vcf().contains("ADDRESSBOOKSERVER"));
     }
 
     #[test]

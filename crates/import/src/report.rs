@@ -210,6 +210,13 @@ pub enum Notice {
         /// Mensajes afectados.
         count: u64,
     },
+    /// Miembros de una lista de distribución sin dirección de correo (de Exchange, sin SMTP).
+    GroupMembersWithoutAddress {
+        /// El grupo.
+        group: String,
+        /// Miembros omitidos.
+        count: u64,
+    },
     /// Elementos de un tipo que se ignora a propósito (p. ej. archivos `.msf` o índices).
     Ignored {
         /// Ruta.
@@ -282,6 +289,15 @@ impl Notice {
                 } else {
                     format!(
                         "{count} mensajes de Apple Mail estaban descargados a medias; sus adjuntos no estaban en el disco."
+                    )
+                }
+            }
+            Self::GroupMembersWithoutAddress { group, count } => {
+                if en {
+                    format!("Group «{group}»: {count} members had no email address (Exchange only) and were left out.")
+                } else {
+                    format!(
+                        "Grupo «{group}»: {count} miembros no tenían dirección de correo (solo de Exchange) y se omitieron."
                     )
                 }
             }

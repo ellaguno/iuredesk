@@ -5,14 +5,15 @@
 
 use chrono::{DateTime, Utc};
 use iuredesk_model::{
-    AccountId, Attendee, CalendarId, Classification, Event, EventId, EventOverride, EventStatus, EventTime, Mailbox,
-    Note, NoteId, OnlineMeeting, Reminder, Task, TaskId, TaskListId, TaskStatus, Transparency,
+    AccountId, AddressBookId, Attendee, BlobHash, CalendarId, Classification, Contact, ContactId, ContactKind, Event,
+    EventId, EventOverride, EventStatus, EventTime, Labeled, Mailbox, Note, NoteId, OnlineMeeting, PostalAddress,
+    Reminder, Task, TaskId, TaskListId, TaskStatus, Transparency,
 };
 use redb::{ReadableTable, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::tables::{EVENTS, NOTES, SYNC_STATE, TASKS};
+use crate::tables::{CONTACTS, EVENTS, NOTES, SYNC_STATE, TASKS};
 use crate::{codec, put_rec};
 
 /// `Task` del esquema 1 (antes de UX-6).
@@ -156,6 +157,68 @@ pub(crate) struct EventV3 {
     pub etag: Option<String>,
     pub updated: Option<DateTime<Utc>>,
     pub online_meeting: Option<OnlineMeeting>,
+}
+
+/// `Contact` del esquema 5 (antes de los grupos, F5.1).
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ContactV5 {
+    pub id: ContactId,
+    pub address_book: AddressBookId,
+    pub uid: String,
+    pub full_name: String,
+    pub given_name: String,
+    pub family_name: String,
+    pub nickname: String,
+    pub emails: Vec<Labeled>,
+    pub phones: Vec<Labeled>,
+    pub org: String,
+    pub title: String,
+    pub addresses: Vec<PostalAddress>,
+    pub notes: String,
+    pub birthday: Option<chrono::NaiveDate>,
+    pub photo: Option<BlobHash>,
+    pub remote_id: Option<String>,
+    pub etag: Option<String>,
+    pub updated: Option<DateTime<Utc>>,
+}
+
+/// 5 → 6 (F5.1): `Contact` gana su tipo (persona o grupo) y los miembros. Todo lo que había son
+/// personas; los grupos que el servidor tenga llegan con la siguiente sincronización completa.
+pub(crate) fn v5_to_v6(tx: &WriteTransaction) -> Result<()> {
+    let mut t = tx.open_table(CONTACTS)?;
+    let mut out = Vec::new();
+    for row in t.iter()? {
+        let (k, v) = row?;
+        if let Ok(o) = codec::decode::<ContactV5>(v.value()) {
+            let new = Contact {
+                id: o.id,
+                address_book: o.address_book,
+                uid: o.uid,
+                full_name: o.full_name,
+                given_name: o.given_name,
+                family_name: o.family_name,
+                nickname: o.nickname,
+                emails: o.emails,
+                phones: o.phones,
+                org: o.org,
+                title: o.title,
+                addresses: o.addresses,
+                notes: o.notes,
+                birthday: o.birthday,
+                photo: o.photo,
+                remote_id: o.remote_id,
+                etag: o.etag,
+                updated: o.updated,
+                kind: ContactKind::Individual,
+                members: Vec::new(),
+            };
+            out.push((k.value(), new));
+        }
+    }
+    for (k, v) in out {
+        put_rec(&mut t, k, &v)?;
+    }
+    Ok(())
 }
 
 /// `Event` del esquema 4 (antes de F2.4).
@@ -521,5 +584,48 @@ mod tests {
         assert_eq!(s.get_event(EventId(1)).unwrap().unwrap().class, Classification::Private);
         let j = s.get_event(EventId(2)).unwrap().unwrap();
         assert_eq!((j.class, j.summary.as_str()), (Classification::Public, "Cita"));
+    }
+
+    /// F5.1: un almacén del esquema 5 se abre con los contactos como personas, sin perder nada.
+    #[test]
+    fn migrates_contacts_to_v6() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = ContactV5 {
+            id: ContactId(7),
+            address_book: AddressBookId(2),
+            uid: "ana-1".into(),
+            full_name: "Ana Pérez".into(),
+            given_name: "Ana".into(),
+            family_name: "Pérez".into(),
+            nickname: String::new(),
+            emails: vec![Labeled::new("work", "ana@acme.mx")],
+            phones: vec![],
+            org: "ACME".into(),
+            title: String::new(),
+            addresses: vec![],
+            notes: "nota".into(),
+            birthday: None,
+            photo: None,
+            remote_id: Some("/card/ana.vcf".into()),
+            etag: Some("e1".into()),
+            updated: None,
+        };
+        {
+            let s = Store::open(dir.path()).unwrap();
+            let tx = s.db.begin_write().unwrap();
+            {
+                let mut t = tx.open_table(CONTACTS).unwrap();
+                put_rec(&mut t, 7, &old).unwrap();
+                let mut meta = tx.open_table(crate::tables::META).unwrap();
+                meta.insert(crate::META_SCHEMA, 5u32.to_le_bytes().as_slice()).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let s = Store::open(dir.path()).unwrap();
+        let c = s.get_contact(ContactId(7)).unwrap().unwrap();
+        assert_eq!((c.full_name.as_str(), c.org.as_str(), c.notes.as_str()), ("Ana Pérez", "ACME", "nota"));
+        assert_eq!(c.etag.as_deref(), Some("e1"));
+        assert_eq!(c.kind, ContactKind::Individual);
+        assert!(c.members.is_empty());
     }
 }

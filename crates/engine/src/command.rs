@@ -335,6 +335,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         Group::App,
         "contact add person nuevo contacto persona",
     ),
+    // F5.1: grupos de contactos (listas de distribución).
+    c(
+        "contacts.new_group",
+        "New contact group",
+        "Nuevo grupo de contactos",
+        "contacts",
+        Group::App,
+        "group list distribution grupo lista distribución contactos",
+    ),
     c(
         "contacts.edit",
         "Edit contact…",

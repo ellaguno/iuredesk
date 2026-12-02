@@ -216,6 +216,7 @@ pub fn command(app: &mut DeskApp, ctx: &Context, id: &str) {
             None => app.notice(iuredesk_engine::Notice::info("Select a task first.", "Primero elige una tarea.")),
         },
         "contacts.new" => crate::contact_editor::open_new(app),
+        "contacts.new_group" => crate::contact_editor::open_new_group(app),
         "contacts.edit" => match app.session.contact_selection() {
             [id] => {
                 let id = *id;

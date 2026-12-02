@@ -142,6 +142,10 @@ impl Ews {
     pub(crate) async fn push_contact(&self, ctx: &Ctx, id: ContactId) -> Result<()> {
         let store = &ctx.store;
         let Some(local) = store.get_contact(id)? else { return Ok(()) };
+        // F5.1: los grupos de contactos se quedan en este equipo (aquí no hay dónde guardarlos).
+        if local.is_group() {
+            return Ok(());
+        }
         let r = PimRef::Contact(id);
         let saved = raw_json(store, r);
         let result = match &saved {

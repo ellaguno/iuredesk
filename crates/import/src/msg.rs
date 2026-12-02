@@ -200,6 +200,18 @@ impl Reader<'_> {
                 0x001F => self.stream(&path, max).map(|b| Prop::Str(utf16(&b))),
                 0x001E => self.stream(&path, max).map(|b| Prop::Str(crate::pst::text8(&b))),
                 0x0102 => self.stream(&path, max).map(Prop::Bin),
+                0x1102 => {
+                    // Binarios multivalor: en el flujo de longitudes, 8 bytes por valor.
+                    let lens = self.stream(&path, 64 * 1024).unwrap_or_default();
+                    let n = (lens.len() / 8).min(iuredesk_model::MAX_GROUP_MEMBERS);
+                    let mut v = Vec::new();
+                    for i in 0..n {
+                        if let Some(b) = self.stream(&format!("{path}-{i:08X}"), 64 * 1024) {
+                            v.push(b);
+                        }
+                    }
+                    Some(Prop::Bins(v))
+                }
                 0x101F | 0x101E => {
                     let lens = self.stream(&path, 64 * 1024).unwrap_or_default();
                     let n = (lens.len() / 4).min(MAX_MULTI);
@@ -383,10 +395,15 @@ pub(crate) fn import_msg_files(sink: &mut Sink<'_>, files: &[PathBuf], target: &
             let (c, photo) = map::contact(&item);
             sink.contact(account, &list, c, photo)?;
         } else if class.starts_with("ipm.distlist") {
-            sink.skip(
-                loc(),
-                SkipReason::Unsupported { what: sink.opts.text("distribution list", "lista de distribución").into() },
-            );
+            // F5.1: la lista pasa a ser un grupo de contactos.
+            let (g, dropped) = map::dist_list(&item);
+            if dropped > 0 {
+                sink.notice(crate::report::Notice::GroupMembersWithoutAddress {
+                    group: g.full_name.clone(),
+                    count: dropped as u64,
+                });
+            }
+            sink.contact(account, &list, g, None)?;
         } else if class.starts_with("ipm.appointment") {
             sink.event(account, &list, map::event(&item, tz).0)?;
         } else if class.starts_with("ipm.task") && !class.starts_with("ipm.taskrequest") {

@@ -1372,6 +1372,8 @@ impl Session {
                 Ok(Outcome::Assist("contacts.new".into()))
             }
             "contacts.edit" => Ok(Outcome::Assist("contacts.edit".into())),
+            // F5.1: grupo nuevo (lista de distribución); el editor lo abre la UI.
+            "contacts.new_group" => Ok(Outcome::Assist("contacts.new_group".into())),
             // «Nuevo» en Notas es una nota.
             "mail.new" | "notes.new" if self.module == Module::Notes || base == "notes.new" => {
                 let folder = self.notes_folder_view().to_string();

@@ -3,11 +3,15 @@
 //! nombre, apellidos, «mostrar como», apodo, empresa, cargo, correos, teléfonos, direcciones,
 //! cumpleaños y notas. Guarda local primero por `pim-sync`, con deshacer; el motor valida y limpia
 //! (`clean_contact`). Ctrl+Intro guarda; Esc cierra.
+//! F5.1: un grupo (lista de distribución, `contacts.new_group`) se edita aquí mismo: nombre,
+//! miembros (contactos de la libreta o direcciones sueltas) y notas.
 
 use chrono::NaiveDate;
 use egui::{Align, Context, Layout, RichText, Ui, vec2};
 use iuredesk_engine::Notice;
-use iuredesk_model::{AddressBook, AddressBookId, Contact, ContactId, Labeled, PostalAddress};
+use iuredesk_model::{
+    AddressBook, AddressBookId, Contact, ContactId, ContactKind, GroupMember, Labeled, PostalAddress,
+};
 use iurefficient_ui::{Icon, icons, pick, primary_button, theme};
 
 use crate::app::DeskApp;
@@ -45,6 +49,11 @@ pub(crate) struct ContactEditor {
     notes: String,
     book: AddressBookId,
     focused: bool,
+    /// F5.1: miembros del grupo (con nombre y dirección al día), lo escrito para agregar uno y si
+    /// se pidió agregarlo (lo resuelve el motor fuera del dibujo).
+    members: Vec<GroupMember>,
+    member_input: String,
+    want_add: bool,
 }
 
 impl ContactEditor {
@@ -77,9 +86,16 @@ impl ContactEditor {
             birthday_text: c.birthday.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
             notes: c.notes.clone(),
             book: c.address_book,
+            members: c.members.clone(),
+            member_input: String::new(),
+            want_add: false,
             original: c,
             focused: false,
         }
+    }
+
+    fn is_group(&self) -> bool {
+        self.original.is_group()
     }
 
     fn is_new(&self) -> bool {
@@ -113,6 +129,11 @@ impl ContactEditor {
         c.notes = self.notes.clone();
         c.birthday = self.birthday().unwrap_or(self.original.birthday);
         c.address_book = self.book;
+        if self.is_group() {
+            c.kind = ContactKind::Group;
+            c.members = self.members.clone();
+            c.full_name = self.display.clone().unwrap_or_default();
+        }
         c
     }
 }
@@ -130,7 +151,12 @@ pub(crate) fn open(app: &mut DeskApp, id: ContactId) {
         )),
         b => {
             let books = b.into_iter().collect();
-            app.pim.contact_editor = Some(ContactEditor::new(c, books));
+            let mut e = ContactEditor::new(c, books);
+            if e.is_group() {
+                e.members = app.session.group_members(&e.original);
+                e.display = Some(e.original.full_name.clone());
+            }
+            app.pim.contact_editor = Some(e);
         }
     }
 }
@@ -141,6 +167,19 @@ pub(crate) fn open_new(app: &mut DeskApp) {
     let books = app.session.writable_address_books();
     let c = Contact { address_book: books.first().map(|b| b.id).unwrap_or_default(), ..Default::default() };
     app.pim.contact_editor = Some(ContactEditor::new(c, books));
+}
+
+/// F5.1: el editor vacío para un grupo nuevo.
+pub(crate) fn open_new_group(app: &mut DeskApp) {
+    let books = app.session.writable_address_books();
+    let c = Contact {
+        address_book: books.first().map(|b| b.id).unwrap_or_default(),
+        kind: ContactKind::Group,
+        ..Default::default()
+    };
+    let mut e = ContactEditor::new(c, books);
+    e.display = Some(String::new());
+    app.pim.contact_editor = Some(e);
 }
 
 /// UX-24: el editor de un contacto nuevo con el nombre y el correo de alguien que escribió
@@ -250,24 +289,9 @@ fn addresses(ui: &mut Ui, items: &mut Vec<PostalAddress>) {
     }
 }
 
-fn body(ui: &mut Ui, e: &mut ContactEditor) {
+/// Libreta donde queda lo nuevo (si hay varias).
+fn book_picker(ui: &mut Ui, e: &mut ContactEditor) {
     let c = theme::colors(ui);
-    ui.spacing_mut().item_spacing.y = 6.0;
-    let r = field(ui, pick("First name", "Nombre"), &mut e.given, "");
-    if !e.focused {
-        e.focused = true;
-        r.request_focus();
-    }
-    field(ui, pick("Last name", "Apellidos"), &mut e.family, "");
-    let auto = e.auto_name();
-    let mut shown = e.display.clone().unwrap_or_else(|| auto.clone());
-    let r = field(ui, pick("Display as", "Mostrar como"), &mut shown, pick("Name and last name", "Nombre y apellidos"));
-    if r.changed() {
-        e.display = (shown.trim() != auto && !shown.trim().is_empty()).then_some(shown);
-    }
-    field(ui, pick("Nickname", "Apodo"), &mut e.nickname, "");
-    field(ui, pick("Company", "Empresa"), &mut e.org, "");
-    field(ui, pick("Job title", "Cargo"), &mut e.title, "");
     if e.is_new() && e.books.len() > 1 {
         ui.horizontal(|ui| {
             ui.add_sized(
@@ -285,6 +309,86 @@ fn body(ui: &mut Ui, e: &mut ContactEditor) {
             crate::widgets::named(&combo.response, egui::Role::ComboBox, pick("Address book", "Libreta"));
         });
     }
+}
+
+/// F5.1: el cuerpo del editor de un grupo.
+fn group_body(ui: &mut Ui, e: &mut ContactEditor) {
+    let c = theme::colors(ui);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let mut name = e.display.clone().unwrap_or_default();
+    let r = field(ui, pick("Group name", "Nombre del grupo"), &mut name, pick("Case team", "Equipo del caso"));
+    e.display = Some(name);
+    if !e.focused {
+        e.focused = true;
+        r.request_focus();
+    }
+    book_picker(ui, e);
+    ui.add_space(6.0);
+    crate::widgets::hairline(ui);
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(format!("{} ({})", pick("Members", "Miembros"), e.members.len())).color(c.text_muted).strong(),
+    );
+    let mut remove = None;
+    for (i, m) in e.members.iter().enumerate() {
+        ui.horizontal(|ui| {
+            small_icon(ui, if m.uid.is_some() { Icon::Person } else { Icon::Mail });
+            let text = match (m.name.trim(), m.email.trim()) {
+                ("", "") => pick("(contact without email)", "(contacto sin correo)").to_string(),
+                ("", e) => e.to_string(),
+                (n, "") => n.to_string(),
+                (n, e) => format!("{n}  <{e}>"),
+            };
+            ui.label(RichText::new(text).color(c.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icons::icon_button(ui, Icon::Close, pick("Remove from group", "Quitar del grupo"), true).clicked() {
+                    remove = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = remove
+        && i < e.members.len()
+    {
+        e.members.remove(i);
+    }
+    ui.horizontal(|ui| {
+        let hint = pick("Contact name or email address", "Nombre de un contacto o dirección de correo");
+        let r = ui.add(egui::TextEdit::singleline(&mut e.member_input).hint_text(hint).desired_width(300.0));
+        crate::widgets::text_label(&r, hint);
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if (ui.button(pick("Add", "Agregar")).clicked() || enter) && !e.member_input.trim().is_empty() {
+            e.want_add = true;
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(RichText::new(pick("Notes", "Notas")).color(c.text_muted));
+    let n = ui.add(egui::TextEdit::multiline(&mut e.notes).desired_rows(3).desired_width(f32::INFINITY));
+    crate::widgets::text_label(&n, pick("Group notes", "Notas del grupo"));
+}
+
+fn body(ui: &mut Ui, e: &mut ContactEditor) {
+    if e.is_group() {
+        return group_body(ui, e);
+    }
+    let c = theme::colors(ui);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let r = field(ui, pick("First name", "Nombre"), &mut e.given, "");
+    if !e.focused {
+        e.focused = true;
+        r.request_focus();
+    }
+    field(ui, pick("Last name", "Apellidos"), &mut e.family, "");
+    let auto = e.auto_name();
+    let mut shown = e.display.clone().unwrap_or_else(|| auto.clone());
+    let r = field(ui, pick("Display as", "Mostrar como"), &mut shown, pick("Name and last name", "Nombre y apellidos"));
+    if r.changed() {
+        e.display = (shown.trim() != auto && !shown.trim().is_empty()).then_some(shown);
+    }
+    field(ui, pick("Nickname", "Apodo"), &mut e.nickname, "");
+    field(ui, pick("Company", "Empresa"), &mut e.org, "");
+    field(ui, pick("Job title", "Cargo"), &mut e.title, "");
+    book_picker(ui, e);
     ui.add_space(6.0);
     crate::widgets::hairline(ui);
     ui.add_space(4.0);
@@ -320,7 +424,12 @@ pub(crate) fn show(app: &mut DeskApp, ctx: &Context) {
     let Some(mut e) = app.pim.contact_editor.take() else { return };
     let mut open = true;
     let mut action: Option<&'static str> = None;
-    let title = if e.is_new() { pick("New contact", "Nuevo contacto") } else { pick("Contact", "Contacto") };
+    let title = match (e.is_group(), e.is_new()) {
+        (true, true) => pick("New group", "Nuevo grupo"),
+        (true, false) => pick("Group", "Grupo"),
+        (false, true) => pick("New contact", "Nuevo contacto"),
+        (false, false) => pick("Contact", "Contacto"),
+    };
     egui::Window::new(title)
         .id(egui::Id::unique("contact-editor"))
         .open(&mut open)
@@ -360,6 +469,26 @@ pub(crate) fn show(app: &mut DeskApp, ctx: &Context) {
         });
     if !open {
         action = Some("cancel");
+    }
+    // F5.1: agregar un miembro (contacto de la libreta o dirección).
+    if e.want_add {
+        e.want_add = false;
+        match app.session.group_member_from(e.book, &e.member_input) {
+            Some(m) => {
+                let dup = e.members.iter().any(|o| match (&o.uid, &m.uid) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => !m.email.is_empty() && o.email.eq_ignore_ascii_case(&m.email),
+                });
+                if !dup {
+                    e.members.push(m);
+                }
+                e.member_input.clear();
+            }
+            None => app.notice(Notice::info(
+                "Write an email address, or the name of a contact in this address book.",
+                "Escribe una dirección de correo o el nombre de un contacto de esta libreta.",
+            )),
+        }
     }
     match action {
         Some("cancel") => {}

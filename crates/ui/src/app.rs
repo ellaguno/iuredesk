@@ -689,6 +689,44 @@ impl DeskApp {
         }
     }
 
+    /// F5.1: un grupo de ejemplo con los tres primeros contactos con correo, a la vista en
+    /// Contactos y, con `edit`, en su editor (capturas).
+    pub fn demo_contact_group(&mut self, edit: bool) {
+        self.session.module = iuredesk_engine::Module::Contacts;
+        let people: Vec<iuredesk_model::Contact> = self
+            .session
+            .contacts()
+            .iter()
+            .filter(|c| !c.is_group() && c.primary_email().is_some())
+            .take(3)
+            .cloned()
+            .collect();
+        let Some(book) = people.first().map(|c| c.address_book) else { return };
+        let mut members: Vec<iuredesk_model::GroupMember> = people
+            .iter()
+            .filter_map(|c| self.session.group_member_from(book, c.primary_email().unwrap_or("")))
+            .collect();
+        members.push(iuredesk_model::GroupMember {
+            uid: None,
+            name: "Despacho Ruiz".into(),
+            email: "contacto@despachoruiz.example.com".into(),
+        });
+        let group = iuredesk_model::Contact {
+            address_book: book,
+            kind: iuredesk_model::ContactKind::Group,
+            full_name: "Equipo del caso 241/2026".into(),
+            members,
+            ..Default::default()
+        };
+        let _ = self.session.save_contact_edit(group);
+        if let Some(id) = self.session.contacts().iter().find(|c| c.is_group()).map(|c| c.id) {
+            self.pim.reveal_contact = Some(id);
+            if edit {
+                crate::contact_editor::open(self, id);
+            }
+        }
+    }
+
     /// UX-6: abre el editor de una tarea (capturas).
     pub fn demo_task_editor(&mut self, id: iuredesk_model::TaskId) {
         self.session.module = iuredesk_engine::Module::Tasks;
