@@ -156,6 +156,18 @@ jobs:
           else
             echo "::warning::Sin ASC_KEY_ID/ASC_ISSUER_ID/ASC_PRIVATE_KEY: se firma pero no se notariza (Gatekeeper lo bloqueará)."
           fi
+      # appimagetool (versión «continuous» desde 2026-11) rechaza un AppRun que no sea 0755, y
+      # cargo-packager 0.11.8 lo descarga a su caché en 0764 y lo copia (queda 0744). Se deja ya
+      # en la caché con 0755: cargo-packager no lo vuelve a bajar y la copia conserva el modo.
+      - name: AppRun ejecutable para todos (AppImage)
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/AppRun-x86_64" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 0755 "$dir/AppRun-x86_64"
       - name: Paquetes
         shell: bash
         env:
