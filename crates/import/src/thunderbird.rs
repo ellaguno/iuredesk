@@ -1,15 +1,16 @@
 //! Thunderbird: perfiles (`profiles.ini`), cuentas (`prefs.js`), carpetas mbox o Maildir
 //! (`Carpeta`, `Carpeta.msf` ignorado, `Carpeta.sbd/` con las subcarpetas) y libretas
-//! (`abook.sqlite`, `history.sqlite`, leídas con el lector propio de [`crate::sqlite`]).
+//! (`abook.sqlite`, `history.sqlite`, leídas con el lector propio de [`crate::sqlite`]; las
+//! antiguas `.mab` con [`crate::mork`]; sus listas de correo pasan a ser grupos).
 //!
-//! El calendario local de Thunderbird (`calendar-data/local.sqlite`) guarda los eventos en tablas
-//! propias, no en iCalendar: se pide exportarlo a `.ics` (aviso en el informe).
+//! El calendario local (`calendar-data/local.sqlite`) se rearma desde sus tablas
+//! ([`crate::tb_calendar`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
-use iuredesk_model::{Contact, Labeled, PostalAddress};
+use iuredesk_model::{Contact, ContactKind, GroupMember, Labeled, PostalAddress};
 
 use crate::checkpoint::unit_key;
 use crate::error::Result;
@@ -234,9 +235,34 @@ pub(crate) fn import_profile(sink: &mut Sink<'_>, profile: &Path) -> Result<()> 
     import_address_books(sink, profile, &suffix)?;
     let cal = profile.join("calendar-data").join("local.sqlite");
     if cal.is_file() {
-        sink.notice(Notice::ThunderbirdCalendarNeedsExport { path: cal });
+        import_calendar(sink, &cal, &suffix)?;
     }
     Ok(())
+}
+
+/// Importa el calendario local de un perfil (o un `local.sqlite` suelto), con los nombres de
+/// los calendarios del `prefs.js` de al lado si lo hay.
+pub(crate) fn import_calendar(sink: &mut Sink<'_>, cal: &Path, suffix: &str) -> Result<()> {
+    let key = unit_key("tbcal", cal);
+    if sink.checkpoint.is_done(&key) {
+        sink.report.resumed = true;
+        return Ok(());
+    }
+    let prefs = cal
+        .parent()
+        .and_then(Path::parent)
+        .map(|p| p.join("prefs.js"))
+        .and_then(|p| crate::util::read_bounded(&p, MAX_CONFIG).ok())
+        .map(|b| parse_prefs(&String::from_utf8_lossy(&b)))
+        .unwrap_or_default();
+    let names: HashMap<String, String> =
+        crate::tb_calendar::calendar_names(&prefs).into_iter().map(|(k, v)| (k, format!("{v}{suffix}"))).collect();
+    let acct = sink.account(&format!("Thunderbird{suffix}"), "")?;
+    let fallback = format!("{}{suffix}", sink.opts.text("Thunderbird calendar", "Calendario de Thunderbird"));
+    crate::tb_calendar::import_local_calendar(sink, cal, acct, &names, &fallback)?;
+    sink.advance(std::fs::metadata(cal).map(|m| m.len()).unwrap_or(0));
+    sink.checkpoint.stage_done(key);
+    sink.flush()
 }
 
 /// ¿Parece una carpeta mbox de Thunderbird?
@@ -317,30 +343,27 @@ fn import_address_books(sink: &mut Sink<'_>, profile: &Path, suffix: &str) -> Re
     let names = book_names(profile);
     for f in files_in(profile) {
         let name = file_name(&f);
-        if name.ends_with(".mab") {
-            sink.notice(Notice::Ignored {
-                path: f.clone(),
-                what: sink
-                    .opts
-                    .text(
-                        "old address book format: open it once in a recent Thunderbird, or export it as vCard",
-                        "formato antiguo de libreta: ábrela una vez en un Thunderbird reciente o expórtala como vCard",
-                    )
-                    .into(),
-            });
+        let mab = name.ends_with(".mab");
+        if !mab && !(name.ends_with(".sqlite") && (name.starts_with("abook") || name == "history.sqlite")) {
             continue;
         }
-        if !(name.ends_with(".sqlite") && (name.starts_with("abook") || name == "history.sqlite")) {
+        // Un perfil migrado guarda la `.mab` vieja junto a la `.sqlite` nueva: solo la nueva.
+        if mab && f.with_extension("sqlite").is_file() {
             continue;
         }
+        let stem = name.trim_end_matches(".sqlite").trim_end_matches(".mab");
         let book = match names.get(&name) {
             Some(d) if !d.starts_with("chrome://") => d.clone(),
-            _ if name == "history.sqlite" => sink.opts.text("Collected Addresses", "Direcciones recopiladas").into(),
-            _ if name == "abook.sqlite" => sink.opts.text("Personal Address Book", "Libreta personal").into(),
-            _ => name.trim_end_matches(".sqlite").to_string(),
+            _ if stem == "history" => sink.opts.text("Collected Addresses", "Direcciones recopiladas").into(),
+            _ if stem == "abook" => sink.opts.text("Personal Address Book", "Libreta personal").into(),
+            _ => stem.to_string(),
         };
         let account = (format!("Thunderbird{suffix}"), String::new());
-        import_abook(sink, &f, &account, &format!("{book}{suffix}"))?;
+        if mab {
+            import_mab(sink, &f, &account, &format!("{book}{suffix}"))?;
+        } else {
+            import_abook(sink, &f, &account, &format!("{book}{suffix}"))?;
+        }
     }
     Ok(())
 }
@@ -385,14 +408,134 @@ pub(crate) fn import_abook(sink: &mut Sink<'_>, path: &Path, account: &(String, 
         }
     }
     let acct = sink.account(&account.0, &account.1)?;
+    // Tarjeta → (UID, nombre, correo) para los miembros de las listas.
+    let mut by_card: HashMap<String, (String, String, String)> = HashMap::new();
     for card in order {
         let Some(props) = cards.remove(&card) else { continue };
         let (contact, photo) = contact_from_tb(&card, &props);
+        by_card.insert(
+            card.clone(),
+            (contact.uid.clone(), contact.full_name.clone(), contact.primary_email().unwrap_or("").to_string()),
+        );
         sink.contact(acct, book, contact, photo)?;
+    }
+    // F5.1: las listas de correo de la libreta, como grupos.
+    for g in tb_lists(&db, &by_card) {
+        sink.contact(acct, book, g, None)?;
     }
     sink.advance(size);
     sink.checkpoint.stage_done(key);
     sink.flush()
+}
+
+/// Importa una libreta antigua `.mab` (Mork, Thunderbird ≤ 68): tarjetas y listas.
+pub(crate) fn import_mab(sink: &mut Sink<'_>, path: &Path, account: &(String, String), book: &str) -> Result<()> {
+    let key = unit_key("mab", path);
+    if sink.checkpoint.is_done(&key) {
+        sink.report.resumed = true;
+        return Ok(());
+    }
+    sink.set_current(book.to_string());
+    let data = match crate::util::read_bounded(path, sink.opts.max_message_bytes) {
+        Ok(d) => d,
+        Err(crate::util::ReadError::TooLarge(size)) => {
+            sink.skip(path.display().to_string(), SkipReason::TooLarge { size, max: sink.opts.max_message_bytes });
+            return Ok(());
+        }
+        Err(crate::util::ReadError::Io(detail)) => {
+            sink.skip(path.display().to_string(), SkipReason::Io { detail });
+            return Ok(());
+        }
+    };
+    if !crate::mork::is_mork(&data) {
+        sink.skip(path.display().to_string(), SkipReason::Malformed { detail: "no es una libreta Mork".into() });
+        return Ok(());
+    }
+    let rows = crate::mork::parse(&data);
+    let acct = sink.account(&account.0, &account.1)?;
+    let mut by_card: HashMap<String, (String, String, String)> = HashMap::new();
+    for r in rows.iter().filter(|r| !r.is_list()) {
+        // Filas sin datos de contacto (metadatos de la libreta) se saltan.
+        if !["DisplayName", "FirstName", "LastName", "PrimaryEmail", "SecondEmail", "Company"]
+            .iter()
+            .any(|k| r.cells.get(*k).is_some_and(|v| !v.trim().is_empty()))
+        {
+            continue;
+        }
+        let (contact, _) = contact_from_tb(&format!("mab-{}", r.id), &r.cells);
+        by_card.insert(
+            r.id.clone(),
+            (contact.uid.clone(), contact.full_name.clone(), contact.primary_email().unwrap_or("").to_string()),
+        );
+        sink.contact(acct, book, contact, None)?;
+    }
+    for r in rows.iter().filter(|r| r.is_list()) {
+        let name = r.cells.get("ListName").map(|s| s.trim().to_string()).unwrap_or_default();
+        let mut members = Vec::new();
+        for n in 1..=iuredesk_model::MAX_GROUP_MEMBERS {
+            let Some(card) = r.cells.get(&format!("Address{n}")) else { break };
+            if let Some((uid, cname, mail)) = by_card.get(&card.trim().to_ascii_lowercase()) {
+                members.push(GroupMember { uid: Some(uid.clone()), name: cname.clone(), email: mail.clone() });
+            }
+        }
+        sink.contact(
+            acct,
+            book,
+            Contact {
+                uid: format!("mab-list-{}", r.id),
+                full_name: if name.is_empty() { format!("Lista {}", r.id) } else { name },
+                notes: r.cells.get("ListDescription").map(|s| s.trim().to_string()).unwrap_or_default(),
+                kind: ContactKind::Group,
+                members,
+                ..Default::default()
+            },
+            None,
+        )?;
+    }
+    sink.advance(data.len() as u64);
+    sink.checkpoint.stage_done(key);
+    sink.flush()
+}
+
+/// Listas de correo de una libreta (`lists` + `list_cards`) como grupos cuyos miembros son las
+/// tarjetas (por su `UID`, con nombre y correo de respaldo).
+fn tb_lists(db: &SqliteDb, by_card: &HashMap<String, (String, String, String)>) -> Vec<Contact> {
+    let Ok((lcols, lists)) = db.rows("lists", 100_000) else { return Vec::new() };
+    let col = |cols: &[String], n: &str| cols.iter().position(|c| c.eq_ignore_ascii_case(n));
+    let (Some(uid_i), Some(name_i)) = (col(&lcols, "uid"), col(&lcols, "name")) else { return Vec::new() };
+    let desc_i = col(&lcols, "description");
+    let (mcols, links) = db.rows("list_cards", 2_000_000).unwrap_or_default();
+    let (list_i, card_i) = (col(&mcols, "list"), col(&mcols, "card"));
+    let mut out = Vec::new();
+    for l in lists {
+        let text = |i: Option<usize>| i.and_then(|i| l.get(i)).and_then(|v| v.as_text()).unwrap_or_default();
+        let (uid, name) = (text(Some(uid_i)), text(Some(name_i)));
+        if uid.is_empty() {
+            continue;
+        }
+        let mut members = Vec::new();
+        for m in &links {
+            let at = |i: Option<usize>| i.and_then(|i| m.get(i)).and_then(|v| v.as_text()).unwrap_or_default();
+            if at(list_i) != uid {
+                continue;
+            }
+            if let Some((cuid, cname, cmail)) = by_card.get(&at(card_i)) {
+                members.push(GroupMember { uid: Some(cuid.clone()), name: cname.clone(), email: cmail.clone() });
+            }
+            if members.len() >= iuredesk_model::MAX_GROUP_MEMBERS {
+                break;
+            }
+        }
+        out.push(Contact {
+            uid: format!("tb-list-{uid}"),
+            full_name: if name.trim().is_empty() { uid.clone() } else { name.trim().to_string() },
+            notes: text(desc_i).trim().to_string(),
+            kind: ContactKind::Group,
+            members,
+            ..Default::default()
+        });
+    }
+    out
 }
 
 /// Contacto a partir de las propiedades de Thunderbird: la vCard completa (`_vCard`, versión 102+)

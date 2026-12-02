@@ -20,6 +20,8 @@ pub enum SourceKind {
     ThunderbirdProfile,
     /// Libreta de Thunderbird (`abook.sqlite`, `history.sqlite`).
     ThunderbirdAddressBook,
+    /// Calendario local de Thunderbird (`calendar-data/local.sqlite`).
+    ThunderbirdCalendar,
     /// Apple Mail (`~/Library/Mail` o una carpeta `V*`).
     AppleMail,
     /// Buzón de Apple Mail (`Nombre.mbox/`, con `.emlx` o exportado con `mbox` dentro).
@@ -52,6 +54,8 @@ impl SourceKind {
             (Self::Thunderbird | Self::ThunderbirdProfile, _) => "Thunderbird",
             (Self::ThunderbirdAddressBook, true) => "Thunderbird address book",
             (Self::ThunderbirdAddressBook, false) => "Libreta de Thunderbird",
+            (Self::ThunderbirdCalendar, true) => "Thunderbird calendar",
+            (Self::ThunderbirdCalendar, false) => "Calendario de Thunderbird",
             (Self::AppleMail, _) => "Apple Mail",
             (Self::AppleMailbox, true) => "Apple Mail mailbox",
             (Self::AppleMailbox, false) => "Buzón de Apple Mail",

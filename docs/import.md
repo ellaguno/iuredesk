@@ -12,7 +12,7 @@ cargo run -p iuredesk-import --example import -- --detect
 
 | Origen | Qué se lee | Notas |
 |---|---|---|
-| Thunderbird | `profiles.ini` (Linux `~/.thunderbird`, snap, Flatpak; macOS `~/Library/Thunderbird`; Windows `%APPDATA%\Thunderbird`), `prefs.js` (cuentas, nombres, correo de la identidad, nombres de libretas), carpetas mbox (`X`, `X.sbd/`; `.msf` ignorado) o Maildir, `abook*.sqlite`/`history.sqlite` | `X-Mozilla-Status`/`Status2`/`Keys` → banderas y palabras clave; los expurgados sin compactar se omiten. `ImapMail` es una caché sin conexión: se importa y se avisa. Calendario local (`calendar-data/local.sqlite`): aviso para exportar a `.ics`. `.mab` (formato antiguo): aviso. RSS/NNTP: se ignoran con aviso. |
+| Thunderbird | `profiles.ini` (Linux `~/.thunderbird`, snap, Flatpak; macOS `~/Library/Thunderbird`; Windows `%APPDATA%\Thunderbird`), `prefs.js` (cuentas, nombres, correo de la identidad, nombres de libretas), carpetas mbox (`X`, `X.sbd/`; `.msf` ignorado) o Maildir, `abook*.sqlite`/`history.sqlite`, libretas antiguas `.mab` (Mork), calendario `calendar-data/local.sqlite` | `X-Mozilla-Status`/`Status2`/`Keys` → banderas y palabras clave; los expurgados sin compactar se omiten. `ImapMail` es una caché sin conexión: se importa y se avisa. Calendario local (`calendar-data/local.sqlite`): eventos y tareas desde sus tablas (zona, repetición y repeticiones cambiadas, asistentes, alarmas), con el nombre de cada calendario de `prefs.js`. Listas de correo (de `.sqlite` y `.mab`) → grupos de contactos. En un perfil migrado con `.mab` y `.sqlite`, solo la `.sqlite`. RSS/NNTP: se ignoran con aviso. |
 | Apple Mail | `~/Library/Mail/V<n>` más reciente; `Buzón.mbox/…/Messages/*.emlx`, paquetes anidados, `Buzón.mbox/mbox` exportado | Banderas y fecha del plist. `.partial.emlx`: se reinsertan los adjuntos de `Attachments/<id>/<parte>/`; si faltan, aviso. Contactos/Calendario: `.vcf`/`.ics` exportados. |
 | Outlook | `.pst` Unicode y ANSI | Correo con carpetas, adjuntos, mensajes incrustados, banderas (leído, borrador, marcado, respondido, reenviado) y categorías; cabeceras de transporte originales si están; cuerpo HTML con su código de página, texto o RTF (LZFu). Contactos (correos, teléfonos, direcciones, foto), citas (zona de Windows → IANA, día completo, asistentes, recordatorio, repetición → `RRULE`/`EXDATE`), tareas, notas. Listas de distribución → grupos de contactos (los miembros de Exchange sin dirección SMTP se avisan). Diario: omitido con motivo. Repeticiones movidas o editadas una a una: apariciones cambiadas de la serie (hora, asunto, lugar, disponibilidad y su texto); solo las ilegibles se avisan. |
 | Outlook `.msg` | Mensajes sueltos ([MS-OXMSG]) | Lo mismo que un elemento del PST, uno por archivo: correo (con destinatarios, adjuntos, mensajes incrustados y categorías) a la carpeta del archivo; contactos, citas, tareas y notas a su sitio. También se abren sin importar (doble clic / «Abrir con»). |
@@ -53,6 +53,13 @@ cargo run -p iuredesk-import --example import -- --detect
   (hay escritores que las omiten). Todo el archivo en memoria con el tope de mensaje; topes de
   destinatarios, adjuntos, anidamiento y flujos; el lector corre en `catch_unwind`. Pruebas con
   `.msg` generados por el escritor de `cfb` y prueba de propiedades con bytes cambiados.
+- **Mork (`.mab`):** lector propio (`src/mork.rs`): diccionarios de columnas y átomos, tablas,
+  filas con ámbito (tarjetas y listas), actualizaciones y grupos de transacción, escapes `\` y
+  `$XX`; topes de filas, celdas y valores; prueba de propiedades con texto hostil.
+- **Calendario de Thunderbird:** `src/tb_calendar.rs` rearma `VEVENT`/`VTODO` desde
+  `cal_events`/`cal_todos` y sus tablas de propiedades, repetición, asistentes y alarmas
+  (`PRTime` + zona IANA, `UTC` o `floating`) y los pasa por el mismo camino que un `.ics`; la base
+  de prueba `tb_local.sqlite` la genera `make_sqlite.py`.
 - **SQLite de Thunderbird:** lector propio de solo lectura (`src/sqlite.rs`, ~500 líneas): árbol B de
   tablas, desbordamiento, registros, UTF-8/16 y WAL (tramas válidas hasta la última confirmación).
   Los lectores puros de crates.io eran jóvenes y con `unwrap` sobre datos del archivo; SQLite en C
@@ -67,7 +74,6 @@ cargo run -p iuredesk-import --example import -- --detect
 
 - Adjuntos de más de 128 MiB y mensajes gigantes: hoy se omiten (el almacén de blobs recibe el
   mensaje entero, sin flujo por partes).
-- Diario de Outlook; listas de correo de Thunderbird; en las repeticiones cambiadas de Outlook, los asistentes y recordatorios propios de cada una (se heredan de la serie).
+- Diario de Outlook; en las repeticiones cambiadas de Outlook, los asistentes y recordatorios propios de cada una (se heredan de la serie).
 - OST modernos (bloques comprimidos de 4 KiB).
-- Calendario local de Thunderbird sin exportar (`local.sqlite`), libretas `.mab` (Mork).
 - Comando del motor/UI (asistente de migración) que llame a `find_installed` + `Importer`.

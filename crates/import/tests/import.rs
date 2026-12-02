@@ -97,8 +97,9 @@ fn thunderbird_profile_mbox_tree_flags_books_and_resume() {
     let r = run(&store, std::slice::from_ref(&root));
     assert_eq!(r.counts.messages, 4, "{r:?}");
     assert_eq!(r.skipped_by_reason.get("deleted_in_source"), Some(&1));
-    assert_eq!(r.counts.contacts, 121);
-    assert!(r.notices.iter().any(|n| matches!(n, Notice::ThunderbirdCalendarNeedsExport { .. })));
+    assert_eq!(r.counts.contacts, 122, "121 tarjetas y la lista «Equipo»");
+    // Un `local.sqlite` dañado se omite con motivo (ya no se pide exportarlo).
+    assert!(r.skipped.iter().any(|s| s.location.contains("local.sqlite")), "{:?}", r.skipped);
 
     let fs = folders(&store, "Thunderbird · Carpetas locales");
     let inbox = folder(&fs, "Inbox");
@@ -125,6 +126,12 @@ fn thunderbird_profile_mbox_tree_flags_books_and_resume() {
     assert_eq!(ana.org, "Ejemplo S.A.");
     let p7 = contacts.iter().find(|c| c.uid == "card-007").unwrap();
     assert_eq!(p7.primary_email(), Some("persona7@example.com"));
+    // F5.1: la lista de correo es un grupo con su miembro.
+    let equipo = contacts.iter().find(|c| c.is_group()).expect("la lista");
+    assert_eq!(equipo.full_name, "Equipo");
+    assert_eq!(equipo.members.len(), 1);
+    assert_eq!(equipo.members[0].uid.as_deref(), Some("card-001"));
+    assert_eq!(equipo.members[0].email, "persona1@example.com");
 
     // Segunda pasada: reanuda (todo hecho) y no duplica.
     let r2 = run(&store, std::slice::from_ref(&root));
@@ -136,7 +143,7 @@ fn thunderbird_profile_mbox_tree_flags_books_and_resume() {
     assert_eq!(r3.counts.messages, 0);
     assert_eq!(r3.counts.duplicates, 4);
     assert_eq!(folder(&folders(&store, "Thunderbird · Carpetas locales"), "Inbox").2.len(), 2);
-    assert_eq!(store.contacts(pab.id).unwrap().len(), 121, "contactos actualizados por UID, no duplicados");
+    assert_eq!(store.contacts(pab.id).unwrap().len(), 122, "contactos actualizados por UID, no duplicados");
 }
 
 #[test]
@@ -441,4 +448,89 @@ fn cancel_then_resume_mid_mbox() {
     assert_eq!(r2.counts.messages + first, 50, "{r2:?}");
     assert_eq!(r2.counts.duplicates, 0, "reanuda tras el último lote confirmado");
     assert_eq!(store.stats().unwrap().messages, 50);
+}
+
+/// F5.1: el calendario local de Thunderbird (`calendar-data/local.sqlite`) se importa desde sus
+/// tablas: la serie con su zona y la repetición movida, el día completo con asistente y alarma, y
+/// la tarea; el nombre del calendario sale de `prefs.js`.
+#[test]
+fn thunderbird_local_calendar() {
+    let dir = tempfile::tempdir().unwrap();
+    let prof = dir.path().join("perfil.default");
+    std::fs::create_dir_all(prof.join("calendar-data")).unwrap();
+    write(
+        &prof.join("prefs.js"),
+        b"user_pref(\"calendar.registry.a1b2c3d4-0000-4000-8000-000000000001.name\", \"Despacho\");\nuser_pref(\"calendar.registry.a1b2c3d4-0000-4000-8000-000000000001.type\", \"storage\");\n",
+    );
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tb_local.sqlite");
+    std::fs::copy(&fixture, prof.join("calendar-data/local.sqlite")).unwrap();
+    assert_eq!(detect(&prof.join("calendar-data/local.sqlite")), Some(SourceKind::ThunderbirdCalendar));
+    let store = Store::open(dir.path().join("store")).unwrap();
+    let r = run(&store, &[prof.join("calendar-data/local.sqlite")]);
+    assert_eq!((r.counts.events, r.counts.tasks), (2, 1), "{r:?}");
+    let cals = store.calendars().unwrap();
+    let cal = cals.iter().find(|c| c.name == "Despacho").expect("el calendario con su nombre de prefs.js");
+
+    use chrono::TimeZone;
+    let from = chrono::Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap();
+    let to = chrono::Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap();
+    let occ = iuredesk_pim_sync::occurrences_between(&store, &[cal.id], from, to, chrono_tz::UTC).unwrap();
+    let weekly: Vec<String> = occ
+        .iter()
+        .filter(|o| o.uid == "serie-1")
+        .map(|o| format!("{} {}", o.start.to_utc().format("%d %H:%M"), o.summary))
+        .collect();
+    assert_eq!(
+        weekly,
+        ["02 15:00 Comité semanal", "09 15:00 Comité semanal", "17 17:00 Comité (martes)", "23 15:00 Comité semanal"],
+        "la zona de México (cambio de horario de EE. UU. no aplica) y la movida"
+    );
+    let events = store.events_between(&[cal.id], from, to).unwrap();
+    let serie = events.iter().find(|e| e.uid == "serie-1").unwrap();
+    assert_eq!(serie.location, "Sala 3");
+    assert_eq!(serie.description, "Orden del día, punto 1");
+    assert_eq!(serie.overrides.first().map(|o| o.description.as_str()), Some("Solo esta vez"));
+    let cumple = events.iter().find(|e| e.uid == "cumple-1").unwrap();
+    assert_eq!(cumple.start, iuredesk_model::EventTime::Date(chrono::NaiveDate::from_ymd_opt(2026, 3, 11).unwrap()));
+    assert_eq!(cumple.attendees.first().map(|a| a.mailbox.addr.as_str()), Some("ana@example.com"));
+    assert_eq!(cumple.reminders.first().map(|r| r.minutes_before), Some(15));
+    assert_eq!(cumple.class, iuredesk_model::Classification::Private);
+    let tasks: Vec<_> = store.task_lists().unwrap().into_iter().flat_map(|l| store.tasks(l.id).unwrap()).collect();
+    let t = tasks.iter().find(|t| t.summary == "Preparar informe").expect("la tarea");
+    assert_eq!(t.percent_complete, 30);
+    assert!(t.due.is_some());
+}
+
+/// F5.1: una libreta antigua `.mab` (Mork) se importa con sus tarjetas y su lista de correo (como
+/// grupo); en un perfil ya migrado manda la `.sqlite` y la `.mab` vieja se ignora.
+#[test]
+fn thunderbird_mork_address_book() {
+    const MAB: &str = "// <!-- <mdb:mork:z v=\"1.4\"/> -->\n< <(a=c)>\n  (80=ns:addrbk:db:row:scope:card:all)(81=ns:addrbk:db:row:scope:list:all)\n  (83=FirstName)(84=LastName)(87=DisplayName)(89=PrimaryEmail)(90=WorkPhone)\n  (C0=ListName)(C6=Address1)(C7=Address2)>\n<(A0=Ana)(A1=ana@example.com)>\n{1:^80 {(k^BF:c)(s=9)}\n  [1(^83^A0)(^84=P$C3$A9rez)(^87=Ana P$C3$A9rez)(^89^A1)(^90=+52 55 1111 2222)]\n  [2(^87=Luis Gil)(^89=luis@example.com)]\n  [1:^81(^C0=Socios)(^C6=1)(^C7=2)]}\n";
+    let dir = tempfile::tempdir().unwrap();
+    let mab = dir.path().join("abook.mab");
+    write(&mab, MAB);
+    assert_eq!(detect(&mab), Some(SourceKind::ThunderbirdAddressBook));
+    let store = Store::open(dir.path().join("store")).unwrap();
+    let r = run(&store, std::slice::from_ref(&mab));
+    assert_eq!(r.counts.contacts, 3, "{r:?}");
+    let all: Vec<_> = store.address_books().unwrap().into_iter().flat_map(|b| store.contacts(b.id).unwrap()).collect();
+    let ana = all.iter().find(|c| c.full_name == "Ana Pérez").expect("Ana");
+    assert_eq!(ana.primary_email(), Some("ana@example.com"));
+    assert_eq!(ana.phones.first().map(|p| p.value.as_str()), Some("+52 55 1111 2222"));
+    let socios = all.iter().find(|c| c.is_group()).expect("la lista");
+    assert_eq!(socios.full_name, "Socios");
+    let mails: Vec<&str> = socios.members.iter().map(|m| m.email.as_str()).collect();
+    assert_eq!(mails, ["ana@example.com", "luis@example.com"]);
+    assert_eq!(socios.members[0].uid.as_deref(), Some(ana.uid.as_str()));
+
+    // Perfil migrado: la `.mab` vieja junto a la `.sqlite` nueva no se importa dos veces.
+    let prof = dir.path().join("perfil.migrado");
+    std::fs::create_dir_all(&prof).unwrap();
+    write(&prof.join("prefs.js"), "user_pref(\"mail.server.server1.type\", \"none\");\n");
+    write(&prof.join("abook.mab"), MAB);
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/abook.sqlite"), prof.join("abook.sqlite"))
+        .unwrap();
+    let store2 = Store::open(dir.path().join("store2")).unwrap();
+    let r = run(&store2, std::slice::from_ref(&prof));
+    assert_eq!(r.counts.contacts, 122, "solo la .sqlite: {r:?}");
 }

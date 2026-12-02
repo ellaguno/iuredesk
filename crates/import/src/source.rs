@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::error::{ImportError, Result};
 use crate::mail::{Target, import_eml_files, import_emlx_files, import_maildir, import_mbox, is_maildir};
-use crate::report::{Notice, SkipReason, SourceKind};
+use crate::report::{SkipReason, SourceKind};
 use crate::sink::Sink;
 use crate::util::{ext, file_name, files_in, head, subdirs};
 use crate::{apple, msg, pim, pst, thunderbird};
@@ -71,6 +71,8 @@ pub fn detect(path: &Path) -> Option<SourceKind> {
         "ics" | "ical" | "icalendar" | "vcs" => Some(SourceKind::Ics),
         "vcf" | "vcard" => Some(SourceKind::Vcf),
         "sqlite" if name.starts_with("abook") || name == "history.sqlite" => Some(SourceKind::ThunderbirdAddressBook),
+        "sqlite" if name == "local.sqlite" || name == "cache.sqlite" => Some(SourceKind::ThunderbirdCalendar),
+        "mab" if crate::mork::is_mork(&head(path, 200)) => Some(SourceKind::ThunderbirdAddressBook),
         _ if is_mbox_file(path) => Some(SourceKind::Mbox),
         _ => None,
     }
@@ -150,8 +152,14 @@ pub(crate) fn import_path(sink: &mut Sink<'_>, path: &Path) -> Result<()> {
         SourceKind::ThunderbirdProfile => thunderbird::import_profile(sink, path),
         SourceKind::ThunderbirdAddressBook => {
             let book = pim::stem_name(path, "Thunderbird");
-            thunderbird::import_abook(sink, path, &("Thunderbird".into(), String::new()), &book)
+            let account = ("Thunderbird".into(), String::new());
+            if ext(path) == "mab" {
+                thunderbird::import_mab(sink, path, &account, &book)
+            } else {
+                thunderbird::import_abook(sink, path, &account, &book)
+            }
         }
+        SourceKind::ThunderbirdCalendar => thunderbird::import_calendar(sink, path, ""),
         SourceKind::AppleMail => apple::import_root(sink, path),
         SourceKind::AppleMailbox => {
             apple::import_bundle(sink, path, &("Apple Mail".into(), String::new()), Vec::new(), 0)
@@ -225,8 +233,13 @@ fn import_dir(
             Some(SourceKind::Vcf) => others.entry("vcf".into()).or_default().push(f),
             Some(SourceKind::ThunderbirdAddressBook) => {
                 let book = pim::stem_name(&f, "Thunderbird");
-                thunderbird::import_abook(sink, &f, account, &book)?;
+                if ext(&f) == "mab" {
+                    thunderbird::import_mab(sink, &f, account, &book)?;
+                } else {
+                    thunderbird::import_abook(sink, &f, account, &book)?;
+                }
             }
+            Some(SourceKind::ThunderbirdCalendar) => thunderbird::import_calendar(sink, &f, "")?,
             _ => {
                 if ext(&f) == "msf" {
                     continue;
@@ -270,8 +283,8 @@ fn import_dir(
         } else if name.ends_with(".sbd") {
             // Árbol de carpetas de Thunderbird copiado a mano.
             import_dir(sink, &d, account, child_rel, depth.saturating_add(1))?;
-        } else if name == "calendar-data" {
-            sink.notice(Notice::ThunderbirdCalendarNeedsExport { path: d.join("local.sqlite") });
+        } else if name == "calendar-data" && d.join("local.sqlite").is_file() {
+            thunderbird::import_calendar(sink, &d.join("local.sqlite"), "")?;
         } else {
             import_dir(sink, &d, account, child_rel, depth.saturating_add(1))?;
         }

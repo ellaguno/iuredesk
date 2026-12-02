@@ -465,6 +465,33 @@ pub(crate) fn import_ics(sink: &mut Sink<'_>, path: &Path, account: AccountId, d
     Ok(())
 }
 
+/// Importa componentes iCalendar ya armados (`BEGIN:VEVENT`…`END:VEVENT`, con una serie junto a
+/// sus excepciones) en el calendario `name`: lo usa el calendario local de Thunderbird.
+pub(crate) fn import_components(
+    sink: &mut Sink<'_>,
+    path: &Path,
+    account: AccountId,
+    name: &str,
+    comps: Vec<String>,
+) -> Result<()> {
+    if comps.is_empty() {
+        return Ok(());
+    }
+    let mut st = IcsState {
+        path,
+        account,
+        default_name: name.to_string(),
+        header: vec!["VERSION:2.0".into()],
+        timezones: Vec::new(),
+        chunk_bytes: comps.iter().map(String::len).sum(),
+        chunk: comps,
+        seen_masters: HashSet::new(),
+        dropped_exceptions: 0,
+        index: 0,
+    };
+    st.flush(sink)
+}
+
 /// Nombre por omisión de un calendario o libreta a partir del archivo (`Trabajo.ics` → `Trabajo`).
 pub(crate) fn stem_name(path: &Path, fallback: &str) -> String {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
