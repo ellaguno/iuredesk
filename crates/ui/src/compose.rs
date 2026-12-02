@@ -310,11 +310,7 @@ pub fn show_all(app: &mut DeskApp, ctx: &Context) {
     crate::assistant::compose_sync(app);
     let env = BodyEnv {
         store: app.session.store().clone(),
-        speller: app
-            .pim
-            .speller
-            .get_or_insert_with(|| iure_doc_ui::Speller::system(crate::pim::personal_dictionary()))
-            .clone(),
+        speller: crate::pim::speller(app),
         layout: crate::note_preview::layout_of(app.session.prefs.mindmap_layout),
         signature_images: app.session.signature_image_sources(),
     };
@@ -834,7 +830,8 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
 /// Lo que el editor del cuerpo toma de la app: el almacén (imágenes en línea) y el corrector.
 struct BodyEnv {
     store: std::sync::Arc<iuredesk_store::Store>,
-    speller: std::sync::Arc<iure_doc_ui::Speller>,
+    /// `None`: la revisión de ortografía está apagada (Ajustes → Correo).
+    speller: Option<std::sync::Arc<iure_doc_ui::Speller>>,
     /// Distribución de los mapas mentales (Preferencias).
     layout: iuredesk_html_view::mindmap::Layout,
     /// Imágenes de las firmas (F1.2), que aún no son adjuntos del borrador.
@@ -1175,7 +1172,7 @@ fn form(
                 diagrams: Some(images),
                 math: Some(std::sync::Arc::new(crate::note_diagrams::NoteFormulas::new(ui, true))),
                 paste: Some(std::sync::Arc::new(iure_doc_ui::SystemClipboard)),
-                spell: Some(env.speller.clone()),
+                spell: env.speller.clone(),
                 images: Some(w.images.clone()),
                 ..Default::default()
             };

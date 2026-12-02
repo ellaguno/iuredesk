@@ -111,6 +111,11 @@ pub enum StartPref {
     LastPlace,
 }
 
+/// Español e inglés (los diccionarios que se buscan si nadie dijo otra cosa).
+pub fn default_spell_languages() -> Vec<String> {
+    vec!["es".into(), "en".into()]
+}
+
 fn yes() -> bool {
     true
 }
@@ -257,6 +262,12 @@ pub struct Prefs {
     /// Mostrar en Contactos los contactos sin ningún dato.
     #[serde(default)]
     pub show_empty_contacts: bool,
+    /// S1.12: revisar la ortografía al escribir (redactor, notas, eventos).
+    #[serde(default = "yes")]
+    pub spell_check: bool,
+    /// S1.12: idiomas del corrector (`es`, `en`, `fr`… o una variante, `es_MX`), en orden.
+    #[serde(default = "default_spell_languages")]
+    pub spell_languages: Vec<String>,
     /// UX-6: carpeta de las notas en Markdown (`None` = `Documentos/IureDesk/Notas`). Puede ser
     /// una unidad de IureDav para que las notas lleguen a Iurefficient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,6 +525,8 @@ impl Default for Prefs {
             text_scale_pct: default_text_scale(),
             crisp_text: false,
             show_empty_contacts: false,
+            spell_check: true,
+            spell_languages: default_spell_languages(),
             today_background: Default::default(),
             sidebar_color: None,
             titlebar_color: None,
@@ -626,6 +639,8 @@ mod tests {
             text_scale_pct: 115,
             crisp_text: true,
             show_empty_contacts: true,
+            spell_check: false,
+            spell_languages: vec!["fr".into()],
             today_background: Default::default(),
             // UX-27.
             sidebar_color: Some([0x1f, 0x29, 0x37]),

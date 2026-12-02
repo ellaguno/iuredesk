@@ -416,6 +416,11 @@ impl DeskApp {
             .unwrap_or(0)
     }
 
+    /// S1.12: idiomas del corrector de los editores (`None` = apagado), según Ajustes (pruebas).
+    pub fn spell_languages_in_use(&mut self) -> Option<Vec<String>> {
+        crate::pim::speller(self).map(|_| self.pim.speller_langs.clone())
+    }
+
     /// Destinatarios «Para» de la primera ventana de redacción (pruebas).
     pub fn composer_to(&self) -> Vec<String> {
         self.composers.first().map(|w| w.cd.draft.to.iter().map(|m| m.addr.clone()).collect()).unwrap_or_default()

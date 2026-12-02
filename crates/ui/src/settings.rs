@@ -1501,7 +1501,85 @@ fn mail(app: &mut DeskApp, ui: &mut Ui) {
         app.session.apply_send_prefs();
     }
     ui.add_space(12.0);
+    spelling(app, ui);
+    ui.add_space(12.0);
     quick_steps(app, ui);
+}
+
+/// Nombre de un idioma para la lista de diccionarios.
+fn language_name(code: &str) -> String {
+    let (en, es) = match code {
+        "es" => ("Spanish", "Español"),
+        "en" => ("English", "Inglés"),
+        "fr" => ("French", "Francés"),
+        "pt" => ("Portuguese", "Portugués"),
+        "de" => ("German", "Alemán"),
+        "it" => ("Italian", "Italiano"),
+        "ca" => ("Catalan", "Catalán"),
+        "gl" => ("Galician", "Gallego"),
+        "eu" => ("Basque", "Euskera"),
+        "nl" => ("Dutch", "Neerlandés"),
+        _ => return code.to_string(),
+    };
+    pick(en, es).to_string()
+}
+
+/// S1.12: «Ortografía» (Ajustes → Correo): revisar al escribir y en qué idiomas, con los
+/// diccionarios Hunspell que haya en el equipo.
+fn spelling(app: &mut DeskApp, ui: &mut Ui) {
+    let c = theme::colors(ui);
+    section_label(ui, pick("Spelling", "Ortografía"));
+    let mut on = app.session.prefs.spell_check;
+    if ui
+        .checkbox(
+            &mut on,
+            pick(
+                "Check spelling as you type (messages, notes and events)",
+                "Revisar la ortografía al escribir (correos, notas y eventos)",
+            ),
+        )
+        .changed()
+    {
+        app.session.prefs.spell_check = on;
+        app.session.save_prefs();
+    }
+    if !on {
+        return;
+    }
+    let installed = crate::pim::installed_dictionaries();
+    if installed.is_empty() {
+        muted(
+            ui,
+            pick(
+                "There are no spelling dictionaries on this computer. On Linux, install your distribution's Hunspell dictionaries (for example hunspell-es and hunspell-en-us); on Windows and macOS, copy the .dic and .aff files to ~/.local/share/hunspell or ~/Library/Spelling.",
+                "No hay diccionarios de ortografía en este equipo. En Linux, instala los diccionarios Hunspell de tu distribución (por ejemplo hunspell-es y hunspell-en-us); en Windows y macOS, copia los archivos .dic y .aff a ~/.local/share/hunspell o ~/Library/Spelling.",
+            ),
+        );
+        return;
+    }
+    ui.label(RichText::new(pick("Languages", "Idiomas")).color(c.text_muted));
+    let mut langs = app.session.prefs.spell_languages.clone();
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for (lang, variants) in &installed {
+            let mut chosen = langs.iter().any(|l| l == lang || l.split(['_', '-']).next() == Some(lang.as_str()));
+            let r = ui.checkbox(&mut chosen, language_name(lang)).on_hover_text(variants.join(", "));
+            if r.changed() {
+                langs.retain(|l| l != lang && l.split(['_', '-']).next() != Some(lang.as_str()));
+                if chosen {
+                    langs.push(lang.clone());
+                }
+                changed = true;
+            }
+        }
+    });
+    if changed {
+        app.session.prefs.spell_languages = langs;
+        app.session.save_prefs();
+    }
+    if app.session.prefs.spell_languages.is_empty() {
+        muted(ui, pick("Choose at least one language.", "Elige al menos un idioma."));
+    }
 }
 
 /// UX-28: pasos rápidos (varias acciones en un clic, en el menú del mensaje).

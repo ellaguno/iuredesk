@@ -28,6 +28,8 @@ pub struct PimState {
     /// S1.12: corrector ortográfico de las notas (se crea al editar la primera; carga los
     /// diccionarios del sistema en otro hilo).
     pub(crate) speller: Option<std::sync::Arc<iure_doc_ui::Speller>>,
+    /// Los idiomas con los que se creó (si cambian en Ajustes, se vuelve a crear).
+    pub(crate) speller_langs: Vec<String>,
     /// S1.12: la nota se edita aquí (DocEditor) en lugar de verse.
     pub(crate) note_editing: bool,
     pub(crate) task_list: Option<TaskListId>,
@@ -871,8 +873,7 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
             // carpeta de notas (como en la vista previa) se dibujan en su lugar.
             let mindmap_layout = crate::note_preview::layout_of(app.session.prefs.mindmap_layout);
             let notes_dir = app.session.note_dir_of(id); // UX-30: su carpeta (y su `img/`)
-            let speller =
-                app.pim.speller.get_or_insert_with(|| iure_doc_ui::Speller::system(personal_dictionary())).clone();
+            let speller = speller(app);
             // `[[`: las demás notas por su título (y sus títulos internos).
             let index: std::sync::Arc<dyn iure_doc_ui::NoteIndex> =
                 std::sync::Arc::new(crate::note_diagrams::NotesIndex(
@@ -897,7 +898,7 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
                     diagrams: Some(diagrams),
                     paste: Some(std::sync::Arc::new(iure_doc_ui::SystemClipboard)),
                     // Subraya lo mal escrito; clic derecho: sugerencias, agregar, ignorar.
-                    spell: Some(speller.clone()),
+                    spell: speller.clone(),
                     // Imágenes pegadas o soltadas: en `img/` de la carpeta de la nota (donde la vista
                     // previa las busca).
                     images: Some(std::sync::Arc::new(iure_doc_ui::FolderImages::new(notes_dir.clone(), "img"))),
@@ -1497,6 +1498,44 @@ pub(crate) fn task_row(app: &mut DeskApp, ui: &mut Ui, t: &Task, writable: bool)
 
 /// S1.12: diccionario personal del corrector (con `IUREDESK_DATA_DIR`, dentro de esa carpeta,
 /// para no tocar la instalación normal).
+/// S1.12: el corrector ortográfico de los editores, según Ajustes (apagado = `None`; con los
+/// idiomas elegidos, que se cargan en otro hilo). Se comparte entre el redactor, las notas y los
+/// eventos y se vuelve a crear si cambian los idiomas.
+pub(crate) fn speller(app: &mut DeskApp) -> Option<std::sync::Arc<iure_doc_ui::Speller>> {
+    if !app.session.prefs.spell_check {
+        return None;
+    }
+    let langs = app.session.prefs.spell_languages.clone();
+    if app.pim.speller.is_none() || app.pim.speller_langs != langs {
+        let refs: Vec<&str> = langs.iter().map(String::as_str).collect();
+        app.pim.speller =
+            Some(iure_doc_ui::Speller::new(&refs, iure_doc_ui::spell::default_dirs(), personal_dictionary()));
+        app.pim.speller_langs = langs;
+    }
+    app.pim.speller.clone()
+}
+
+/// S1.12: los diccionarios Hunspell que hay en el equipo, por idioma (`es` → `es_MX`, `es_ES`…).
+pub(crate) fn installed_dictionaries() -> Vec<(String, Vec<String>)> {
+    let mut by_lang: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for dir in iure_doc_ui::spell::default_dirs() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten().take(2_000) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".dic") else { continue };
+            if !dir.join(format!("{stem}.aff")).is_file() || stem.len() > 32 {
+                continue;
+            }
+            let lang = stem.split(['_', '-']).next().unwrap_or(stem).to_ascii_lowercase();
+            let v = by_lang.entry(lang).or_default();
+            if !v.iter().any(|x| x == stem) {
+                v.push(stem.to_string());
+            }
+        }
+    }
+    by_lang.into_iter().take(100).collect()
+}
+
 pub(crate) fn personal_dictionary() -> Option<std::path::PathBuf> {
     match std::env::var_os("IUREDESK_DATA_DIR").filter(|v| !v.is_empty()) {
         Some(d) => Some(std::path::PathBuf::from(d).join("diccionario.txt")),

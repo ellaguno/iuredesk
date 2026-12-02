@@ -741,3 +741,24 @@ fn image_inside_the_message_body() {
         &queued[..queued.len().min(400)]
     );
 }
+
+/// S1.12: «Revisar la ortografía al escribir» en Ajustes → Correo apaga el corrector de los
+/// editores; los idiomas elegidos lo vuelven a crear con ellos.
+#[test]
+fn spell_check_can_be_turned_off_and_its_languages_chosen() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(sample_app(dir.path(), false), vec2(1440.0, 900.0));
+    settle(&mut h);
+    assert_eq!(h.state_mut().spell_languages_in_use(), Some(vec!["es".to_string(), "en".to_string()]));
+    h.state_mut().demo_settings("mail", None);
+    settle(&mut h);
+    h.get_by_label_contains("Revisar la ortografía al escribir").click();
+    settle(&mut h);
+    assert!(!h.state().session.prefs.spell_check);
+    assert_eq!(h.state_mut().spell_languages_in_use(), None, "apagado: los editores no revisan");
+    h.get_by_label_contains("Revisar la ortografía al escribir").click();
+    settle(&mut h);
+    h.state_mut().session.prefs.spell_languages = vec!["en".into()];
+    assert_eq!(h.state_mut().spell_languages_in_use(), Some(vec!["en".to_string()]), "otro idioma, otro corrector");
+}

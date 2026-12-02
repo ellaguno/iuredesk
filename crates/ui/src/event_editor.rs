@@ -678,12 +678,11 @@ fn editor_body(app: &mut DeskApp, ui: &mut Ui, f: &mut Full) {
     // El editor de la suite (el de notas y correos): formato al escribir, listas, tablas,
     // diagramas; un clic en un enlace lo abre (dueño 2026-11-24).
     let mindmap_layout = crate::note_preview::layout_of(app.session.prefs.mindmap_layout);
-    let speller =
-        app.pim.speller.get_or_insert_with(|| iure_doc_ui::Speller::system(crate::pim::personal_dictionary())).clone();
+    let speller = crate::pim::speller(app);
     let hooks = iure_doc_ui::Hooks {
         diagrams: Some(std::sync::Arc::new(crate::note_diagrams::NoteDiagrams::new(ui, mindmap_layout))),
         paste: Some(std::sync::Arc::new(iure_doc_ui::SystemClipboard)),
-        spell: Some(speller),
+        spell: speller,
         math: Some(std::sync::Arc::new(crate::note_diagrams::NoteFormulas::new(ui, true))),
         ..Default::default()
     };
