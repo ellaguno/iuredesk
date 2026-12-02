@@ -238,6 +238,74 @@ impl<'a> Sink<'a> {
     // ------------------------------------------------------------ mensajes
 
     /// Añade un mensaje al lote (o lo omite con motivo). `location` describe dónde estaba.
+    /// F5.1: un mensaje gigante desde un archivo, por flujo: el sobre y el texto para buscar salen
+    /// de su primer MiB y el contenido va al almacén de blobs sin cargarse en memoria. `size` es
+    /// el del archivo. Si `remove` (un volcado temporal), el archivo se borra al terminar.
+    pub fn message_file(
+        &mut self,
+        folder: FolderId,
+        file: &std::path::Path,
+        meta: MsgMeta,
+        location: &dyn Fn() -> String,
+        remove: bool,
+    ) -> Result<()> {
+        let r = self.message_file_inner(folder, file, meta, location);
+        if remove {
+            let _ = std::fs::remove_file(file);
+        }
+        r
+    }
+
+    fn message_file_inner(
+        &mut self,
+        folder: FolderId,
+        file: &std::path::Path,
+        meta: MsgMeta,
+        location: &dyn Fn() -> String,
+    ) -> Result<()> {
+        self.check_cancel()?;
+        let size = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
+        if size > self.opts.max_huge_message_bytes {
+            self.skip(location(), SkipReason::TooLarge { size, max: self.opts.max_huge_message_bytes });
+            return Ok(());
+        }
+        let head = crate::util::head(file, HUGE_HEAD);
+        if !looks_like_message(&head) {
+            self.skip(location(), SkipReason::Malformed { detail: "sin cabeceras".into() });
+            return Ok(());
+        }
+        // La huella del cuerpo entero costaría otra lectura: Message-ID (o cabeceras) + tamaño.
+        let key = meta.dedup.unwrap_or_else(|| format!("{}#{size}", headers::dedup_key(&head)));
+        if self.batch_keys.contains(&(folder.get(), key.clone()))
+            || self.store.message_by_remote(folder, &key)?.is_some()
+        {
+            self.report.counts.duplicates = self.report.counts.duplicates.saturating_add(1);
+            self.emit_progress(false);
+            return Ok(());
+        }
+        let received = meta.received.unwrap_or_else(Utc::now);
+        let (mut env, body) = iuredesk_sync::parse::envelope_from_raw(&head, folder, received);
+        match meta.flags {
+            Some(f) => env.flags = f,
+            None => env.flags.seen = self.opts.unknown_as_read,
+        }
+        for k in meta.keywords {
+            if !env.keywords.contains(&k) {
+                env.keywords.push(k);
+            }
+        }
+        env.size = size;
+        env.blob = Some(self.store.blobs().put_file(file)?);
+        env.remote_id = Some(key.clone());
+        self.batch_keys.insert((folder.get(), key));
+        self.batch.push(NewMessage { envelope: env, raw: None, body_text: Some(body) });
+        self.report.counts.messages = self.report.counts.messages.saturating_add(1);
+        // Uno gigante cierra su lote: el almacén ya tiene el blob.
+        self.flush()?;
+        self.emit_progress(false);
+        Ok(())
+    }
+
     pub fn message(
         &mut self,
         folder: FolderId,
@@ -484,6 +552,9 @@ impl<'a> Sink<'a> {
 }
 
 /// ¿Empieza como un mensaje (una cabecera `Nombre: valor`)?
+/// Bytes del principio de un mensaje gigante que se leen para su sobre y su texto.
+const HUGE_HEAD: usize = 1024 * 1024;
+
 fn looks_like_message(raw: &[u8]) -> bool {
     let start = raw.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(0);
     let line = raw.get(start..).unwrap_or(&[]);

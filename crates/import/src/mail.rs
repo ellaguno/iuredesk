@@ -113,7 +113,10 @@ pub(crate) fn import_mbox(sink: &mut Sink<'_>, path: &Path, target: &Target) -> 
     let mut f = File::open(path).map_err(|e| ImportError::io(path, e))?;
     f.seek(SeekFrom::Start(start)).map_err(|e| ImportError::io(path, e))?;
     let max = usize::try_from(sink.opts.max_message_bytes).unwrap_or(usize::MAX);
-    let mut reader = MboxReader::new(BufReader::with_capacity(1024 * 1024, f), start, max);
+    // F5.1: lo que no cabe en memoria se vuelca a `import/spill` y se guarda por flujo.
+    let spill = sink.store.root().join("import").join("spill");
+    let mut reader = MboxReader::new(BufReader::with_capacity(1024 * 1024, f), start, max)
+        .spill_to(spill, sink.opts.max_huge_message_bytes);
     let mut default_folder: Option<FolderId> = None;
     let gmail_account = sink.opts.text("Gmail (Takeout)", "Gmail (Takeout)").to_string();
     let lang_en = sink.opts.is_en();
@@ -135,10 +138,14 @@ pub(crate) fn import_mbox(sink: &mut Sink<'_>, path: &Path, target: &Target) -> 
             sink.checkpoint.stage_offset(key.clone(), m.end);
             continue;
         }
-        let (hdr, _) = headers::split_header_body(&m.raw);
+        let huge_head = m.spilled.as_deref().map(|p| crate::util::head(p, 1024 * 1024));
+        let (hdr, _) = headers::split_header_body(huge_head.as_deref().unwrap_or(&m.raw));
         let fields = headers::header_fields(hdr);
         let MboxFlags { flags, keywords, expunged, gmail_labels } = headers::mbox_flags(&fields);
         if expunged {
+            if let Some(p) = &m.spilled {
+                let _ = std::fs::remove_file(p);
+            }
             sink.skip(loc(), SkipReason::DeletedInSource);
             sink.checkpoint.stage_offset(key.clone(), m.end);
             continue;
@@ -162,7 +169,10 @@ pub(crate) fn import_mbox(sink: &mut Sink<'_>, path: &Path, target: &Target) -> 
                 (folder, MsgMeta { flags, keywords, received: m.from_date, dedup: None })
             }
         };
-        sink.message(folder, m.raw, meta, &loc)?;
+        match &m.spilled {
+            Some(p) => sink.message_file(folder, p, meta, &loc, true)?,
+            None => sink.message(folder, m.raw, meta, &loc)?,
+        }
         sink.checkpoint.stage_offset(key.clone(), m.end);
     }
     if reader.leading_garbage > 0 && reader.leading_garbage == size.saturating_sub(start) {
@@ -255,9 +265,14 @@ fn import_one_file(sink: &mut Sink<'_>, f: &Path, folder: FolderId, meta: impl F
             sink.message(folder, raw, m, &loc)
         }
         Err(ReadError::TooLarge(size)) => {
+            // F5.1: gigante: por flujo desde el propio archivo.
             sink.advance(size);
-            sink.skip(loc(), SkipReason::TooLarge { size, max: sink.opts.max_message_bytes });
-            Ok(())
+            let head = crate::util::head(f, 1024 * 1024);
+            let mut m = meta(&head);
+            if m.received.is_none() {
+                m.received = mtime(f);
+            }
+            sink.message_file(folder, f, m, &loc, false)
         }
         Err(ReadError::Io(detail)) => {
             sink.skip(loc(), SkipReason::Io { detail });

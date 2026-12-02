@@ -76,8 +76,11 @@ use crate::sink::Sink;
 /// Ajustes de la importación.
 #[derive(Clone, Debug)]
 pub struct ImportOptions {
-    /// Tamaño máximo de un mensaje (los mayores se omiten con motivo). Por omisión 128 MiB.
+    /// Tamaño de un mensaje que se procesa en memoria. Por omisión 128 MiB. Los mayores (hasta
+    /// [`Self::max_huge_message_bytes`]) se guardan por flujo; los demás se omiten con motivo.
     pub max_message_bytes: u64,
+    /// F5.1: tope de un mensaje gigante guardado por flujo (`.mbox`, `.eml`). Por omisión 4 GiB.
+    pub max_huge_message_bytes: u64,
     /// Tamaño máximo de una tarjeta o un componente de calendario. Por omisión 8 MiB.
     pub max_object_bytes: usize,
     /// Archivos máximos que se recorren al estimar el progreso.
@@ -104,6 +107,7 @@ impl Default for ImportOptions {
     fn default() -> Self {
         Self {
             max_message_bytes: 128 * 1024 * 1024,
+            max_huge_message_bytes: iuredesk_store::MAX_STREAM_BLOB_SIZE,
             max_object_bytes: 8 * 1024 * 1024,
             max_files: 2_000_000,
             resume: true,
@@ -170,6 +174,8 @@ impl<'a> Importer<'a> {
                 on_disk.clear()?;
             }
         }
+        // Volcados de mensajes gigantes que dejó una importación cortada.
+        let _ = std::fs::remove_dir_all(dir.join("spill"));
         let mut sink = Sink::new(self.store, &self.opts, checkpoint, self.cancel.as_deref(), &mut on_event);
         sink.set_total_bytes(source::estimate_bytes(paths, self.opts.max_files));
         let mut outcome = Ok(());

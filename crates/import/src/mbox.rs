@@ -2,7 +2,8 @@
 //!
 //! - Lee línea a línea con un tope por mensaje: un archivo de 20 GB o sin saltos de línea nunca se
 //!   carga entero en memoria. Un mensaje que supera el tope se descarta (se informa su tamaño) y la
-//!   lectura sigue en el siguiente separador.
+//!   lectura sigue en el siguiente separador; con [`MboxReader::spill_to`] (F5.1), en cambio, se
+//!   vuelca a un archivo temporal (hasta otro tope mayor) para guardarlo por flujo.
 //! - Separador `From `: al principio del archivo, o tras una línea vacía y con forma de línea
 //!   `From_` (`From remitente fecha` con hora `hh:mm` y año). Un «From » suelto en un cuerpo mal
 //!   escapado no parte el mensaje.
@@ -10,7 +11,10 @@
 //!   correcto en la práctica).
 //! - CRLF y LF se conservan tal cual; el separador vacío final se quita.
 
-use std::io::{self, BufRead};
+use std::fs::File;
+use std::io::{self, BufRead, BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeZone, Utc};
 
@@ -29,6 +33,45 @@ pub struct MboxMessage {
     pub oversized: Option<u64>,
     /// Posición del mensaje en el archivo (0, 1, 2…), contando desde `offset` inicial.
     pub index: u64,
+    /// Mensaje gigante volcado a este archivo temporal (lo borra quien lo guarda); `raw` vacío.
+    pub spilled: Option<PathBuf>,
+}
+
+/// Volcado en curso de un mensaje gigante.
+struct Spill {
+    w: BufWriter<File>,
+    path: PathBuf,
+    written: u64,
+    /// Últimos bytes escritos (para quitar el separador vacío del final).
+    tail: Vec<u8>,
+}
+
+static SPILL_N: AtomicU64 = AtomicU64::new(0);
+
+impl Spill {
+    fn write(&mut self, b: &[u8]) -> io::Result<()> {
+        self.w.write_all(b)?;
+        self.written = self.written.saturating_add(b.len() as u64);
+        self.tail.extend_from_slice(b.get(b.len().saturating_sub(4)..).unwrap_or(&[]));
+        let cut = self.tail.len().saturating_sub(4);
+        self.tail.drain(..cut);
+        Ok(())
+    }
+
+    /// Cierra el archivo quitando el separador vacío final, como con los mensajes en memoria.
+    fn close(mut self) -> io::Result<PathBuf> {
+        self.w.flush()?;
+        let strip = if self.tail.ends_with(b"\r\n\r\n") {
+            2
+        } else if self.tail.ends_with(b"\n\n") {
+            1
+        } else {
+            0
+        };
+        let f = self.w.into_inner().map_err(|e| e.into_error())?;
+        f.set_len(self.written.saturating_sub(strip))?;
+        Ok(self.path)
+    }
 }
 
 /// Lector de mbox.
@@ -46,6 +89,9 @@ pub struct MboxReader<R> {
     next_index: u64,
     /// Bytes antes del primer separador (basura o no es un mbox).
     pub leading_garbage: u64,
+    /// Carpeta y tope de los volcados de mensajes gigantes ([`Self::spill_to`]).
+    spill_dir: Option<(PathBuf, u64)>,
+    spill: Option<Spill>,
 }
 
 impl<R: BufRead> MboxReader<R> {
@@ -65,6 +111,36 @@ impl<R: BufRead> MboxReader<R> {
             done: false,
             next_index: 0,
             leading_garbage: 0,
+            spill_dir: None,
+            spill: None,
+        }
+    }
+
+    /// Los mensajes que pasan de `max_message` (y hasta `max_spill` bytes) se vuelcan a archivos
+    /// en `dir` en lugar de descartarse ([`MboxMessage::spilled`]).
+    pub fn spill_to(mut self, dir: PathBuf, max_spill: u64) -> Self {
+        self.spill_dir = Some((dir, max_spill));
+        self
+    }
+
+    /// Abre el volcado del mensaje en curso con lo ya leído.
+    fn open_spill(&mut self, already: &[u8]) -> io::Result<()> {
+        let Some((dir, _)) = &self.spill_dir else { return Ok(()) };
+        std::fs::create_dir_all(dir)?;
+        let n = SPILL_N.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("mbox-{}-{n}.eml", std::process::id()));
+        let mut sp = Spill { w: BufWriter::new(File::create(&path)?), path, written: 0, tail: Vec::new() };
+        sp.write(already)?;
+        self.spill = Some(sp);
+        Ok(())
+    }
+
+    /// Abandona el volcado en curso (pasó también del tope mayor).
+    fn drop_spill(&mut self) {
+        if let Some(sp) = self.spill.take() {
+            let path = sp.path.clone();
+            drop(sp);
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -102,6 +178,21 @@ impl<R: BufRead> MboxReader<R> {
     fn finish(&mut self) -> Option<MboxMessage> {
         let mut m = self.cur.take()?;
         m.end = self.pos;
+        if let Some(sp) = self.spill.take() {
+            let path = sp.path.clone();
+            match sp.close() {
+                Ok(p) => {
+                    m.spilled = Some(p);
+                    m.raw = Vec::new();
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_file(path);
+                    m.oversized = Some(self.cur_size);
+                    m.raw = Vec::new();
+                }
+            }
+            return Some(m);
+        }
         // El separador: la línea vacía que precede a la siguiente `From_` (o el final).
         if m.raw.ends_with(b"\r\n\r\n") {
             m.raw.truncate(m.raw.len().saturating_sub(2));
@@ -158,11 +249,27 @@ impl<R: BufRead> MboxReader<R> {
             let unescape = is_escaped_from(&self.line);
             let size = self.line_size.saturating_sub(u64::from(unescape));
             self.cur_size = self.cur_size.saturating_add(size);
+            let line = if unescape { self.line.get(1..).unwrap_or(&[]) } else { &self.line[..] };
             if self.cur_size <= self.max_message as u64 {
-                let line = if unescape { self.line.get(1..).unwrap_or(&[]) } else { &self.line[..] };
                 cur.raw.extend_from_slice(line);
-            } else if !cur.raw.is_empty() {
+                continue;
+            }
+            let max_spill = self.spill_dir.as_ref().map_or(0, |(_, m)| *m);
+            if self.cur_size > max_spill {
+                // Ni volcado cabe: se descarta (se informa su tamaño al terminar).
                 cur.raw = Vec::new();
+                self.drop_spill();
+                continue;
+            }
+            if self.spill.is_none() {
+                let already = std::mem::take(&mut cur.raw);
+                let line = line.to_vec();
+                self.open_spill(&already)?;
+                if let Some(sp) = self.spill.as_mut() {
+                    sp.write(&line)?;
+                }
+            } else if let Some(sp) = self.spill.as_mut() {
+                sp.write(line)?;
             }
         }
     }

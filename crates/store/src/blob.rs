@@ -14,6 +14,8 @@
 //!   datos. Al leer se acota el tamaño descomprimido y se verifica la huella.
 //! - **Atomicidad:** se escribe a un temporal y se renombra; un corte deja, como mucho, un temporal
 //!   huérfano en `blobs/tmp`, que se limpia al abrir.
+//! - **Gigantes (F5.1):** [`BlobStore::put_file`] guarda por flujo, sin comprimir ni cargarlo en
+//!   memoria, un archivo de hasta [`MAX_STREAM_BLOB_SIZE`] (un correo con adjuntos enormes).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -25,8 +27,12 @@ use sha2::{Digest, Sha256};
 
 use crate::error::{Result, StoreError};
 
-/// Tamaño máximo de un blob (sin comprimir).
+/// Tamaño máximo de un blob (sin comprimir) guardado desde memoria.
 pub const MAX_BLOB_SIZE: u64 = 256 * 1024 * 1024;
+/// Tamaño máximo de un blob guardado por flujo ([`BlobStore::put_file`]; va sin comprimir).
+pub const MAX_STREAM_BLOB_SIZE: u64 = 4 * 1024 * 1024 * 1024;
+/// Trozo de lectura al copiar por flujo.
+const STREAM_CHUNK: usize = 1024 * 1024;
 
 const MAGIC: &[u8; 3] = b"IDB";
 const CODEC_RAW: u8 = 0;
@@ -115,6 +121,75 @@ impl BlobStore {
         Ok(h)
     }
 
+    /// Guarda el contenido de un archivo por flujo (dos lecturas: la huella y la copia), sin
+    /// comprimir. Para lo que no cabe cómodo en memoria; lo pequeño va mejor con [`Self::put`].
+    pub fn put_file(&self, src: &Path) -> Result<BlobHash> {
+        let size = fs::metadata(src)?.len();
+        if size > MAX_STREAM_BLOB_SIZE {
+            return Err(StoreError::TooLarge { what: "blob", size, max: MAX_STREAM_BLOB_SIZE });
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; STREAM_CHUNK];
+        {
+            let mut f = fs::File::open(src)?;
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(buf.get(..n).unwrap_or(&[]));
+            }
+        }
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&hasher.finalize());
+        let h = BlobHash(out);
+        let path = self.path(&h);
+        if path.is_file() {
+            return Ok(h);
+        }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let n = self.tmp_counter.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.root.join("tmp").join(format!("{}-{}-{n}", h.to_hex(), std::process::id()));
+        let copied = (|| -> Result<u64> {
+            let mut w = fs::File::create(&tmp)?;
+            let mut header = [0u8; HEADER_LEN];
+            if let Some(dst) = header.get_mut(..3) {
+                dst.copy_from_slice(MAGIC);
+            }
+            if let Some(dst) = header.get_mut(3) {
+                *dst = CODEC_RAW;
+            }
+            if let Some(dst) = header.get_mut(4..12) {
+                dst.copy_from_slice(&size.to_le_bytes());
+            }
+            w.write_all(&header)?;
+            let mut r = fs::File::open(src)?;
+            let copied = std::io::copy(&mut r, &mut w)?;
+            w.flush()?;
+            Ok(copied)
+        })();
+        match copied {
+            // El archivo cambió entre las dos lecturas: no se guarda algo que no coincide.
+            Ok(c) if c != size => {
+                let _ = fs::remove_file(&tmp);
+                Err(StoreError::Corrupt("el archivo cambió mientras se guardaba".into()))
+            }
+            Ok(_) => {
+                if let Err(e) = fs::rename(&tmp, &path) {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(e.into());
+                }
+                Ok(h)
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
+    }
+
     /// Lee un blob, lo descomprime y verifica su huella.
     pub fn get(&self, h: &BlobHash) -> Result<Vec<u8>> {
         let path = self.path(h);
@@ -125,7 +200,7 @@ impl BlobStore {
             }
             Err(e) => return Err(e.into()),
         };
-        let data = decode_file(&bytes)?;
+        let data = decode_file(bytes)?;
         if Self::hash(&data) != *h {
             return Err(StoreError::Corrupt(format!("{}: la huella no coincide", path_name(&path))));
         }
@@ -151,7 +226,7 @@ fn path_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-fn decode_file(bytes: &[u8]) -> Result<Vec<u8>> {
+fn decode_file(mut bytes: Vec<u8>) -> Result<Vec<u8>> {
     let header = bytes.get(..HEADER_LEN).ok_or_else(|| StoreError::Corrupt("cabecera truncada".into()))?;
     if header.get(..3) != Some(MAGIC.as_slice()) {
         return Err(StoreError::Corrupt("cabecera desconocida".into()));
@@ -160,18 +235,21 @@ fn decode_file(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut len_bytes = [0u8; 8];
     len_bytes.copy_from_slice(header.get(4..12).unwrap_or(&[0; 8]));
     let size = u64::from_le_bytes(len_bytes);
-    if size > MAX_BLOB_SIZE {
-        return Err(StoreError::TooLarge { what: "blob", size, max: MAX_BLOB_SIZE });
+    let max = if codec == CODEC_RAW { MAX_STREAM_BLOB_SIZE } else { MAX_BLOB_SIZE };
+    if size > max {
+        return Err(StoreError::TooLarge { what: "blob", size, max });
     }
-    let payload = bytes.get(HEADER_LEN..).unwrap_or(&[]);
     match codec {
         CODEC_RAW => {
-            if payload.len() as u64 != size {
+            if bytes.len().saturating_sub(HEADER_LEN) as u64 != size {
                 return Err(StoreError::Corrupt("tamaño incorrecto".into()));
             }
-            Ok(payload.to_vec())
+            // Sin copiar: un blob gigante no ocupa el doble de memoria.
+            bytes.drain(..HEADER_LEN.min(bytes.len()));
+            Ok(bytes)
         }
         CODEC_ZSTD => {
+            let payload = bytes.get(HEADER_LEN..).unwrap_or(&[]);
             let dec = ruzstd::decoding::StreamingDecoder::new(payload)
                 .map_err(|e| StoreError::Corrupt(format!("zstd: {e}")))?;
             let mut out = Vec::with_capacity(usize::try_from(size).unwrap_or(0).min(64 * 1024 * 1024));
@@ -264,14 +342,30 @@ mod tests {
         assert!(matches!(bs.get(&h), Err(StoreError::TooLarge { .. })));
     }
 
+    /// F5.1: por flujo da la misma huella que en memoria, se lee igual y no se duplica.
+    #[test]
+    fn put_file_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let bs = BlobStore::open(dir.path().join("blobs")).unwrap();
+        let data: Vec<u8> = (0..3 * STREAM_CHUNK + 17).map(|i| (i % 251) as u8).collect();
+        let src = dir.path().join("grande.eml");
+        fs::write(&src, &data).unwrap();
+        let h = bs.put_file(&src).unwrap();
+        assert_eq!(h, BlobStore::hash(&data));
+        assert_eq!(bs.get(&h).unwrap(), data);
+        assert_eq!(bs.put_file(&src).unwrap(), h, "ya estaba");
+        assert!(bs.put_file(&dir.path().join("no-existe")).is_err());
+        assert_eq!(fs::read_dir(dir.path().join("blobs/tmp")).unwrap().count(), 0, "sin temporales");
+    }
+
     proptest::proptest! {
         #[test]
         fn decode_never_panics(bytes in proptest::collection::vec(proptest::num::u8::ANY, 0..300)) {
-            let _ = decode_file(&bytes);
+            let _ = decode_file(bytes.clone());
             let mut framed = b"IDB\x01".to_vec();
             framed.extend_from_slice(&(bytes.len() as u64 * 3).to_le_bytes());
             framed.extend_from_slice(&bytes);
-            let _ = decode_file(&framed);
+            let _ = decode_file(framed.clone());
         }
     }
 }

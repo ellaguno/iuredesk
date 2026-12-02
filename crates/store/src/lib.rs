@@ -44,7 +44,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, WriteTran
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use blob::{BlobStore, MAX_BLOB_SIZE};
+pub use blob::{BlobStore, MAX_BLOB_SIZE, MAX_STREAM_BLOB_SIZE};
 pub use error::{Result, StoreError};
 pub use event_recordings::{EventRecording, MAX_RECORDINGS_PER_EVENT};
 pub use links::{EmailLink, MAX_LINKS_PER_MESSAGE, link_key};

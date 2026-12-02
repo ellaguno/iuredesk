@@ -23,8 +23,12 @@ cargo run -p iuredesk-import --example import -- --detect
 ## Garantías
 
 - **Por flujo y acotado:** mbox línea a línea (un archivo de decenas de GB o sin saltos de línea no
-  se carga en memoria), `.ics`/`.vcf` por tandas; límites por mensaje (128 MiB), por objeto PIM
-  (8 MiB), de profundidad y de número de archivos. Lo que los supera se omite con motivo.
+  se carga en memoria), `.ics`/`.vcf` por tandas; límites por mensaje en memoria (128 MiB), por
+  objeto PIM (8 MiB), de profundidad y de número de archivos. Lo que los supera se omite con motivo,
+  salvo los mensajes gigantes: de un mbox se vuelcan a `import/spill` y de un `.eml` se leen de su
+  archivo, y van al almacén de blobs por flujo (`BlobStore::put_file`, sin comprimir) hasta 4 GiB;
+  el sobre y el texto para buscar salen de su primer MiB y la clave de duplicados es
+  `Message-ID` + tamaño.
 - **Separadores `From_` hostiles:** separan solo al inicio o tras línea vacía y con forma de línea
   `From_` (hora y año); `>From` se des-escapa; CRLF y LF se conservan.
 - **Reanudable:** `<almacén>/import/checkpoint.json` (unidades terminadas, byte alcanzado en cada
@@ -72,8 +76,8 @@ cargo run -p iuredesk-import --example import -- --detect
 
 ## Pendiente
 
-- Adjuntos de más de 128 MiB y mensajes gigantes: hoy se omiten (el almacén de blobs recibe el
-  mensaje entero, sin flujo por partes).
+- Adjuntos de más de 128 MiB dentro de un `.pst` o un `.msg` (se omite ese adjunto con motivo) y
+  `.emlx` gigantes; abrir en la app un mensaje de varios GB lo lee entero en memoria.
 - Diario de Outlook; en las repeticiones cambiadas de Outlook, los asistentes y recordatorios propios de cada una (se heredan de la serie).
 - OST modernos (bloques comprimidos de 4 KiB).
 - Comando del motor/UI (asistente de migración) que llame a `find_installed` + `Importer`.

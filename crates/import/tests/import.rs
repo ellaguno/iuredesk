@@ -403,7 +403,9 @@ fn damaged_pst_and_hostile_mbox() {
     data.extend_from_slice(format!("\n\nFrom y Mon Jan 06 10:00:00 2025\n{}", msg("ok", "Chico", "ok")).as_bytes());
     write(&mbox, &data);
     let store = Store::open(dir.path().join("store")).unwrap();
-    let opts = ImportOptions { max_message_bytes: 1024 * 1024, ..Default::default() };
+    // Más grande que el tope de memoria y que el de los gigantes: se omite.
+    let opts =
+        ImportOptions { max_message_bytes: 1024 * 1024, max_huge_message_bytes: 2 * 1024 * 1024, ..Default::default() };
     let r = Importer::new(&store).options(opts).run(&[pst, ost, mbox], |_| {}).unwrap();
     assert_eq!(r.counts.messages, 1);
     assert_eq!(r.skipped_by_reason.get("too_large"), Some(&1));
@@ -533,4 +535,55 @@ fn thunderbird_mork_address_book() {
     let store2 = Store::open(dir.path().join("store2")).unwrap();
     let r = run(&store2, std::slice::from_ref(&prof));
     assert_eq!(r.counts.contacts, 122, "solo la .sqlite: {r:?}");
+}
+
+/// F5.1: mensajes más grandes que el tope de memoria se guardan por flujo (mbox volcado a un
+/// temporal, `.eml` desde su archivo) y se leen idénticos; sus vecinos no se ven afectados, no
+/// quedan temporales y reimportar no los duplica.
+#[test]
+fn huge_messages_are_streamed() {
+    let dir = tempfile::tempdir().unwrap();
+    let big_body =
+        "Línea de un adjunto enorme en base64 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n".repeat(40_000);
+    let big = format!(
+        "From: Ana <ana@example.com>\nTo: luis@example.org\nSubject: Planos gigantes\nDate: Mon, 6 Jan 2025 10:00:00 +0000\nMessage-ID: <gigante@example.com>\n\n{big_body}"
+    );
+    assert!(big.len() > 3 * 1024 * 1024);
+    let mbox = dir.path().join("archivo.mbox");
+    write(
+        &mbox,
+        format!(
+            "From x Mon Jan 06 10:00:00 2025\n{}\nFrom y Mon Jan 06 10:00:00 2025\n{big}\nFrom z Mon Jan 06 11:00:00 2025\n{}\n",
+            msg("antes", "Antes", "a"),
+            msg("despues", "Después", "b")
+        ),
+    );
+    let eml = dir.path().join("suelto.eml");
+    let suelto = big.replace("gigante@", "gigante-eml@").replace("Planos gigantes", "Planos sueltos");
+    write(&eml, &suelto);
+    let store = Store::open(dir.path().join("store")).unwrap();
+    let opts = ImportOptions { max_message_bytes: 1024 * 1024, ..Default::default() };
+    let r = Importer::new(&store).options(opts.clone()).run(&[mbox.clone(), eml.clone()], |_| {}).unwrap();
+    assert_eq!(r.counts.messages, 4, "{r:?}");
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let all: Vec<MessageEnvelope> = store
+        .account_labels()
+        .unwrap()
+        .into_iter()
+        .flat_map(|a| store.folders(a.id).unwrap())
+        .flat_map(|f| store.list_envelopes(f.id, 0, 100).unwrap())
+        .collect();
+    let g = all.iter().find(|e| e.subject == "Planos gigantes").expect("el gigante del mbox");
+    assert_eq!(g.size, big.len() as u64);
+    assert_eq!(g.from[0].addr, "ana@example.com");
+    assert_eq!(store.get_raw(g.id).unwrap(), big.as_bytes(), "idéntico, sin el separador del mbox");
+    let s = all.iter().find(|e| e.subject == "Planos sueltos").expect("el .eml gigante");
+    assert_eq!(store.get_raw(s.id).unwrap(), suelto.as_bytes());
+    assert!(all.iter().any(|e| e.subject == "Antes") && all.iter().any(|e| e.subject == "Después"));
+    let spill = dir.path().join("store/import/spill");
+    assert!(!spill.exists() || std::fs::read_dir(&spill).unwrap().count() == 0, "sin temporales");
+    // Reimportar desde cero no duplica.
+    let again = ImportOptions { resume: false, ..opts };
+    let r2 = Importer::new(&store).options(again).run(&[mbox, eml], |_| {}).unwrap();
+    assert_eq!((r2.counts.messages, r2.counts.duplicates), (0, 4), "{r2:?}");
 }
