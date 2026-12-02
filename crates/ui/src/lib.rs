@@ -18,6 +18,7 @@ mod attach_ui;
 mod avatars;
 mod calendar;
 mod compose;
+mod compose_images;
 mod contact_editor;
 mod crash_ui;
 mod diagnostics;

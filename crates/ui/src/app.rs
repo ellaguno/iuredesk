@@ -395,6 +395,32 @@ impl DeskApp {
         self.composers.first().map(|w| w.cd.draft.subject.clone())
     }
 
+    /// «Insertar imagen…» en la primera ventana de redacción con este archivo (pruebas y capturas).
+    pub fn composer_insert_image(&mut self, path: &std::path::Path) {
+        let Some(window) = self.composers.first().map(|w| w.id) else { return };
+        let image = Some(crate::compose_images::prepare_file(path));
+        crate::compose::on_picked_image(self, crate::compose::PickedImage { window, image });
+    }
+
+    /// Adjuntos en línea de la primera ventana de redacción (pruebas).
+    pub fn composer_inline_images(&self) -> usize {
+        self.composers
+            .first()
+            .map(|w| {
+                w.cd.draft
+                    .attachments
+                    .iter()
+                    .filter(|a| matches!(a.kind, iuredesk_engine::iuredesk_compose::AttachmentKind::Inline { .. }))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Destinatarios «Para» de la primera ventana de redacción (pruebas).
+    pub fn composer_to(&self) -> Vec<String> {
+        self.composers.first().map(|w| w.cd.draft.to.iter().map(|m| m.addr.clone()).collect()).unwrap_or_default()
+    }
+
     /// Lo escrito en el cuerpo de la primera ventana de redacción, en Markdown (pruebas).
     pub fn composer_body(&self) -> Option<String> {
         self.composers.first().map(|w| w.editor.text.clone())
@@ -1059,6 +1085,10 @@ impl DeskApp {
                             } else {
                                 self.note_preview.on_done(ctx, *done);
                             }
+                        }
+                    } else if value.is::<crate::compose::PickedImage>() {
+                        if let Ok(p) = value.downcast::<crate::compose::PickedImage>() {
+                            crate::compose::on_picked_image(self, *p);
                         }
                     } else if value.is::<crate::compose::PickedFiles>() {
                         if let Ok(p) = value.downcast::<crate::compose::PickedFiles>() {

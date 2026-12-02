@@ -653,3 +653,91 @@ fn reply_opens_ready_to_type_in_the_message() {
     assert_eq!(h.state().composer_body().unwrap_or_default().trim(), "", "no se escribió en el mensaje");
     assert!(h.query_all_by_value("ana@example.com").next().is_some(), "lo escrito va al campo «Para»");
 }
+
+/// Un clic de verdad: presionar en un cuadro y soltar en otro (así llega del ratón).
+fn slow_click(h: &mut Harness<'_, DeskApp>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(1);
+}
+
+/// Regresión (dueño 2026-12-02): elegir una sugerencia de destinatario con el ratón dejaba lo
+/// escrito como burbuja inválida, y la X de una burbuja no respondía al clic.
+#[test]
+fn recipient_suggestion_and_chip_x_work_with_the_mouse() {
+    use egui::accesskit::Role;
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(sample_app(dir.path(), false), vec2(1440.0, 900.0));
+    settle(&mut h);
+    h.get_by_label("Nuevo mensaje").click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::TextInput, "Para").focus();
+    h.run();
+    h.event(egui::Event::Text("carmen".into()));
+    settle(&mut h);
+    let at = h.get_by_label_contains("carmen.brown@example.net").rect().center();
+    slow_click(&mut h, at);
+    settle(&mut h);
+    assert_eq!(h.state().composer_to(), ["carmen.brown@example.net"], "la sugerencia elegida, nada más");
+
+    let x = h.get_by_label("Quitar carmen.brown@example.net").rect().center();
+    slow_click(&mut h, x);
+    settle(&mut h);
+    assert!(h.state().composer_to().is_empty(), "la X quita la burbuja");
+}
+
+/// Pedido del dueño (2026-12-02): una imagen dentro del texto del correo. «Insertar imagen…» la
+/// pone en el cursor como imagen en línea y sale dentro del mensaje (`image/png` con su
+/// `Content-ID`); si se borra del texto, ya no viaja.
+#[test]
+fn image_inside_the_message_body() {
+    use egui::accesskit::Role;
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(sample_app(dir.path(), false), vec2(1440.0, 900.0));
+    settle(&mut h);
+    h.get_by_label("Nuevo mensaje").click();
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Insertar imagen").is_some(), "el botón de la barra");
+    let png = dir.path().join("plano.png");
+    image::RgbaImage::from_pixel(60, 40, image::Rgba([20, 90, 160, 255])).save(&png).unwrap();
+    h.state_mut().composer_insert_image(&png);
+    settle(&mut h);
+    let body = h.state().composer_body().unwrap();
+    assert!(body.contains("](cid:img-"), "{body}");
+    assert_eq!(h.state().composer_inline_images(), 1);
+
+    h.get_by_role_and_label(Role::TextInput, "Para").focus();
+    h.run_steps(1);
+    h.event(egui::Event::Text("ana@example.com,".into()));
+    settle(&mut h);
+    h.get_by_role_and_label(Role::TextInput, "Asunto").focus();
+    h.run_steps(1);
+    h.event(egui::Event::Text("Con plano".into()));
+    settle(&mut h);
+    h.get_by_label("Enviar").click();
+    settle(&mut h);
+    let out = h.state().session.outbox_entries();
+    assert_eq!(out.len(), 1);
+    let blob = h.state().session.store().blobs().get(&out[0].draft_blob).unwrap();
+    let queued = String::from_utf8_lossy(&blob);
+    assert!(
+        queued.contains("plano.png") && queued.contains("img-"),
+        "la imagen va con el borrador: {}",
+        &queued[..queued.len().min(400)]
+    );
+}

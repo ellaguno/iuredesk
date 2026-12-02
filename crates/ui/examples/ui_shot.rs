@@ -537,6 +537,20 @@ fn main() -> Result<(), String> {
             }
         }
         app.demo_compose();
+        // `--compose-image`: una imagen dentro del texto («Insertar imagen…»).
+        if args.iter().any(|a| a == "--compose-image") {
+            let png = dir.path().join("plano-del-local.png");
+            let img = image::RgbaImage::from_fn(520, 220, |x, y| {
+                if x < 6 || y < 6 || x > 513 || y > 213 || (x > 180 && x < 186) || (y > 110 && y < 116 && x < 300) {
+                    image::Rgba([40, 60, 90, 255])
+                } else {
+                    image::Rgba([235, 240, 248, 255])
+                }
+            });
+            if img.save(&png).is_ok() {
+                app.composer_insert_image(&png);
+            }
+        }
     }
     // UX-28: `--contact-photos`: fotos de prueba (degradados) para la mitad de los contactos.
     if args.iter().any(|a| a == "--contact-photos") {

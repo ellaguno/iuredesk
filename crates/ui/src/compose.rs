@@ -30,6 +30,12 @@ pub(crate) struct PickedFiles {
     pub paths: Vec<PathBuf>,
 }
 
+/// «Insertar imagen…»: la imagen elegida, ya preparada (o por qué no se pudo).
+pub(crate) struct PickedImage {
+    pub window: u64,
+    pub image: Option<Result<crate::compose_images::Prepared, String>>,
+}
+
 /// UX-28: destinatario que se arrastra entre Para, CC y CCO (de una misma ventana).
 #[derive(Clone, Debug)]
 struct DragRecipient {
@@ -108,6 +114,10 @@ pub struct ComposeWindow {
     /// En su propia ventana del sistema, maximizada (para escribir a sus anchas, fuera de los
     /// límites de IureDesk).
     pub(crate) own_window: bool,
+    /// Imágenes pegadas o soltadas en el cuerpo, hasta pasar al borrador.
+    images: std::sync::Arc<crate::compose_images::ComposeImages>,
+    /// Markdown que se inserta en el cursor en el siguiente cuadro («Insertar imagen…»).
+    pending_insert: Option<String>,
 }
 
 /// Cuadros en que se insiste en poner el foco al abrir el redactor.
@@ -121,6 +131,7 @@ enum Act {
     Close,
     Discard,
     Attach,
+    InsertImage,
     Signature,
     Identity(AccountId, Identity),
 }
@@ -138,6 +149,8 @@ impl ComposeWindow {
             show_cc,
             focus_body_next: false,
             link_url: None,
+            images: Default::default(),
+            pending_insert: None,
             sched: None,
             dirty_since: None,
             open: true,
@@ -230,10 +243,16 @@ impl ComposeWindow {
             self.commit_field(f);
         }
         self.cd.draft.body = self.editor.to_rich();
-        // Los dibujos de un envío anterior (si falló o se deshizo) no se quedan como adjuntos.
-        self.cd.draft.attachments.retain(|a| {
-            !matches!(&a.kind, iuredesk_engine::iuredesk_compose::AttachmentKind::Inline { content_id }
-                if content_id.starts_with(crate::md_body::DRAW_CID))
+        // Los dibujos de un envío anterior (si falló o se deshizo) no se quedan como adjuntos, ni
+        // las imágenes del cuerpo que se borraron del texto.
+        let used = self.cd.draft.body.content_ids();
+        self.cd.draft.attachments.retain(|a| match &a.kind {
+            iuredesk_engine::iuredesk_compose::AttachmentKind::Inline { content_id } => {
+                !content_id.starts_with(crate::md_body::DRAW_CID)
+                    && (!content_id.starts_with(crate::compose_images::BODY_CID)
+                        || used.iter().any(|u| u.eq_ignore_ascii_case(content_id)))
+            }
+            _ => true,
         });
     }
 
@@ -472,6 +491,17 @@ fn run_act(app: &mut DeskApp, ctx: &Context, i: usize, act: Act) {
             w.open = false;
             app.notice(Notice::info("Message discarded", "Mensaje descartado"));
         }
+        Act::InsertImage => {
+            let window = w.id;
+            app.session.spawn_blocking(move || {
+                let path = rfd::FileDialog::new()
+                    .set_title(pick("Insert image", "Insertar imagen"))
+                    .add_filter(pick("Images", "Imágenes"), &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+                    .pick_file();
+                let image = path.map(|p| crate::compose_images::prepare_file(&p));
+                JobOutput::Custom(Box::new(PickedImage { window, image }))
+            });
+        }
         Act::Attach => {
             let window = w.id;
             app.session.spawn_blocking(move || {
@@ -525,6 +555,65 @@ pub fn on_dropped(app: &mut DeskApp, paths: Vec<PathBuf>) {
     }
 }
 
+/// «Insertar imagen…»: adjunto en línea y su Markdown en el cursor del cuerpo.
+pub(crate) fn on_picked_image(app: &mut DeskApp, picked: PickedImage) {
+    let Some(w) = app.composers.iter_mut().find(|w| w.id == picked.window) else { return };
+    match picked.image {
+        None => {}
+        Some(Err(e)) => w.error = Some(e),
+        Some(Ok(p)) => {
+            let (att, md) = crate::compose_images::inline(p);
+            add_inline(w, att);
+            w.pending_insert = Some(format!("\n\n{md}\n\n"));
+            w.touch();
+        }
+    }
+}
+
+/// Suma una imagen en línea al borrador (una sola vez por `Content-ID`).
+fn add_inline(w: &mut ComposeWindow, att: iuredesk_engine::iuredesk_compose::Attachment) {
+    use iuredesk_engine::iuredesk_compose::AttachmentKind;
+    let cid = match &att.kind {
+        AttachmentKind::Inline { content_id } => content_id.clone(),
+        _ => return,
+    };
+    let present =
+        w.cd.draft
+            .attachments
+            .iter()
+            .any(|a| matches!(&a.kind, AttachmentKind::Inline { content_id } if content_id.eq_ignore_ascii_case(&cid)));
+    if !present {
+        w.cd.draft.attachments.push(att);
+    }
+}
+
+/// Un botón de la barra con el dibujo de una imagen (marco, montaña y sol).
+fn image_button(ui: &mut Ui, tip: &str) -> bool {
+    let c = theme::colors(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 5.0, c.hover);
+    }
+    let r = egui::Rect::from_center_size(rect.center(), vec2(16.0, 13.0));
+    let stroke = Stroke::new(1.4, c.text);
+    let p = ui.painter();
+    p.rect_stroke(r, 2.0, stroke, egui::StrokeKind::Middle);
+    p.circle_stroke(r.left_top() + vec2(5.0, 4.0), 1.6, stroke);
+    p.line(
+        vec![
+            r.left_bottom() + vec2(1.0, -1.0),
+            r.left_bottom() + vec2(6.0, -6.5),
+            r.left_bottom() + vec2(9.0, -3.5),
+            r.left_bottom() + vec2(11.5, -6.0),
+            r.right_bottom() + vec2(-1.0, -1.0),
+        ],
+        stroke,
+    );
+    let resp = resp.on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    resp.clicked()
+}
+
 /// Archivos elegidos en el selector.
 pub fn on_picked(app: &mut DeskApp, picked: PickedFiles) {
     if let Some(w) = app.composers.iter_mut().find(|w| w.id == picked.window) {
@@ -537,13 +626,14 @@ fn field_label(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add_sized(vec2(52.0, 22.0), egui::Label::new(RichText::new(text).color(c.text_muted)))
 }
 
-/// Burbuja de un destinatario; devuelve si se pidió quitarla y la respuesta de su marco (para
-/// arrastrarla, UX-28).
-fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Response) {
+/// Una burbuja: si se pidió quitarla (su X) y el rectángulo del nombre (lo que se arrastra; la X
+/// queda fuera para que su clic llegue).
+fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Rect) {
     let c = theme::colors(ui);
     let ok = is_valid(m);
     let mut remove = false;
-    let frame = egui::Frame::new()
+    let mut name_rect = egui::Rect::NOTHING;
+    egui::Frame::new()
         .fill(if ok { c.surface_alt } else { iurefficient_ui::theme::colors(ui).danger.gamma_multiply(0.12) })
         .stroke(Stroke::new(1.0, if ok { c.separator } else { c.danger }))
         .corner_radius(10)
@@ -553,6 +643,7 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Response) {
             ui.horizontal(|ui| {
                 let label = m.name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&m.addr);
                 let r = ui.label(RichText::new(label).color(if ok { c.text } else { c.danger }));
+                name_rect = r.rect;
                 let tip = if ok {
                     m.addr.clone()
                 } else {
@@ -566,7 +657,14 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Response) {
                 }
             });
         });
-    (remove, frame.response)
+    (remove, name_rect)
+}
+
+/// ¿Se presionó sobre la sugerencia? Se elige al presionar y no al soltar: al presionar, el campo
+/// pierde el foco y en el cuadro siguiente la lista ya no se dibuja, así que el clic «completo»
+/// nunca llegaba y lo escrito a medias quedaba como destinatario (regresión del dueño 2026-12-02).
+fn pressed(r: &egui::Response) -> bool {
+    r.clicked() || (r.is_pointer_button_down_on() && r.ctx.input(|i| i.pointer.primary_pressed()))
 }
 
 /// Fila de destinatarios con burbujas, campo de texto y sugerencias.
@@ -598,13 +696,13 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             let mut remove = None;
             for (k, m) in w.list(f).clone().iter().enumerate() {
-                let (x, frame) = chip(ui, m);
+                let (x, name_rect) = chip(ui, m);
                 if x {
                     remove = Some(k);
                 }
-                // UX-28: la burbuja se arrastra a otro campo (Para, CC, CCO).
+                // UX-28: la burbuja se arrastra (por su nombre) a otro campo (Para, CC, CCO).
                 let drag = ui
-                    .interact(frame.rect, egui::Id::unique(("compose-chip", w.id, f as u8, k)), Sense::drag())
+                    .interact(name_rect, egui::Id::unique(("compose-chip", w.id, f as u8, k)), Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::Grab);
                 if drag.drag_started() {
                     drag.dnd_set_drag_payload(DragRecipient { window: w.id, from: f, addr: m.addr.clone() });
@@ -699,7 +797,7 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
                         ));
                         let r =
                             r.on_hover_text(pick("Group: adds all its members", "Grupo: agrega a todos sus miembros"));
-                        if r.clicked() {
+                        if pressed(&r) {
                             chosen = Some(k);
                         }
                     }
@@ -710,7 +808,7 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
                         };
                         let r =
                             ui.add(egui::Button::selectable(k + g == w.suggest.idx, RichText::new(text).color(c.text)));
-                        if r.clicked() {
+                        if pressed(&r) {
                             chosen = Some(k + g);
                         }
                     }
@@ -726,6 +824,8 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
                 }
             }
             w.suggest = Suggest::default();
+            // Se sigue escribiendo en el mismo campo.
+            ui.memory_mut(|mem| mem.request_focus(id));
             w.touch();
         }
     }
@@ -910,6 +1010,15 @@ fn form(
         if toolbar::fmt_button(ui, Fmt::Icon(Icon::Attachment), pick("Attach files", "Adjuntar archivos")) {
             acts.push(Act::Attach);
         }
+        if image_button(
+            ui,
+            pick(
+                "Insert image… (you can also paste one with Ctrl+V)",
+                "Insertar imagen… (también puedes pegarla con Ctrl+V)",
+            ),
+        ) {
+            acts.push(Act::InsertImage);
+        }
         if toolbar::fmt_button(ui, Fmt::Draw(Glyph::Signature), pick("Insert my signature", "Insertar mi firma")) {
             acts.push(Act::Signature);
         }
@@ -986,10 +1095,19 @@ fn form(
         if let Some(e) = &w.error {
             ui.label(RichText::new(e).color(c.danger));
         }
-        if !w.cd.draft.attachments.is_empty() {
+        // Las imágenes que se ven en el texto no van en la barra de adjuntos: se quitan
+        // borrándolas del texto (quitarlas aquí dejaría una imagen rota).
+        let in_body = |a: &iuredesk_engine::iuredesk_compose::Attachment| {
+            matches!(&a.kind, iuredesk_engine::iuredesk_compose::AttachmentKind::Inline { content_id }
+                if w.editor.text.contains(&format!("cid:{content_id}")))
+        };
+        if w.cd.draft.attachments.iter().any(|a| !in_body(a)) {
             let mut remove = None;
             ui.horizontal_wrapped(|ui| {
                 for (k, a) in w.cd.draft.attachments.iter().enumerate() {
+                    if in_body(a) {
+                        continue;
+                    }
                     egui::Frame::new()
                         .fill(c.surface_alt)
                         .stroke(Stroke::new(1.0, c.separator))
@@ -1058,8 +1176,21 @@ fn form(
                 math: Some(std::sync::Arc::new(crate::note_diagrams::NoteFormulas::new(ui, true))),
                 paste: Some(std::sync::Arc::new(iure_doc_ui::SystemClipboard)),
                 spell: Some(env.speller.clone()),
+                images: Some(w.images.clone()),
                 ..Default::default()
             };
+            // «Insertar imagen…»: en el cursor (sin cursor, al final).
+            if let Some(md) = w.pending_insert.take() {
+                if !iure_doc_ui::apply_external(
+                    ui.ctx(),
+                    body_id,
+                    &mut w.editor.text,
+                    iure_doc_ui::ExternalEdit::Replace(md.clone()),
+                ) {
+                    w.editor.text.push_str(&md);
+                }
+                w.editor.changed = true;
+            }
             // Por bloques (con su propio desplazamiento): formato al escribir, `/`, buscar…
             let out = iure_doc_ui::show_blocks_hooks(
                 ui,
@@ -1072,6 +1203,11 @@ fn form(
                 egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, pick("Message", "Mensaje"))
             });
             if out.changed {
+                w.editor.changed = true;
+            }
+            // Imágenes pegadas (Ctrl+V) o soltadas: al borrador, como adjuntos en línea.
+            for att in w.images.drain() {
+                add_inline(w, att);
                 w.editor.changed = true;
             }
             if let Some(l) = out.link {
