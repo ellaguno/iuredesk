@@ -114,11 +114,22 @@ impl TokenManager {
     /// Guarda el resultado de un inicio de sesión: el token de refresco en el llavero y el de
     /// acceso en memoria (sirve para [`TokenAudience::Mail`], que es para el que se canjeó).
     pub async fn store_login(&self, account_id: &str, tokens: &TokenSet) -> Result<(), Error> {
+        self.store_login_for(account_id, tokens, TokenAudience::Mail).await
+    }
+
+    /// Como [`Self::store_login`], para un inicio de sesión que pidió otro recurso (el EWS de un
+    /// Exchange local, F8.3).
+    pub async fn store_login_for(
+        &self,
+        account_id: &str,
+        tokens: &TokenSet,
+        audience: TokenAudience,
+    ) -> Result<(), Error> {
         let refresh_token = tokens.refresh_token.clone().ok_or(Error::NoRefreshToken)?;
         let (secrets, id) = (self.secrets.clone(), account_id.to_string());
         blocking(move || secrets.set(&id, SecretPurpose::OAuthRefresh, &refresh_token)).await?;
         self.invalidate(account_id);
-        *self.slot(account_id, TokenAudience::Mail)?.lock().await = Some(tokens.clone());
+        *self.slot(account_id, audience)?.lock().await = Some(tokens.clone());
         Ok(())
     }
 
@@ -134,7 +145,15 @@ impl TokenManager {
     }
 
     async fn fetch(&self, account: &Account, audience: TokenAudience) -> Result<String, Error> {
-        let config = self.provider(account_provider(account)?)?;
+        let base = self.provider(account_provider(account)?)?;
+        // F8.3: el recurso de EWS es el servidor de la cuenta.
+        let exchange;
+        let config = if audience == TokenAudience::Ews {
+            exchange = base.for_exchange(&exchange_server(account))?;
+            &exchange
+        } else {
+            base
+        };
         let slot = self.slot(&account.id, audience)?;
         let mut cached = slot.lock().await;
         if let Some(t) = cached.as_ref()
@@ -176,6 +195,17 @@ impl TokenManager {
             }
             Err(e) => Err(e),
         }
+    }
+}
+
+/// El servidor de EWS de una cuenta de Exchange local (su URL, o `https://host:puerto`).
+pub fn exchange_server(account: &Account) -> String {
+    let i = &account.incoming;
+    let host = i.host.trim();
+    if host.contains("://") || i.port == 0 || i.port == 443 {
+        host.to_string()
+    } else {
+        format!("https://{host}:{}", i.port)
     }
 }
 

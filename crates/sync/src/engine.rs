@@ -201,23 +201,25 @@ impl SyncEngine {
                         }
                     }
                 }
-                BackendKind::Ews => match EwsAccount::new(Arc::clone(&ctx), Arc::clone(&auth.secrets)) {
-                    Ok(e) => {
-                        let (t, s) = (tx.clone(), inner.shutdown.subscribe());
-                        tasks.push(rt.spawn(run_poll_inbox(opts.graph_inbox_poll, t, s)));
-                        let e = Arc::new(e);
-                        // F8.2: avisos en vivo; el sondeo sigue como respaldo.
-                        if opts.idle {
-                            let (w, t, s) = (Arc::clone(&e), tx.clone(), inner.shutdown.subscribe());
-                            tasks.push(rt.spawn(run_ews_stream(w, t, s)));
+                BackendKind::Ews => {
+                    match EwsAccount::new(Arc::clone(&ctx), Arc::clone(&auth.secrets), auth.tokens.clone()) {
+                        Ok(e) => {
+                            let (t, s) = (tx.clone(), inner.shutdown.subscribe());
+                            tasks.push(rt.spawn(run_poll_inbox(opts.graph_inbox_poll, t, s)));
+                            let e = Arc::new(e);
+                            // F8.2: avisos en vivo; el sondeo sigue como respaldo.
+                            if opts.idle {
+                                let (w, t, s) = (Arc::clone(&e), tx.clone(), inner.shutdown.subscribe());
+                                tasks.push(rt.spawn(run_ews_stream(w, t, s)));
+                            }
+                            e
                         }
-                        e
+                        Err(e) => {
+                            ctx.emit_error(&e);
+                            continue;
+                        }
                     }
-                    Err(e) => {
-                        ctx.emit_error(&e);
-                        continue;
-                    }
-                },
+                }
                 BackendKind::Imap => {
                     let pool = Arc::new(ImapPool::new(account.clone(), Arc::clone(&auth), &opts));
                     inner.pools.push(Arc::clone(&pool));

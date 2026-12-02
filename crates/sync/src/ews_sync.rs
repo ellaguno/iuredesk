@@ -113,15 +113,44 @@ impl EwsAuth for SecretAuth {
     }
 }
 
-/// Cliente de EWS de una cuenta con su contraseña del llavero.
-pub(crate) fn client_for(account: &Account, secrets: Arc<dyn SecretStore>, timeout: Duration) -> Result<EwsClient> {
-    if matches!(account.incoming.auth, AuthMethod::OAuth2 { .. }) {
-        return Err(SyncError::Ews(EwsError::Auth(
-            "Exchange local con inicio de sesión de la organización aún no está disponible".into(),
-        )));
-    }
+/// F8.3: un token de la organización (autenticación moderna híbrida) para el EWS de la cuenta. Un
+/// inicio de sesión vencido o revocado es [`EwsError::Unauthorized`] (la UI pide volver a entrar).
+pub fn ews_bearer(account: &Account, tokens: Arc<dyn iuredesk_oauth::TokenProvider>) -> iuredesk_ews::BearerAuth {
+    let (acc, t) = (account.clone(), Arc::clone(&tokens));
+    let id = account.id.clone();
+    iuredesk_ews::BearerAuth::new(
+        move || {
+            let (acc, t) = (acc.clone(), Arc::clone(&t));
+            Box::pin(async move {
+                t.access_token(&acc, iuredesk_oauth::TokenAudience::Ews).await.map_err(|e| {
+                    if e.needs_reconsent() {
+                        EwsError::Unauthorized
+                    } else if matches!(e, iuredesk_oauth::Error::Http(_) | iuredesk_oauth::Error::Timeout) {
+                        EwsError::Network(e.message(true))
+                    } else {
+                        EwsError::Auth(e.message(true))
+                    }
+                })
+            })
+        },
+        move || tokens.invalidate(&id),
+    )
+}
+
+/// Cliente de EWS de una cuenta: con su contraseña del llavero o, si entra con la organización
+/// (F8.3), con su token.
+pub(crate) fn client_for(
+    account: &Account,
+    secrets: Arc<dyn SecretStore>,
+    tokens: Option<Arc<dyn iuredesk_oauth::TokenProvider>>,
+    timeout: Duration,
+) -> Result<EwsClient> {
     let i = &account.incoming;
     let url = iuredesk_ews::server_url(&i.host, i.port, i.security != Security::Plain)?;
+    if matches!(i.auth, AuthMethod::OAuth2 { .. }) {
+        let tokens = tokens.ok_or(SyncError::NoTokenProvider)?;
+        return Ok(EwsClient::new(&url, Arc::new(ews_bearer(account, tokens)), timeout)?);
+    }
     Ok(EwsClient::new(&url, Arc::new(SecretAuth::new(secrets, account)), timeout)?)
 }
 
@@ -205,8 +234,12 @@ pub(crate) struct EwsAccount {
 }
 
 impl EwsAccount {
-    pub fn new(ctx: Arc<Ctx>, secrets: Arc<dyn SecretStore>) -> Result<Self> {
-        let client = client_for(&ctx.account, secrets, ctx.opts.io_timeout)?;
+    pub fn new(
+        ctx: Arc<Ctx>,
+        secrets: Arc<dyn SecretStore>,
+        tokens: Option<Arc<dyn iuredesk_oauth::TokenProvider>>,
+    ) -> Result<Self> {
+        let client = client_for(&ctx.account, secrets, tokens, ctx.opts.io_timeout)?;
         Ok(Self::with_client(ctx, client))
     }
 
@@ -912,9 +945,15 @@ impl std::fmt::Debug for EwsSendTransport {
 }
 
 impl EwsSendTransport {
-    /// Transporte de una cuenta de Exchange local con su contraseña del llavero.
-    pub fn for_account(account: &Account, secrets: Arc<dyn SecretStore>, timeout: Duration) -> Result<Self> {
-        Ok(Self { client: client_for(account, secrets, timeout)?, host: account.incoming.host.clone() })
+    /// Transporte de una cuenta de Exchange local con su contraseña del llavero o, si entra con
+    /// la organización, con su token (F8.3).
+    pub fn for_account(
+        account: &Account,
+        secrets: Arc<dyn SecretStore>,
+        tokens: Option<Arc<dyn iuredesk_oauth::TokenProvider>>,
+        timeout: Duration,
+    ) -> Result<Self> {
+        Ok(Self { client: client_for(account, secrets, tokens, timeout)?, host: account.incoming.host.clone() })
     }
 
     /// Transporte sobre un cliente ya hecho (pruebas).
@@ -966,6 +1005,64 @@ impl Transport for EwsSendTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Proveedor de tokens falso: da `at-<audiencia>` y cuenta las invalidaciones.
+    struct FakeTokens(std::sync::atomic::AtomicUsize);
+
+    impl iuredesk_oauth::TokenProvider for FakeTokens {
+        fn access_token<'a>(
+            &'a self,
+            _account: &'a Account,
+            audience: iuredesk_oauth::TokenAudience,
+        ) -> iuredesk_oauth::BoxFuture<'a, std::result::Result<String, iuredesk_oauth::Error>> {
+            Box::pin(async move {
+                match audience {
+                    iuredesk_oauth::TokenAudience::Ews => Ok("at-ews".into()),
+                    _ => Err(iuredesk_oauth::Error::NeedsReconsent { provider: "Microsoft".into() }),
+                }
+            })
+        }
+        fn invalidate(&self, _account_id: &str) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// F8.3: una cuenta de Exchange local que entra con la organización usa su token de EWS (no
+    /// la contraseña); un 401 lo invalida; sin proveedor de tokens, error que pide volver a entrar.
+    #[tokio::test]
+    async fn hybrid_account_uses_its_ews_token() {
+        use iuredesk_ews::EwsAuth;
+        use iuredesk_model::account::{OAuthProvider, Protocol, ServerConfig};
+        let server = ServerConfig {
+            protocol: Protocol::Ews,
+            host: "https://mail.contoso.com/EWS/Exchange.asmx".into(),
+            port: 443,
+            security: Security::Tls,
+            auth: AuthMethod::OAuth2 { provider: OAuthProvider::Microsoft },
+            username: "ana@contoso.com".into(),
+        };
+        let account = Account {
+            id: "ex1".into(),
+            display_name: "Ana".into(),
+            email: "ana@contoso.com".into(),
+            kind: iuredesk_model::account::AccountKind::Exchange,
+            incoming: server.clone(),
+            outgoing: server,
+            caldav_url: None,
+            carddav_url: None,
+            identities: vec![],
+            shared_of: None,
+        };
+        let tokens = Arc::new(FakeTokens(std::sync::atomic::AtomicUsize::new(0)));
+        let auth = ews_bearer(&account, tokens.clone());
+        assert_eq!(auth.authorization().await.unwrap(), "Bearer at-ews");
+        auth.invalidate();
+        assert_eq!(tokens.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let secrets: Arc<dyn SecretStore> = Arc::new(iuredesk_accounts::MemoryStore::default());
+        assert!(client_for(&account, Arc::clone(&secrets), Some(tokens), Duration::from_secs(5)).is_ok());
+        let e = client_for(&account, secrets, None, Duration::from_secs(5)).unwrap_err();
+        assert!(e.needs_reauth(), "{e:?}");
+    }
 
     #[test]
     fn ews_item_to_envelope() {

@@ -16,7 +16,10 @@
 //! Microsoft identity platform v2 emite cada token para **un solo recurso**: Outlook
 //! (`https://outlook.office.com/`, para IMAP/POP/SMTP) o Microsoft Graph. El consentimiento se pide
 //! una vez con todos los alcances y después se pide un token por [`TokenAudience`].
-//! EWS se retira en Exchange Online: no se pide ningún alcance de EWS.
+//! EWS se retira en Exchange Online: no se pide ningún alcance de EWS para Microsoft 365. Un
+//! Exchange **local con autenticación moderna híbrida** (F8.3) sí lo usa: su EWS acepta tokens de
+//! Entra ID para el recurso que es su propia URL (`https://mail.empresa.com/EWS.AccessAsUser.All`,
+//! ver [`ews_scope`] y [`ProviderConfig::for_exchange`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +35,29 @@ pub enum TokenAudience {
     /// Graph sobre un buzón compartido o delegado (F8.1): los alcances `*.Shared`, con el token
     /// de refresco de la cuenta dueña.
     Shared,
+    /// EWS de un Exchange local con autenticación moderna híbrida (F8.3): el recurso es el
+    /// servidor de la cuenta.
+    Ews,
+}
+
+/// Alcance de EWS de un Exchange local para su URL o su host (`mail.empresa.com`,
+/// `https://mail.empresa.com/EWS/Exchange.asmx`): `https://<host>[:puerto]/EWS.AccessAsUser.All`.
+/// Solo `https`.
+pub fn ews_scope(server: &str) -> Result<String, Error> {
+    let s = server.trim();
+    let with_scheme = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+    let url =
+        url::Url::parse(&with_scheme).map_err(|_| Error::Config(format!("servidor de Exchange no válido: {s:?}")))?;
+    let host = url.host_str().filter(|h| !h.is_empty() && h.len() <= 253);
+    // `http` solo en el bucle local (servidores de prueba).
+    let loopback = host.is_some_and(|h| h == "127.0.0.1" || h.eq_ignore_ascii_case("localhost"));
+    match (url.scheme(), host) {
+        (scheme @ ("https" | "http"), Some(h)) if scheme == "https" || loopback => Ok(match url.port() {
+            Some(p) if p != 443 => format!("{scheme}://{h}:{p}/EWS.AccessAsUser.All"),
+            _ => format!("{scheme}://{h}/EWS.AccessAsUser.All"),
+        }),
+        _ => Err(Error::Config(format!("servidor de Exchange no válido: {s:?}"))),
+    }
 }
 
 /// Nombre de host del `redirect_uri` *loopback*. El receptor escucha siempre en `127.0.0.1`.
@@ -258,6 +284,9 @@ pub struct ProviderConfig {
     pub api_scopes: Vec<String>,
     /// Alcances del token para un buzón compartido ([`TokenAudience::Shared`]).
     pub shared_scopes: Vec<String>,
+    /// Alcances del token de EWS de un Exchange local ([`TokenAudience::Ews`]; los pone
+    /// [`Self::for_exchange`]).
+    pub ews_scopes: Vec<String>,
     /// Parámetros adicionales de la URL de autorización.
     pub extra_authorize_params: Vec<(String, String)>,
     pub redirect_host: RedirectHost,
@@ -280,6 +309,7 @@ impl ProviderConfig {
             mail_scopes: Vec::new(),
             api_scopes: Vec::new(),
             shared_scopes: Vec::new(),
+            ews_scopes: Vec::new(),
             extra_authorize_params: vec![("access_type".into(), "offline".into()), ("prompt".into(), "consent".into())],
             redirect_host: RedirectHost::Ipv4Loopback,
         }
@@ -311,6 +341,7 @@ impl ProviderConfig {
             mail_scopes: mail,
             api_scopes: api,
             shared_scopes: shared,
+            ews_scopes: Vec::new(),
             extra_authorize_params: vec![("prompt".into(), "select_account".into())],
             redirect_host: RedirectHost::Localhost,
         })
@@ -336,6 +367,7 @@ impl ProviderConfig {
             mail_scopes: Vec::new(),
             api_scopes: Vec::new(),
             shared_scopes: Vec::new(),
+            ews_scopes: Vec::new(),
             extra_authorize_params: Vec::new(),
             redirect_host: RedirectHost::Ipv4Loopback,
         }
@@ -347,7 +379,20 @@ impl ProviderConfig {
             TokenAudience::Mail => &self.mail_scopes,
             TokenAudience::Api => &self.api_scopes,
             TokenAudience::Shared => &self.shared_scopes,
+            TokenAudience::Ews => &self.ews_scopes,
         }
+    }
+
+    /// La misma app de Microsoft para el EWS de un Exchange local con autenticación moderna
+    /// híbrida (F8.3): el inicio de sesión pide solo ese recurso (más identidad y refresco) y el
+    /// token de [`TokenAudience::Ews`] es para él.
+    pub fn for_exchange(&self, server: &str) -> Result<Self, Error> {
+        let scope = ews_scope(server)?;
+        let mut c = self.clone();
+        c.consent_scopes = owned(MICROSOFT_OIDC_SCOPES);
+        c.consent_scopes.push(scope.clone());
+        c.ews_scopes = vec![scope, "offline_access".into()];
+        Ok(c)
     }
 
     /// Enlace para que el administrador de una organización de Microsoft apruebe IureDesk para

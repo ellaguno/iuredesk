@@ -65,6 +65,32 @@ pub(crate) async fn probe(
     })
 }
 
+/// F8.3: ¿el EWS de `url` acepta este token de la organización (autenticación moderna híbrida)?
+/// Lista las carpetas como la prueba con contraseña.
+pub async fn probe_ews_token(url: &str, access_token: &str, opts: ProbeOptions) -> Result<ProbeReport, ProbeError> {
+    let host = url.split("://").nth(1).and_then(|r| r.split(['/', ':']).next()).unwrap_or(url).to_string();
+    let timeout = opts.io_timeout.saturating_mul(3).min(opts.total_timeout);
+    let token = access_token.to_string();
+    let auth = iuredesk_ews::BearerAuth::new(
+        move || {
+            let t = token.clone();
+            Box::pin(async move { Ok(t) })
+        },
+        || {},
+    );
+    let client = EwsClient::new(url, Arc::new(auth), timeout)
+        .map_err(|e| ProbeError::Protocol(e.to_string()))?
+        .with_retry(1, Duration::from_secs(5));
+    let h = client.sync_folder_hierarchy(None).await.map_err(|e| classify(&e, &host))?;
+    let mail: Vec<String> = h.changed.iter().filter(|f| f.is_mail()).map(|f| f.name.clone()).collect();
+    Ok(ProbeReport {
+        greeting: "Exchange Web Services".into(),
+        folder_count: mail.len(),
+        folders: mail.into_iter().take(MAX_FOLDERS).collect(),
+        ..Default::default()
+    })
+}
+
 /// Exchange de una organización sin la URL de EWS (F8.3): pregunta a Autodiscover (POX) con el
 /// usuario y la contraseña y prueba las URL que dé, en orden. Devuelve el servidor que funcionó.
 ///

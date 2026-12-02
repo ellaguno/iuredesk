@@ -403,6 +403,31 @@ fn provider(app: &mut DeskApp, ui: &mut Ui) {
             password_and_test(app, ui, pick("App password", "Contraseña de app"));
         }
         Some(Flow::Password) => {
+            // F8.3: Exchange de la organización con autenticación moderna híbrida.
+            if app.session.wizard_exchange_modern() {
+                if primary_button(
+                    ui,
+                    pick(
+                        "Sign in with Microsoft (your organization)",
+                        "Iniciar sesión con Microsoft (tu organización)",
+                    ),
+                )
+                .clicked()
+                {
+                    app.session.wizard_exchange_oauth();
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(pick(
+                        "Your organization's Exchange accepts your work Microsoft account: your browser opens to sign in (with its two-step verification). IureDesk never sees your password.",
+                        "El Exchange de tu organización acepta tu cuenta de Microsoft del trabajo: se abre tu navegador para entrar (con su verificación en dos pasos). IureDesk nunca ve tu contraseña.",
+                    ))
+                    .color(c.text_muted),
+                );
+                ui.add_space(12.0);
+                ui.label(RichText::new(pick("Or with your password:", "O con tu contraseña:")).color(c.text_muted));
+                ui.add_space(4.0);
+            }
             password_and_test(app, ui, pick("Password", "Contraseña"));
         }
         None => {}

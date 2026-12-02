@@ -434,3 +434,64 @@ async fn shared_mailbox_uses_the_owners_refresh_token() {
     assert!(err.needs_reconsent(), "{err:?}");
     assert_eq!(secrets.get("acc1", SecretPurpose::OAuthRefresh).unwrap().as_deref(), Some("rt-1"));
 }
+
+/// F8.3: el alcance de EWS de un Exchange local sale de su servidor (URL, host o host con puerto);
+/// solo `https`.
+#[test]
+fn ews_scope_from_the_server() {
+    use iuredesk_oauth::ews_scope;
+    assert_eq!(ews_scope("mail.contoso.com").unwrap(), "https://mail.contoso.com/EWS.AccessAsUser.All");
+    assert_eq!(
+        ews_scope("https://mail.contoso.com/EWS/Exchange.asmx").unwrap(),
+        "https://mail.contoso.com/EWS.AccessAsUser.All"
+    );
+    assert_eq!(
+        ews_scope("https://mail.contoso.com:8443").unwrap(),
+        "https://mail.contoso.com:8443/EWS.AccessAsUser.All"
+    );
+    assert!(ews_scope("http://mail.contoso.com").is_err());
+    assert!(ews_scope("").is_err());
+    let cfg = provider(1).for_exchange("mail.contoso.com").unwrap();
+    assert!(cfg.consent_scopes.iter().any(|s| s == "https://mail.contoso.com/EWS.AccessAsUser.All"));
+    assert!(cfg.consent_scopes.iter().any(|s| s == "offline_access"));
+    assert!(!cfg.consent_scopes.iter().any(|s| s.contains("graph.microsoft.com")));
+}
+
+/// F8.3: el token de EWS de una cuenta de Exchange local se pide para su servidor, aparte del de
+/// correo, y el inicio de sesión lo deja en su lugar.
+#[tokio::test]
+async fn exchange_hybrid_token_is_for_the_accounts_server() {
+    let (port, shared) = fake_server().await;
+    let secrets = Arc::new(MemoryStore::default());
+    secrets.set("acc1", SecretPurpose::OAuthRefresh, "rt-0").unwrap();
+    let mgr =
+        TokenManager::new(http_client().unwrap(), secrets.clone()).with_provider(OAuthProvider::Google, provider(port));
+    let mut acc = account();
+    acc.incoming.protocol = Protocol::Ews;
+    acc.incoming.host = "mail.contoso.com".into();
+    acc.incoming.port = 443;
+    assert_eq!(iuredesk_oauth::exchange_server(&acc), "mail.contoso.com");
+    let t = mgr.access_token(&acc, TokenAudience::Ews).await.unwrap();
+    assert_eq!(t, "at-1");
+    {
+        let st = shared.lock().unwrap();
+        assert!(
+            st.requests[0]["scope"].contains("https://mail.contoso.com/EWS.AccessAsUser.All"),
+            "{:?}",
+            st.requests[0]
+        );
+    }
+    // Lo que deja el inicio de sesión sirve para EWS sin pedir otro.
+    let login = iuredesk_oauth::TokenSet {
+        access_token: "at-login".into(),
+        refresh_token: Some("rt-login".into()),
+        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+        scopes: vec![],
+        id_claims: None,
+    };
+    mgr.store_login_for("acc1", &login, TokenAudience::Ews).await.unwrap();
+    assert_eq!(mgr.access_token(&acc, TokenAudience::Ews).await.unwrap(), "at-login");
+    // Con el puerto aparte.
+    acc.incoming.port = 8443;
+    assert_eq!(iuredesk_oauth::exchange_server(&acc), "https://mail.contoso.com:8443");
+}

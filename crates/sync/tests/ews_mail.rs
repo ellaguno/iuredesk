@@ -501,7 +501,7 @@ async fn exchange_mail_through_ews() {
     assert!(String::from_utf8_lossy(&store.get_raw(m_old).unwrap()).contains("Cuerpo de Antiguo"));
 
     // Envío: SendAndSaveCopy con los ocultos en Bcc.
-    let t = EwsSendTransport::for_account(&acc, secrets, Duration::from_secs(10)).unwrap();
+    let t = EwsSendTransport::for_account(&acc, secrets, None, Duration::from_secs(10)).unwrap();
     assert!(t.saves_to_sent());
     let out = OutgoingMessage {
         envelope_from: "ana@contoso.com".into(),

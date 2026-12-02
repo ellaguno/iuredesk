@@ -28,6 +28,19 @@ impl FakeHttp {
         self.pages.insert(url.into(), HttpResponse { status: 401, auth_schemes, ..Default::default() });
         self
     }
+    /// 401 con el desafío `Bearer` de la autenticación moderna híbrida (F8.3).
+    fn hybrid(mut self, url: &str, challenge: &str) -> Self {
+        self.pages.insert(
+            url.into(),
+            HttpResponse {
+                status: 401,
+                auth_schemes: vec!["bearer".into(), "negotiate".into(), "ntlm".into()],
+                bearer: vec![challenge.into()],
+                ..Default::default()
+            },
+        );
+        self
+    }
     fn slow(mut self, url: &str) -> Self {
         self.slow.push(url.into());
         self
@@ -345,6 +358,26 @@ fn exchange_v2_gives_the_ews_url() {
     let hint = r.exchange.unwrap();
     assert_eq!(hint.autodiscover, [POX]);
     assert!(!r.notes.iter().any(|n| n.es.contains("suposición")));
+}
+
+/// F8.3: un Exchange local con autenticación moderna híbrida lo dice en su 401 y la pista lo lleva
+/// (con el inquilino); uno clásico no.
+#[test]
+fn exchange_hybrid_modern_auth_is_detected() {
+    let challenge = r#"Bearer client_id="00000002-0000-0ff1-ce00-000000000000", trusted_issuers="00000001-0000-0000-c000-000000000000@contoso.onmicrosoft.com", authorization_uri="https://login.windows.net/common/oauth2/authorize""#;
+    let http = FakeHttp::default()
+        .page(V2, r#"{"Protocol":"EWS","Url":"https://mail.contoso.com/EWS/Exchange.asmx"}"#)
+        .hybrid(POX, challenge);
+    let d = Discoverer::new(http, FakeDns::default());
+    let r = run(&d, "ana@contoso.com").unwrap();
+    assert_eq!(r.kind, AccountKind::Exchange);
+    let hint = r.exchange.unwrap();
+    assert!(hint.modern_auth);
+    assert_eq!(hint.tenant.as_deref(), Some("contoso.onmicrosoft.com"));
+
+    let http = FakeHttp::default().unauthorized(POX, &["negotiate", "ntlm"]);
+    let r = run(&Discoverer::new(http, FakeDns::default()), "ana@contoso.com").unwrap();
+    assert!(!r.exchange.unwrap().modern_auth);
 }
 
 #[test]

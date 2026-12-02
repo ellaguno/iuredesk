@@ -25,6 +25,13 @@ pub struct ExchangeHint {
     /// URL de `autodiscover.xml` que respondieron como Exchange (para preguntar con contraseña),
     /// en orden de preferencia.
     pub autodiscover: Vec<String>,
+    /// F8.3: el servidor acepta el inicio de sesión de la organización (autenticación moderna
+    /// híbrida: un desafío `Bearer` de Microsoft Entra).
+    #[serde(default)]
+    pub modern_auth: bool,
+    /// El inquilino de Entra, si el desafío lo dice (`trusted_issuers=…@<inquilino>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 impl ExchangeHint {
@@ -34,6 +41,10 @@ impl ExchangeHint {
 
     /// Junta otra pista (sin repetir, acotado).
     pub fn merge(&mut self, other: ExchangeHint) {
+        self.modern_auth |= other.modern_auth;
+        if self.tenant.is_none() {
+            self.tenant = other.tenant.clone();
+        }
         if self.ews_url.is_none() {
             self.ews_url = other.ews_url;
         }
@@ -87,6 +98,38 @@ pub fn parse_v2(body: &str) -> Option<String> {
     (url.len() <= 2048 && valid_host(&host) && !url.chars().any(char::is_whitespace)).then(|| url.to_string())
 }
 
+/// F8.3: ¿alguno de estos desafíos `Bearer` es de Microsoft Entra (autenticación moderna híbrida de
+/// Exchange)? Devuelve `Some(inquilino)` (el inquilino si viene en `trusted_issuers`).
+///
+/// Exchange con HMA responde, sin credenciales:
+/// `Bearer client_id="00000002-0000-0ff1-ce00-000000000000", trusted_issuers="00000001-…@<inquilino>",
+/// token_types="app_asserted_user_v1 service_asserted_app_v1", authorization_uri="https://login.windows.net/common/oauth2/authorize"`.
+pub fn modern_auth(challenges: &[String]) -> Option<Option<String>> {
+    for c in challenges.iter().take(4) {
+        let lower = c.to_ascii_lowercase();
+        let Some(at) = lower.find("authorization_uri=") else { continue };
+        let uri = c.get(at + "authorization_uri=".len()..).unwrap_or("").trim_start_matches('"');
+        let uri = uri.split(['"', ',', ' ']).next().unwrap_or("");
+        let Some(host) = crate::url_host(uri) else { continue };
+        if !(uri.starts_with("https://")
+            && ["login.microsoftonline.com", "login.windows.net", "login.microsoft.com"]
+                .iter()
+                .any(|h| host.eq_ignore_ascii_case(h)))
+        {
+            continue;
+        }
+        let tenant = lower.find("trusted_issuers=").and_then(|t| {
+            let v = c.get(t + "trusted_issuers=".len()..)?.trim_start_matches('"');
+            let v = v.split(['"', ',', ' ']).next()?;
+            let t = v.rsplit_once('@')?.1;
+            (!t.is_empty() && t.len() <= 64 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'))
+                .then(|| t.to_string())
+        });
+        return Some(tenant);
+    }
+    None
+}
+
 /// ¿Un 401 de `autodiscover.xml` es de un Exchange? (IIS ofrece NTLM o Negotiate; un hospedaje
 /// con «Autodiscover» de imitación para Outlook no.)
 pub fn looks_like_exchange(status: u16, auth_schemes: &[String]) -> bool {
@@ -126,5 +169,18 @@ mod tests {
         assert!(looks_like_exchange(401, &["negotiate".into(), "ntlm".into()]));
         assert!(!looks_like_exchange(401, &["basic".into()]));
         assert!(!looks_like_exchange(200, &["ntlm".into()]));
+    }
+
+    /// F8.3: el desafío de un Exchange con autenticación moderna híbrida; uno de otro emisor no.
+    #[test]
+    fn hybrid_modern_auth_challenge() {
+        let hma = r#"Bearer client_id="00000002-0000-0ff1-ce00-000000000000", trusted_issuers="00000001-0000-0000-c000-000000000000@f1b2c3d4-1111-2222-3333-444455556666", token_types="app_asserted_user_v1 service_asserted_app_v1", authorization_uri="https://login.windows.net/common/oauth2/authorize", error="invalid_token""#;
+        assert_eq!(modern_auth(&[hma.into()]), Some(Some("f1b2c3d4-1111-2222-3333-444455556666".into())));
+        let no_tenant = r#"Bearer authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize""#;
+        assert_eq!(modern_auth(&[no_tenant.into()]), Some(None));
+        let other = r#"Bearer authorization_uri="https://login.evil.example/authorize""#;
+        assert_eq!(modern_auth(&[other.into()]), None);
+        assert_eq!(modern_auth(&[r#"Bearer realm="x""#.into()]), None);
+        assert_eq!(modern_auth(&[]), None);
     }
 }

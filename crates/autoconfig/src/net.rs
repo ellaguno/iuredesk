@@ -39,6 +39,9 @@ pub struct HttpResponse {
     pub body: String,
     /// Esquemas de `WWW-Authenticate` (en minúsculas: `ntlm`, `negotiate`, `basic`…).
     pub auth_schemes: Vec<String>,
+    /// Desafíos `WWW-Authenticate: Bearer …` completos (para la autenticación moderna híbrida de
+    /// Exchange, F8.3).
+    pub bearer: Vec<String>,
 }
 
 /// Registro MX.
@@ -132,6 +135,15 @@ impl Http for ReqwestHttp {
             .map(str::to_ascii_lowercase)
             .take(8)
             .collect();
+        let bearer = resp
+            .headers()
+            .get_all(reqwest::header::WWW_AUTHENTICATE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter(|v| v.len() <= 4096 && v.trim_start().get(..6).is_some_and(|p| p.eq_ignore_ascii_case("bearer")))
+            .map(str::to_string)
+            .take(4)
+            .collect();
         if resp.content_length().is_some_and(|l| l > MAX_BODY as u64) {
             return Err(NetError::TooLarge);
         }
@@ -146,7 +158,7 @@ impl Http for ReqwestHttp {
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(HttpResponse { status, location, body: String::from_utf8_lossy(&body).into_owned(), auth_schemes })
+        Ok(HttpResponse { status, location, body: String::from_utf8_lossy(&body).into_owned(), auth_schemes, bearer })
     }
 }
 

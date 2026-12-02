@@ -686,6 +686,7 @@ fn exchange_discovery(base: &str) -> iuredesk_autoconfig::Discovery {
         exchange: Some(iuredesk_autoconfig::ExchangeHint {
             ews_url: None,
             autodiscover: vec![format!("{base}/autodiscover/autodiscover.xml")],
+            ..Default::default()
         }),
     }
 }
@@ -743,4 +744,131 @@ fn exchange_of_your_company_with_autodiscover() {
     assert_eq!(m.incoming.protocol, Protocol::Ews);
     assert_eq!(m.incoming.host, "mail.contoso.com");
     assert_eq!(w.password, "secreto", "lo escrito se conserva");
+}
+
+/// Exchange local con autenticación moderna híbrida (F8.3): EWS solo acepta `Bearer at-hibrido`;
+/// a lo demás, 401 con el desafío de Entra.
+fn fake_hybrid_exchange() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming().take(20) {
+            let Ok(mut c) = c else { continue };
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let (mut len, mut auth) = (0usize, String::new());
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                if lower.starts_with("authorization:") {
+                    auth = line["authorization:".len()..].trim().to_string();
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = r.read_exact(&mut body);
+            let (status, body) = if auth == "Bearer at-hibrido" {
+                (200, r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><m:SyncFolderHierarchyResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types"><m:ResponseMessages><m:SyncFolderHierarchyResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:SyncState>S1</m:SyncState><m:IncludesLastFolderInRange>true</m:IncludesLastFolderInRange><m:Changes/></m:SyncFolderHierarchyResponseMessage></m:ResponseMessages></m:SyncFolderHierarchyResponse></s:Body></s:Envelope>"#.to_string())
+            } else {
+                (401, String::new())
+            };
+            let extra = if status == 401 {
+                "WWW-Authenticate: Bearer client_id=\"00000002-0000-0ff1-ce00-000000000000\", authorization_uri=\"https://login.windows.net/common/oauth2/authorize\"\r\n"
+            } else {
+                ""
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 {status} X\r\nContent-Type: text/xml\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// F8.3: un Exchange local híbrido que acepta la cuenta de Microsoft de la organización: el
+/// asistente lo ofrece, pide el permiso para *ese* servidor, comprueba que EWS acepta el token y
+/// guarda la cuenta con OAuth (el token de refresco en el llavero, ninguna contraseña). Si el
+/// Exchange no acepta el token, se queda en la tarjeta diciendo qué pedirle a TI.
+#[test]
+fn exchange_hybrid_sign_in_with_the_organization() {
+    let base = fake_hybrid_exchange();
+    let ews = format!("{base}/EWS/Exchange.asmx");
+    let discovery = |ews: &str| iuredesk_autoconfig::Discovery {
+        email: "ana@contoso.com".into(),
+        domain: "contoso.com".into(),
+        kind: AccountKind::Exchange,
+        candidates: Vec::new(),
+        notes: Vec::new(),
+        caldav: None,
+        carddav: None,
+        timed_out: false,
+        exchange: Some(iuredesk_autoconfig::ExchangeHint {
+            ews_url: Some(ews.to_string()),
+            modern_auth: true,
+            tenant: Some("contoso.onmicrosoft.com".into()),
+            ..Default::default()
+        }),
+    };
+    let ms = |token_url: &str| {
+        ProviderConfig::custom(
+            "microsoft",
+            "Microsoft",
+            "http://127.0.0.1:9/authorize",
+            token_url,
+            ClientCredentials::new("cid", None),
+            &["openid"],
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, secrets) = session(dir.path(), &[]);
+    s.wizard_begin();
+    s.wizard.as_mut().unwrap().email = "ana@contoso.com".into();
+    s.wizard_apply_discovery(discovery(&ews));
+    assert_eq!(step(&s), Some(WizardStep::Provider));
+    assert!(s.wizard_exchange_modern(), "se ofrece el inicio de sesión de la organización");
+
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let (seen2, browser) = (Arc::clone(&seen), browser_returning("code=abc"));
+    let open: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |u: &str| {
+        *seen2.lock().unwrap() = u.to_string();
+        browser(u)
+    });
+    let ok = token_server(
+        200,
+        r#"{"access_token":"at-hibrido","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-hibrido","scope":"EWS.AccessAsUser.All"}"#,
+    );
+    s.wizard_exchange_oauth_with(Ok(ms(&ok)), Some(open), Duration::from_secs(20));
+    wait(&mut s, "alta híbrida", |s| step(s) != Some(WizardStep::Working));
+    let w = s.wizard.as_ref().unwrap();
+    assert_eq!(w.step, WizardStep::Done, "{:?}", w.message);
+    let scope = query_param(&seen.lock().unwrap(), "scope");
+    assert!(scope.contains(&format!("{base}/EWS.AccessAsUser.All")), "pide el recurso del servidor: {scope}");
+    let a = w.saved.clone().unwrap();
+    assert_eq!((a.kind, a.incoming.protocol), (AccountKind::Exchange, Protocol::Ews));
+    assert_eq!(a.incoming.host, ews);
+    assert!(matches!(a.incoming.auth, AuthMethod::OAuth2 { provider: OAuthProvider::Microsoft }));
+    assert_eq!(secrets.get(&a.id, SecretPurpose::OAuthRefresh).unwrap().as_deref(), Some("rt-hibrido"));
+    assert!(secrets.get(&a.id, SecretPurpose::Incoming).unwrap().is_none(), "sin contraseña");
+
+    // El Exchange no acepta el token: de vuelta en la tarjeta, con qué pedirle a TI.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, _) = session(dir.path(), &[]);
+    s.wizard_begin();
+    s.wizard.as_mut().unwrap().email = "ana@contoso.com".into();
+    s.wizard_apply_discovery(discovery(&ews));
+    let wrong = token_server(
+        200,
+        r#"{"access_token":"otro","token_type":"Bearer","expires_in":3600,"refresh_token":"rt","scope":"x"}"#,
+    );
+    s.wizard_exchange_oauth_with(Ok(ms(&wrong)), Some(browser_returning("code=abc")), Duration::from_secs(20));
+    wait(&mut s, "token rechazado", |s| step(s) != Some(WizardStep::Working));
+    let w = s.wizard.as_ref().unwrap();
+    assert_eq!(w.step, WizardStep::Provider, "{:?}", w.message);
+    assert!(format!("{:?}", w.message).contains("autenticación moderna"), "{:?}", w.message);
 }

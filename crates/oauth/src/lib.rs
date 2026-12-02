@@ -29,8 +29,10 @@ pub mod sasl;
 pub mod token;
 
 pub use flow::{DEFAULT_LOGIN_TIMEOUT, PendingLogin, start_login};
-pub use manager::{BoxFuture, TokenManager, TokenProvider};
-pub use provider::{ClientCredentials, MicrosoftTenant, OAuthSettings, ProviderConfig, RedirectHost, TokenAudience};
+pub use manager::{BoxFuture, TokenManager, TokenProvider, exchange_server};
+pub use provider::{
+    ClientCredentials, MicrosoftTenant, OAuthSettings, ProviderConfig, RedirectHost, TokenAudience, ews_scope,
+};
 pub use token::{IdClaims, TokenSet, http_client};
 pub use tokio_util::sync::CancellationToken;
 

@@ -421,12 +421,15 @@ impl<H: Http + Sync, D: Dns + Sync> Discoverer<H, D> {
         let pox = exchange::pox_url(origin);
         let v2_url = exchange::v2_url(origin, &email.address);
         let (v2, probe) = tokio::join!(self.fetch(&v2_url), self.http.get(&pox));
+        let hma = probe.as_ref().ok().filter(|r| r.status == 401).and_then(|r| exchange::modern_auth(&r.bearer));
         ExchangeHint {
             ews_url: v2.as_deref().and_then(exchange::parse_v2),
-            autodiscover: match probe {
-                Ok(r) if exchange::looks_like_exchange(r.status, &r.auth_schemes) => vec![pox],
+            autodiscover: match &probe {
+                Ok(r) if exchange::looks_like_exchange(r.status, &r.auth_schemes) || hma.is_some() => vec![pox],
                 _ => Vec::new(),
             },
+            modern_auth: hma.is_some(),
+            tenant: hma.flatten(),
         }
     }
 

@@ -256,7 +256,7 @@ pub enum EngineJob {
         id: MessageId,
         body: MessageBody,
     },
-    Discovery(std::result::Result<iuredesk_autoconfig::Discovery, Text>),
+    Discovery(std::result::Result<Box<iuredesk_autoconfig::Discovery>, Text>),
     /// Prueba de conexión (y secreto ya guardado) de la cuenta en curso.
     Probe(std::result::Result<(), Text>),
     /// Resultados de la libreta global para un texto (F8.4).
@@ -2389,7 +2389,7 @@ impl Session {
         }
         self.wizard_forget_other_email();
         let job = self.bg.spawn(async move {
-            let r = iuredesk_autoconfig::discover(&email).await.map_err(|e| {
+            let r = iuredesk_autoconfig::discover(&email).await.map(Box::new).map_err(|e| {
                 Text::new(
                     format!("We couldn't look up your provider ({e}). Check your internet connection."),
                     format!("No pudimos consultar tu proveedor ({e}). Revisa tu conexión a internet."),
@@ -2407,18 +2407,18 @@ impl Session {
     fn wizard_on_discovery(
         &mut self,
         id: JobId,
-        r: std::result::Result<iuredesk_autoconfig::Discovery, Text>,
+        r: std::result::Result<Box<iuredesk_autoconfig::Discovery>, Text>,
     ) -> Option<Notice> {
         let w = self.wizard.as_mut().filter(|w| w.job == Some(id))?;
         w.job = None;
         match r {
             Ok(d) if !crate::onboarding::needs_manual(&d) => {
-                self.wizard_apply_discovery(d);
+                self.wizard_apply_discovery(*d);
             }
             // Nada o solo suposiciones: al formulario manual, con lo que se haya encontrado.
             Ok(d) => {
                 let found = d.best().is_some();
-                w.discovery = Some(d);
+                w.discovery = Some(*d);
                 self.wizard_manual();
                 if let Some(w) = self.wizard.as_mut() {
                     w.message = Some(Notice::info(
@@ -2630,6 +2630,131 @@ impl Session {
         }
     }
 
+    /// F8.3: ¿el Exchange de la organización que se encontró acepta su inicio de sesión de
+    /// Microsoft (autenticación moderna híbrida)? Entonces el asistente lo ofrece.
+    pub fn wizard_exchange_modern(&self) -> bool {
+        self.wizard
+            .as_ref()
+            .filter(|w| w.reauth.is_none())
+            .and_then(|w| w.discovery.as_ref())
+            .and_then(|d| d.exchange.as_ref())
+            .is_some_and(|h| h.modern_auth)
+    }
+
+    /// F8.3: «Iniciar sesión con Microsoft» para el Exchange local (híbrido) de la organización.
+    pub fn wizard_exchange_oauth(&mut self) {
+        let mut settings = self.oauth_settings();
+        let tenant = self
+            .wizard
+            .as_ref()
+            .and_then(|w| w.discovery.as_ref())
+            .and_then(|d| d.exchange.as_ref())
+            .and_then(|h| h.tenant.clone());
+        // Una cuenta de trabajo: su inquilino si se conoce; si no, «organizaciones».
+        if matches!(
+            settings.microsoft_tenant,
+            iuredesk_oauth::MicrosoftTenant::Common | iuredesk_oauth::MicrosoftTenant::Consumers
+        ) {
+            settings.microsoft_tenant = match tenant {
+                Some(t) => iuredesk_oauth::MicrosoftTenant::Id(t),
+                None => iuredesk_oauth::MicrosoftTenant::Organizations,
+            };
+        }
+        self.wizard_exchange_oauth_with(settings.microsoft(), None, iuredesk_oauth::DEFAULT_LOGIN_TIMEOUT);
+    }
+
+    /// [`Session::wizard_exchange_oauth`] con la configuración, el «navegador» y el tiempo de
+    /// espera dados (pruebas contra un Entra y un Exchange falsos).
+    #[doc(hidden)]
+    pub fn wizard_exchange_oauth_with(
+        &mut self,
+        cfg: std::result::Result<iuredesk_oauth::ProviderConfig, iuredesk_oauth::Error>,
+        open: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+        timeout: std::time::Duration,
+    ) {
+        let Some(w) = self.wizard.as_ref() else { return };
+        let Some(d) = w.discovery.clone() else { return };
+        let url = crate::onboarding::exchange_candidate(&d)
+            .map(|c| c.incoming.host.clone())
+            .or_else(|| d.exchange.as_ref().and_then(|h| h.ews_url.clone()));
+        let Some(url) = url else {
+            if let Some(w) = self.wizard.as_mut() {
+                w.message = Some(Notice::error(Text::new(
+                    "Your organization's Exchange didn't say its address. Use “Set up manually” with the server your IT gives you.",
+                    "El Exchange de tu organización no dijo su dirección. Usa «Configurar manualmente» con el servidor que te dé TI.",
+                )));
+            }
+            return;
+        };
+        let aid = match w.reserved.map(Ok).unwrap_or_else(|| self.store.new_account_id()) {
+            Ok(a) => a,
+            Err(_) => return,
+        };
+        let (email, name) = (w.email.trim().to_string(), w.name.clone());
+        let server = iuredesk_model::account::ServerConfig {
+            protocol: iuredesk_model::account::Protocol::Ews,
+            host: url.clone(),
+            port: 443,
+            security: iuredesk_model::account::Security::Tls,
+            auth: AuthMethod::OAuth2 { provider: OAuthProvider::Microsoft },
+            username: email.clone(),
+        };
+        let mut account = crate::onboarding::exchange_account(new_account_key(aid), &name, &email, server);
+        account.incoming.auth = AuthMethod::OAuth2 { provider: OAuthProvider::Microsoft };
+        account.outgoing.auth = AuthMethod::OAuth2 { provider: OAuthProvider::Microsoft };
+        let secrets = Arc::clone(&self.secrets);
+        let cancel = iuredesk_oauth::CancellationToken::new();
+        let token = cancel.clone();
+        let link = Arc::clone(&w.oauth_link);
+        if let Ok(mut g) = link.lock() {
+            *g = None;
+        }
+        let job = self.bg.spawn(async move {
+            let r = async {
+                let fail = |e: iuredesk_oauth::Error| (crate::onboarding::oauth_failure(&e, OAuthProvider::Microsoft).text, false);
+                let cfg = cfg.and_then(|c| c.for_exchange(&url)).map_err(fail)?;
+                let http = iuredesk_oauth::http_client().map_err(fail)?;
+                let pending = iuredesk_oauth::start_login(&cfg, Some(&email)).await.map_err(fail)?;
+                if let Ok(mut g) = link.lock() {
+                    *g = Some(pending.authorize_url().to_string());
+                }
+                match &open {
+                    Some(f) => f(pending.authorize_url()),
+                    None => pending.open_browser().map_err(fail)?,
+                }
+                let tokens = pending.finish(&http, timeout, &token).await.map_err(fail)?;
+                // Que el Exchange acepte el token antes de guardar nada.
+                iuredesk_accounts::probe_ews_token(&url, &tokens.access_token, iuredesk_accounts::ProbeOptions::default())
+                    .await
+                    .map_err(|e| {
+                        let t = crate::onboarding::probe_text(&e);
+                        (
+                            Text::new(
+                                format!("{} Your organization's Exchange didn't accept the Microsoft sign-in; your IT may need to enable modern authentication for it.", t.en),
+                                format!("{} El Exchange de tu organización no aceptó el inicio de sesión de Microsoft; quizá TI tenga que activarle la autenticación moderna.", t.es),
+                            ),
+                            false,
+                        )
+                    })?;
+                iuredesk_oauth::TokenManager::new(http, secrets)
+                    .store_login_for(&account.id, &tokens, iuredesk_oauth::TokenAudience::Ews)
+                    .await
+                    .map_err(fail)?;
+                Ok(Box::new(account))
+            }
+            .await;
+            JobOutput::Engine(EngineJob::ExchangeProbe(r))
+        });
+        if let Some(w) = self.wizard.as_mut() {
+            w.reserved = Some(aid);
+            w.saved = None;
+            w.cancel = Some(cancel);
+            w.step = WizardStep::Working;
+            w.message = None;
+            w.job = Some(job);
+        }
+    }
+
     fn wizard_on_exchange(&mut self, id: JobId, r: std::result::Result<Box<Account>, (Text, bool)>) -> Option<Notice> {
         let w = self.wizard.as_mut().filter(|w| w.job == Some(id))?;
         match r {
@@ -2698,6 +2823,12 @@ impl Session {
         if let Ok(mut g) = link.lock() {
             *g = None;
         }
+        // F8.3: volver a entrar en un Exchange local híbrido pide el permiso de *su* servidor y el
+        // token es de EWS.
+        let exchange = account.incoming.protocol == iuredesk_model::account::Protocol::Ews;
+        let cfg =
+            if exchange { cfg.and_then(|c| c.for_exchange(&iuredesk_oauth::exchange_server(&account))) } else { cfg };
+        let audience = if exchange { iuredesk_oauth::TokenAudience::Ews } else { iuredesk_oauth::TokenAudience::Mail };
         let admin_link = cfg.as_ref().ok().and_then(iuredesk_oauth::ProviderConfig::admin_consent_url);
         let job = self.bg.spawn(async move {
             let r = async {
@@ -2712,7 +2843,7 @@ impl Session {
                     None => pending.open_browser()?,
                 }
                 let tokens = pending.finish(&http, timeout, &token).await?;
-                iuredesk_oauth::TokenManager::new(http, secrets).store_login(&id, &tokens).await?;
+                iuredesk_oauth::TokenManager::new(http, secrets).store_login_for(&id, &tokens, audience).await?;
                 Ok(())
             }
             .await

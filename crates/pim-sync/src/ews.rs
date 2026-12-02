@@ -31,6 +31,29 @@ mod tasks;
 /// Días de cada consulta de `CalendarView` (el servidor limita las apariciones por consulta).
 const VIEW_DAYS: i64 = 31;
 
+/// Token de la organización para el EWS de la cuenta; vencido o revocado = 401 (volver a entrar).
+fn bearer(
+    account: &iuredesk_model::account::Account,
+    tokens: Arc<dyn iuredesk_oauth::TokenProvider>,
+) -> iuredesk_ews::BearerAuth {
+    let (acc, t, id) = (account.clone(), Arc::clone(&tokens), account.id.clone());
+    iuredesk_ews::BearerAuth::new(
+        move || {
+            let (acc, t) = (acc.clone(), Arc::clone(&t));
+            Box::pin(async move {
+                t.access_token(&acc, iuredesk_oauth::TokenAudience::Ews).await.map_err(|e| {
+                    if e.needs_reconsent() {
+                        iuredesk_ews::EwsError::Unauthorized
+                    } else {
+                        iuredesk_ews::EwsError::Auth(e.message(true))
+                    }
+                })
+            })
+        },
+        move || tokens.invalidate(&id),
+    )
+}
+
 pub(crate) struct Ews {
     client: EwsClient,
     me: Vec<String>,
@@ -39,6 +62,12 @@ pub(crate) struct Ews {
 impl Ews {
     pub async fn new(ctx: &Ctx, url: &str) -> Result<Self> {
         let a = &ctx.account.account;
+        // F8.3: con el inicio de sesión de la organización (autenticación moderna híbrida), su token.
+        if matches!(a.incoming.auth, iuredesk_model::account::AuthMethod::OAuth2 { .. }) {
+            let tokens = ctx.creds.tokens.clone().ok_or(crate::PimError::NoTokenProvider)?;
+            let client = EwsClient::new(url, Arc::new(bearer(a, tokens)), ctx.opts.timeout)?;
+            return Ok(Self { client, me: ctx.account.emails() });
+        }
         let password = ctx.creds.password(a).await?;
         let user = if a.incoming.username.trim().is_empty() { a.email.clone() } else { a.incoming.username.clone() };
         let client = EwsClient::new(url, Arc::new(BasicAuth::new(&user, &password)), ctx.opts.timeout)?;

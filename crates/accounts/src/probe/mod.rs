@@ -11,7 +11,7 @@
 mod conn;
 mod ews;
 
-pub use ews::discover_exchange;
+pub use ews::{discover_exchange, probe_ews_token};
 pub use smtp::smtp_tls_parameters;
 mod imap;
 mod pop3;

@@ -199,6 +199,7 @@ impl Session {
                     (_, iuredesk_sync::BackendKind::Ews) => iuredesk_sync::EwsSendTransport::for_account(
                         a,
                         Arc::clone(&self.secrets),
+                        self.live.tokens.clone(),
                         iuredesk_compose::DEFAULT_SMTP_TIMEOUT,
                     )
                     .ok()
