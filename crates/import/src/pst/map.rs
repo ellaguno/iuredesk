@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use iuredesk_model::{
-    Attendee, AttendeeRole, Contact, ContactKind, Event, EventStatus, EventTime, Flags, GroupMember, Labeled, Mailbox,
-    Note, PartStat, PostalAddress, Reminder, Task, TaskStatus, Transparency,
+    Attendee, AttendeeRole, Contact, ContactKind, Event, EventOverride, EventStatus, EventTime, Flags, GroupMember,
+    Labeled, Mailbox, Note, PartStat, PostalAddress, Reminder, Task, TaskStatus, Transparency,
 };
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address;
@@ -734,6 +734,47 @@ pub fn event(item: &PstItem, user_tz: Tz) -> (Event, usize) {
         ev.rrule = Some(r.rrule);
         ev.exdates = r.exdates;
         modified = r.modified;
+        let local = |n: chrono::NaiveDateTime| -> EventTime {
+            if all_day {
+                EventTime::Date(n.date())
+            } else {
+                EventTime::DateTime {
+                    utc: iuredesk_dav::tz::local_to_utc(n, tz),
+                    tzid: zone.as_ref().map(|(_, name)| name.clone()),
+                }
+            }
+        };
+        // El texto propio de una repetición va en su mensaje incrustado (`PidLidExceptionReplaceTime`
+        // = inicio original en UTC).
+        let bodies: Vec<(DateTime<Utc>, String)> = item
+            .attachments
+            .iter()
+            .filter_map(|a| a.embedded.as_deref())
+            .filter_map(|e| Some((e.named_time(PropSet::Appointment, 0x8228)?, e.body_text().trim().to_string())))
+            .collect();
+        for inst in r.instances {
+            let recurrence_id = local(inst.original);
+            let orig_utc = recurrence_id.to_utc();
+            let description = bodies
+                .iter()
+                .find(|(t, _)| *t == orig_utc)
+                .map(|(_, b)| b.clone())
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| ev.description.clone());
+            ev.overrides.push(EventOverride {
+                recurrence_id,
+                start: local(inst.start),
+                end: local(inst.end.max(inst.start)),
+                summary: inst.subject.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| ev.summary.clone()),
+                location: inst.location.unwrap_or_else(|| ev.location.clone()),
+                description,
+                status: match inst.busy {
+                    Some(1) => EventStatus::Tentative,
+                    Some(_) => EventStatus::Confirmed,
+                    None => ev.status.clone(),
+                },
+            });
+        }
     }
     (ev, modified)
 }
@@ -934,6 +975,82 @@ mod tests {
         i.named.insert(Named::Id(PropSet::Appointment, 0x820D), ft(midnight_mx));
         let (e, _) = event(&i, chrono_tz::UTC);
         assert_eq!(e.start, EventTime::Date(chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap()));
+    }
+
+    /// Una repetición movida pasa a ser una aparición cambiada de la serie, con su texto propio
+    /// (del mensaje incrustado) y la hora en la zona de la cita.
+    #[test]
+    fn modified_occurrence_becomes_an_override() {
+        use recur::tests::{Moved, mins, pattern, with_exceptions};
+        let mut i = PstItem { class: "IPM.Appointment".into(), ..Default::default() };
+        i.props.insert(PR_SUBJECT, Prop::Str("Comité".into()));
+        let s = Utc.with_ymd_and_hms(2026, 1, 5, 15, 0, 0).unwrap();
+        i.named.insert(Named::Id(PropSet::Appointment, 0x820D), ft(s));
+        i.named.insert(Named::Id(PropSet::Appointment, 0x820E), ft(s + chrono::Duration::hours(1)));
+        i.named.insert(Named::Id(PropSet::Appointment, 0x8208), Prop::Str("Sala 3".into()));
+        i.named.insert(Named::Id(PropSet::Appointment, 0x8223), Prop::Bool(true));
+        let modi = [mins(2026, 1, 19)];
+        let b = with_exceptions(
+            pattern(0x200B, 1, 1, &[0b10], 0x2022, 4, &modi, &modi, mins(2026, 1, 5), mins(2026, 1, 5), 540),
+            &[Moved {
+                start: mins(2026, 1, 20) + 11 * 60,
+                end: mins(2026, 1, 20) + 12 * 60,
+                original: mins(2026, 1, 19) + 9 * 60,
+                subject: "Comité (martes)",
+                location: "",
+                busy: Some(1),
+            }],
+        );
+        i.named.insert(Named::Id(PropSet::Appointment, 0x8216), Prop::Bin(b));
+        // Su mensaje incrustado: el texto propio (inicio original = 19 de enero 9:00 en UTC, la
+        // zona de la cita al no tener otra).
+        let mut inner =
+            PstItem { class: "IPM.OLE.CLASS.{00061055-0000-0000-C000-000000000046}".into(), ..Default::default() };
+        inner
+            .named
+            .insert(Named::Id(PropSet::Appointment, 0x8228), ft(Utc.with_ymd_and_hms(2026, 1, 19, 9, 0, 0).unwrap()));
+        inner.props.insert(PR_BODY, Prop::Str("Esta vez revisamos el presupuesto.".into()));
+        i.attachments.push(Attachment { embedded: Some(Box::new(inner)), hidden: true, ..Default::default() });
+        let (e, modified) = event(&i, chrono_tz::UTC);
+        assert_eq!(modified, 0);
+        assert_eq!(e.overrides.len(), 1);
+        let o = &e.overrides[0];
+        assert_eq!(o.recurrence_id.to_utc(), Utc.with_ymd_and_hms(2026, 1, 19, 9, 0, 0).unwrap());
+        assert_eq!(o.start.to_utc(), Utc.with_ymd_and_hms(2026, 1, 20, 11, 0, 0).unwrap());
+        assert_eq!(o.end.to_utc(), Utc.with_ymd_and_hms(2026, 1, 20, 12, 0, 0).unwrap());
+        assert_eq!(
+            (o.summary.as_str(), o.location.as_str()),
+            ("Comité (martes)", "Sala 3"),
+            "lo no cambiado se hereda"
+        );
+        assert_eq!(o.description, "Esta vez revisamos el presupuesto.");
+        assert_eq!(o.status, EventStatus::Tentative);
+        assert!(e.exdates.is_empty());
+
+        // En el calendario (zona de la cita: Ciudad de México): la del 19 ya no está, en su lugar
+        // la del martes 20 a las 11:00 con su asunto; las demás siguen a las 9:00.
+        let mut tzdef = vec![2u8, 1, 0, 0, 2, 0];
+        let name: Vec<u16> = "Central Standard Time (Mexico)".encode_utf16().collect();
+        tzdef.extend((name.len() as u16).to_le_bytes());
+        for u in name {
+            tzdef.extend(u.to_le_bytes());
+        }
+        i.named.insert(Named::Id(PropSet::Appointment, 0x825E), Prop::Bin(tzdef));
+        let (mut e, _) = event(&i, chrono_tz::UTC);
+        let dir = tempfile::tempdir().unwrap();
+        let store = iuredesk_store::Store::open(dir.path()).unwrap();
+        e.calendar = store
+            .put_calendar(&iuredesk_model::Calendar { account: iuredesk_model::AccountId(1), ..Default::default() })
+            .unwrap();
+        e.uid = "comite".into();
+        store.put_event(&e).unwrap();
+        let from = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let to = Utc.with_ymd_and_hms(2026, 2, 28, 0, 0, 0).unwrap();
+        let occ = iuredesk_pim_sync::occurrences_between(&store, &[], from, to, chrono_tz::UTC).unwrap();
+        let starts: Vec<String> = occ.iter().map(|o| o.start.to_utc().format("%m-%d %H:%M").to_string()).collect();
+        assert_eq!(starts, ["01-05 15:00", "01-12 15:00", "01-20 17:00", "01-26 15:00"], "{occ:?}");
+        let moved = occ.iter().find(|o| o.start.to_utc().format("%d").to_string() == "20").unwrap();
+        assert_eq!(moved.summary, "Comité (martes)");
     }
 
     #[test]
