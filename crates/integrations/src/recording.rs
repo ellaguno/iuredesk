@@ -22,6 +22,9 @@ pub struct Recording {
     client: McpClient,
     /// Archivo donde se graba.
     pub path: PathBuf,
+    /// Aviso de IureTranscribe al empezar (p. ej., la carpeta de grabaciones no se pudo crear y
+    /// se graba en la de respaldo; desde la 0.8.8), en el idioma de IureTranscribe.
+    pub warning: Option<String>,
 }
 
 /// Cómo va la grabación.
@@ -76,7 +79,12 @@ impl Suite {
         let args = if title.is_empty() { json!({}) } else { json!({ "title": title }) };
         let data = client.call_tool("start_recording", args, Some(TIMEOUT))?.into_ok()?.data().unwrap_or_default();
         let path = data.get("path").and_then(Value::as_str).map(PathBuf::from).unwrap_or_default();
-        Ok(Outcome::Ready(Recording { client, path }))
+        let warning = data
+            .get("warning")
+            .and_then(Value::as_str)
+            .map(|w| w.trim().chars().take(600).collect::<String>())
+            .filter(|w| !w.is_empty());
+        Ok(Outcome::Ready(Recording { client, path, warning }))
     }
 }
 

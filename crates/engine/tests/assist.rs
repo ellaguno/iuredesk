@@ -312,6 +312,38 @@ fn missing_sister_app_is_an_invitation_not_an_error() {
     assert!(ev.iter().all(|e| matches!(e, SuiteEvent::NotInstalled(_))));
 }
 
+/// Regresión: una app hermana instalada con IureDesk abierta no aparecía hasta reiniciarla.
+#[test]
+fn sister_app_installed_while_running_is_found() {
+    use iuredesk_engine::iuredesk_integrations::{SisterApp, Suite};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(dir.path());
+    let installed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&installed);
+    let mut h = SuiteHub::detecting_with(&s, move || {
+        let suite = Suite::empty();
+        if flag.load(Ordering::Acquire) { suite.with_app(SisterApp::Transcribe, "/opt/IureTranscribe") } else { suite }
+    });
+    wait(|| {
+        h.poll();
+        h.suite().is_some()
+    });
+    assert!(!h.installed(SisterApp::Transcribe));
+    installed.store(true, Ordering::Release);
+    h.redetect();
+    wait(|| {
+        h.poll();
+        h.installed(SisterApp::Transcribe)
+    });
+    // Una suite fijada (capturas, pruebas) no se sustituye.
+    let mut fixed = SuiteHub::detecting_with(&s, || Suite::empty().with_app(SisterApp::Dav, "/opt/IureDav"))
+        .with_suite(Suite::empty());
+    fixed.redetect();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    fixed.poll();
+    assert!(!fixed.installed(SisterApp::Dav));
+}
+
 #[test]
 fn import_wizard_imports_a_small_mbox_and_reports() {
     let dir = tempfile::tempdir().unwrap();

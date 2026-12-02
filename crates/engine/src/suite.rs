@@ -5,10 +5,10 @@
 //! lleva la invitación con el enlace de descarga.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iuredesk_integrations::{
     DocKind, EditorTarget, GeneratedDoc, InstallHint, IntegrationError, JobState, MeetingMeta, OcrOptions,
@@ -26,6 +26,9 @@ use crate::session::Session;
 const MAX_TRANSCRIPT_FILE: u64 = 4 * 1024 * 1024;
 /// Vueltas máximas de sondeo de una transcripción (× 20 s ≈ 3 h).
 const MAX_POLLS: usize = 540;
+/// Cada cuánto se vuelve a buscar las apps que faltan (unos `stat`): una app instalada con
+/// IureDesk abierta aparece sin reiniciarla.
+const REDETECT_EVERY: Duration = Duration::from_secs(15);
 
 /// Lo que se pide a la suite.
 #[derive(Clone, Debug, PartialEq)]
@@ -160,9 +163,18 @@ enum Msg {
     Agents(AgentsStatus),
 }
 
+type Detector = Arc<dyn Fn() -> Suite + Send + Sync>;
+
 /// La suite en la aplicación.
 pub struct SuiteHub {
     suite: Option<Arc<Suite>>,
+    /// Cómo se detectan las apps ([`Suite::detect`]; otra en pruebas).
+    detector: Detector,
+    /// Suite fijada con [`SuiteHub::with_suite`]: no se vuelve a detectar.
+    fixed: bool,
+    /// Hay una detección en curso.
+    detecting: Arc<AtomicBool>,
+    last_detect: Instant,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     rt: tokio::runtime::Handle,
@@ -216,9 +228,18 @@ fn is_text_transcript(p: &Path) -> bool {
 impl SuiteHub {
     /// Detecta las apps en segundo plano.
     pub fn new(session: &Session) -> Self {
+        Self::detecting_with(session, Suite::detect)
+    }
+
+    /// Como [`SuiteHub::new`], pero detecta con `detector` (pruebas).
+    pub fn detecting_with(session: &Session, detector: impl Fn() -> Suite + Send + Sync + 'static) -> Self {
         let (tx, rx) = channel();
         let mut h = SuiteHub {
             suite: None,
+            detector: Arc::new(detector),
+            fixed: false,
+            detecting: Arc::new(AtomicBool::new(false)),
+            last_detect: Instant::now(),
             tx,
             rx,
             rt: session.runtime(),
@@ -231,14 +252,39 @@ impl SuiteHub {
             recording: Arc::new(Mutex::new(None)),
             rec_state: Arc::new(Mutex::new(None)),
         };
-        h.background(|| vec![Msg::Detected(Arc::new(Suite::detect()))]);
+        h.redetect();
         h
     }
 
-    /// Con una suite dada (pruebas, capturas).
+    /// Con una suite dada (pruebas, capturas): no se vuelve a detectar.
     pub fn with_suite(mut self, suite: Suite) -> Self {
         self.suite = Some(Arc::new(suite));
+        self.fixed = true;
         self
+    }
+
+    /// Vuelve a buscar las apps en segundo plano (si no hay ya una búsqueda en curso). No cuenta
+    /// como trabajo en curso: no bloquea los botones.
+    pub fn redetect(&mut self) {
+        if self.fixed || self.detecting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.last_detect = Instant::now();
+        let (tx, waker, detecting, detector) =
+            (self.tx.clone(), self.waker.clone(), Arc::clone(&self.detecting), Arc::clone(&self.detector));
+        self.rt.spawn_blocking(move || {
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| detector())).ok();
+            detecting.store(false, Ordering::Release);
+            if let Some(s) = found {
+                let _ = tx.send(Msg::Detected(Arc::new(s)));
+            }
+            waker();
+        });
+    }
+
+    /// ¿Falta alguna app? (Entonces se vuelve a buscar de vez en cuando.)
+    fn missing_any(&self) -> bool {
+        self.suite.as_ref().is_some_and(|s| SisterApp::ALL.iter().any(|a| !s.installed(*a)))
     }
 
     fn background(&mut self, f: impl FnOnce() -> Vec<Msg> + Send + 'static) {
@@ -399,13 +445,20 @@ impl SuiteHub {
                     }
                     match suite.start_recording(&title) {
                         Ok(SuiteOutcome::Ready(r)) => {
+                            let warning = r.warning.clone();
                             *lock(&recording) = Some(r);
                             *lock(&rec_state) = Some(RecordingState { title, meeting, ..Default::default() });
                             spawn_recording_status(Arc::clone(&recording), Arc::clone(&rec_state), waker.clone());
-                            SuiteEvent::Done(Text::new(
-                                "Recording. Stop it from the bar at the top.",
-                                "Grabando. Detenla desde la barra de arriba.",
-                            ))
+                            match warning {
+                                // P. ej., la carpeta de grabaciones no se pudo crear: dónde quedó.
+                                Some(w) => {
+                                    SuiteEvent::Done(Text::new(format!("Recording. {w}"), format!("Grabando. {w}")))
+                                }
+                                None => SuiteEvent::Done(Text::new(
+                                    "Recording. Stop it from the bar at the top.",
+                                    "Grabando. Detenla desde la barra de arriba.",
+                                )),
+                            }
                         }
                         other => outcome(other.map(|o| o.map(|_| ())), |_| SuiteEvent::Failed(Text::default())),
                     }
@@ -535,13 +588,17 @@ impl SuiteHub {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Detected(s) => {
-                    if self.suite.is_none() {
+                    if !self.fixed {
                         self.suite = Some(s);
                     }
                 }
                 Msg::Event(e) => self.events.push(e),
                 Msg::Agents(a) => self.agents = Some(a),
             }
+        }
+        // Una app instalada (o quitada) con IureDesk abierta: se nota sin reiniciar.
+        if self.missing_any() && self.last_detect.elapsed() >= REDETECT_EVERY {
+            self.redetect();
         }
     }
 

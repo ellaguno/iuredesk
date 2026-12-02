@@ -69,6 +69,10 @@ pub(crate) fn pick_file(session: &Session, title: &str, folder: bool) -> Receive
 
 /// Cada cuadro: resultados de las apps hermanas y diálogos.
 pub fn frame(app: &mut DeskApp, ctx: &Context) {
+    // Al volver a la ventana (p. ej. tras instalar una app hermana) se buscan otra vez.
+    if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
+        app.suite.hub.redetect();
+    }
     app.suite.hub.poll();
     if let Some((_, rx)) = &app.suite.picking
         && let Ok(p) = rx.try_recv()

@@ -79,6 +79,7 @@ fn grabar_una_reunion() {
     let s = fake_suite(SisterApp::Transcribe);
     let mut rec = s.start_recording("Junta").unwrap().ready().unwrap();
     assert_eq!(rec.path, Path::new("/tmp/grabaciones/Junta.wav"), "el audio se llama como la reunión");
+    assert_eq!(rec.warning, None);
     let st = rec.status().unwrap();
     assert!(st.active && !st.paused && st.elapsed_secs > 12.0);
     assert_eq!(st.mic_level, 1.0, "niveles acotados a 0–1");
@@ -88,6 +89,16 @@ fn grabar_una_reunion() {
     assert_eq!(done.path, Path::new("/tmp/grabaciones/reunion.wav"));
     assert_eq!(done.duration_secs, 12.5);
     assert!(matches!(Suite::empty().start_recording("x").unwrap(), Outcome::NotInstalled(_)));
+}
+
+/// Regresión (Windows): si IureTranscribe no pudo crear la carpeta de grabaciones, graba en la de
+/// respaldo y su aviso llega a IureDesk.
+#[test]
+fn grabar_con_aviso_de_carpeta() {
+    let s = fake_suite(SisterApp::Transcribe);
+    let rec = s.start_recording("bloqueada").unwrap().ready().unwrap();
+    assert!(rec.warning.as_deref().is_some_and(|w| w.contains("Música")));
+    drop(rec);
 }
 
 /// BUG-RECOLD (dueño 2026-11-26): «Grabar» con IureTranscribe 0.8.5, que aún no graba por MCP,
