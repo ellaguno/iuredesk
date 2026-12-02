@@ -762,3 +762,24 @@ fn spell_check_can_be_turned_off_and_its_languages_chosen() {
     h.state_mut().session.prefs.spell_languages = vec!["en".into()];
     assert_eq!(h.state_mut().spell_languages_in_use(), Some(vec!["en".to_string()]), "otro idioma, otro corrector");
 }
+
+/// Regresión (dueño 2026-12-02): Ctrl+V con solo una imagen en el portapapeles. egui-winit se
+/// queda con la tecla y manda `PasteImage`; el editor no lo atendía y la imagen se perdía.
+#[test]
+fn pasting_an_image_from_the_clipboard_into_a_message() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(sample_app(dir.path(), false), vec2(1440.0, 900.0));
+    settle(&mut h);
+    h.get_by_label("Nuevo mensaje").click();
+    settle(&mut h);
+    // El cursor en el cuerpo del mensaje.
+    h.get_by_label("Mensaje").click();
+    settle(&mut h);
+    let img = egui::ColorImage::new([30, 20], vec![egui::Color32::from_rgb(200, 30, 30); 600]);
+    h.event(egui::Event::PasteImage(std::sync::Arc::new(img)));
+    settle(&mut h);
+    let body = h.state().composer_body().unwrap();
+    assert!(body.contains("](cid:img-"), "la imagen pegada en el texto: {body}");
+    assert_eq!(h.state().composer_inline_images(), 1);
+}

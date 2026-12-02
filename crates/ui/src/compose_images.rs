@@ -131,6 +131,49 @@ pub(crate) fn inline(p: Prepared) -> (Attachment, String) {
     (Attachment::inline_image(p.name, p.mime, cid, p.data), md)
 }
 
+/// Ctrl+V con solo una imagen en el portapapeles: egui-winit se queda con la tecla y manda
+/// `Event::PasteImage`, que el editor de la suite (que espera `Paste` o la tecla V) no atiende; la
+/// imagen se perdía (dueño 2026-12-02). Si el editor `editor` tiene el cursor, cada imagen se
+/// guarda con `store` y el evento se cambia por el pegado de su Markdown, que el editor sí inserta.
+/// Devuelve el error de guardar, si lo hubo.
+pub(crate) fn route_pasted_images(
+    ui: &mut egui::Ui,
+    editor: egui::Id,
+    text: &str,
+    store: &dyn iure_doc_ui::ImageStore,
+) -> Option<String> {
+    let images: Vec<std::sync::Arc<egui::ColorImage>> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::PasteImage(img) => Some(std::sync::Arc::clone(img)),
+                _ => None,
+            })
+            .take(8)
+            .collect()
+    });
+    if images.is_empty() || iure_doc_ui::caret_offset(ui.ctx(), editor, text).is_none() {
+        return None;
+    }
+    let mut md = Vec::new();
+    let mut error = None;
+    for img in images {
+        let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+        let pasted = iure_doc_ui::PastedImage { width: img.size[0], height: img.size[1], rgba };
+        match store.save_pasted(&pasted) {
+            Ok(rel) => md.push(format!("![{}]({rel})", pick("image", "imagen"))),
+            Err(e) => error = Some(e),
+        }
+    }
+    ui.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, egui::Event::PasteImage(_)));
+        if !md.is_empty() {
+            i.events.push(egui::Event::Paste(format!("\n\n{}\n\n", md.join("\n\n"))));
+        }
+    });
+    error
+}
+
 /// Lo que el editor del correo guarda al pegar o soltar imágenes: quedan aquí hasta que la ventana
 /// de redacción las pasa al borrador ([`Self::drain`]).
 #[derive(Default)]

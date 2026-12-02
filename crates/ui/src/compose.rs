@@ -1188,6 +1188,11 @@ fn form(
                 }
                 w.editor.changed = true;
             }
+            // Ctrl+V con una imagen sola en el portapapeles.
+            if let Some(e) = crate::compose_images::route_pasted_images(ui, body_id, &w.editor.text, w.images.as_ref())
+            {
+                w.error = Some(e);
+            }
             // Por bloques (con su propio desplazamiento): formato al escribir, `/`, buscar…
             let out = iure_doc_ui::show_blocks_hooks(
                 ui,

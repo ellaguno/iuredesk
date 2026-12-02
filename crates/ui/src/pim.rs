@@ -893,6 +893,13 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
                         std::sync::Arc::new(crate::note_diagrams::NoteFormulas::new(ui, false)),
                         std::sync::Arc::new(iure_doc_ui::LocalImages::new(notes_dir.clone())),
                     ]));
+                let note_images: std::sync::Arc<dyn iure_doc_ui::ImageStore> =
+                    std::sync::Arc::new(iure_doc_ui::FolderImages::new(notes_dir.clone(), "img"));
+                // Ctrl+V con una imagen sola en el portapapeles (egui la manda aparte).
+                let editor_id = egui::Id::unique(("note-editor", id));
+                if let Some(e) = crate::compose_images::route_pasted_images(ui, editor_id, body, note_images.as_ref()) {
+                    app.notice(iuredesk_engine::Notice::error(iuredesk_engine::Text::new(e.clone(), e)));
+                }
                 // Pegar de la web, Word o Google Docs pega su Markdown (el HTML del portapapeles).
                 let hooks = iure_doc_ui::Hooks {
                     diagrams: Some(diagrams),
@@ -901,7 +908,7 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
                     spell: speller.clone(),
                     // Imágenes pegadas o soltadas: en `img/` de la carpeta de la nota (donde la vista
                     // previa las busca).
-                    images: Some(std::sync::Arc::new(iure_doc_ui::FolderImages::new(notes_dir.clone(), "img"))),
+                    images: Some(note_images.clone()),
                     // `[[` enlaza otras notas; Ctrl+clic las abre.
                     notes: Some(index.clone()),
                     // Fórmulas en línea (`$…$`).
