@@ -280,6 +280,7 @@ pub fn show_all(app: &mut DeskApp, ctx: &Context) {
             .get_or_insert_with(|| iure_doc_ui::Speller::system(crate::pim::personal_dictionary()))
             .clone(),
         layout: crate::note_preview::layout_of(app.session.prefs.mindmap_layout),
+        signature_images: app.session.signature_image_sources(),
     };
     for (i, w) in app.composers.iter_mut().enumerate() {
         let mut open = w.open;
@@ -698,6 +699,8 @@ struct BodyEnv {
     speller: std::sync::Arc<iure_doc_ui::Speller>,
     /// Distribución de los mapas mentales (Preferencias).
     layout: iuredesk_html_view::mindmap::Layout,
+    /// Imágenes de las firmas (F1.2), que aún no son adjuntos del borrador.
+    signature_images: Vec<(String, iuredesk_engine::iuredesk_compose::AttachmentSource)>,
 }
 
 /// Barra de título del redactor: el título y, a la derecha, maximizar (en ventana propia) o volver,
@@ -1005,7 +1008,10 @@ fn form(
             // imágenes).
             let images: std::sync::Arc<dyn iure_doc_ui::DiagramRenderer> =
                 std::sync::Arc::new(iure_doc_ui::Renderers(vec![
-                    std::sync::Arc::new(crate::md_body::CidImages::new(env.store.clone(), &w.cd.draft.attachments)),
+                    std::sync::Arc::new(
+                        crate::md_body::CidImages::new(env.store.clone(), &w.cd.draft.attachments)
+                            .with(&env.signature_images),
+                    ),
                     std::sync::Arc::new(crate::note_diagrams::NoteDiagrams::new(ui, env.layout)),
                     std::sync::Arc::new(crate::note_diagrams::NoteFormulas::new(ui, false)),
                 ]));

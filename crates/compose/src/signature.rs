@@ -3,6 +3,11 @@
 //! Cada identidad puede tener una firma para mensajes nuevos y otra para respuestas y reenvíos.
 //! La libreta se guarda en el almacén local (clave `compose/signatures`). Si una identidad no
 //! tiene entrada, se usa el texto de `Identity::signature` de la cuenta (HTML o texto plano).
+//!
+//! Imágenes (un logotipo): el archivo va al almacén de blobs y la firma lo nombra con `cid:`
+//! ([`SignatureBook::add_image`]). Al guardar o enviar un borrador, [`SignatureBook::sync_images`]
+//! le pone cada imagen de la firma como adjunto en línea: viaja dentro del mensaje (sin «mostrar
+//! imágenes» en el otro lado ni depender de una web) y el redactor la dibuja como cualquier otra.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +15,10 @@ use iuredesk_model::account::Identity;
 use iuredesk_store::Store;
 use serde::{Deserialize, Serialize};
 
+use iuredesk_model::BlobHash;
+
 use crate::address::address_key;
+use crate::draft::{Attachment, AttachmentKind, AttachmentSource, Draft};
 use crate::error::{ComposeError, Result};
 use crate::rich::{Block, RichBody};
 
@@ -58,6 +66,38 @@ pub struct SignatureBook {
     pub by_identity: BTreeMap<String, IdentitySignatures>,
     #[serde(default)]
     pub placement: SignaturePlacement,
+    /// Imágenes de las firmas por `Content-ID` (sin `cid:`).
+    #[serde(default)]
+    pub images: BTreeMap<String, SignatureImage>,
+}
+
+/// Imagen de una firma, guardada en el almacén de blobs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureImage {
+    pub filename: String,
+    pub mime: String,
+    pub blob: BlobHash,
+    pub size: u64,
+}
+
+/// Tamaño máximo de una imagen de firma (una firma pesada viaja en cada correo).
+pub const MAX_SIGNATURE_IMAGE: usize = 512 * 1024;
+/// Imágenes de firma como mucho.
+const MAX_SIGNATURE_IMAGES: usize = 200;
+/// Sufijo de los `Content-ID` de las imágenes de firma.
+const CID_DOMAIN: &str = "firma.iuredesk";
+
+/// Tipo de imagen por su firma de bytes (solo las que todos los clientes muestran).
+pub fn image_mime(data: &[u8]) -> Option<&'static str> {
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else {
+        None
+    }
 }
 
 impl SignatureBook {
@@ -105,6 +145,70 @@ impl SignatureBook {
     /// Asigna firmas a una identidad.
     pub fn assign(&mut self, identity_email: &str, sigs: IdentitySignatures) {
         self.by_identity.insert(address_key(identity_email), sigs);
+    }
+
+    /// Guarda una imagen para una firma y devuelve su `Content-ID` (para `![…](cid:…)`). La misma
+    /// imagen da el mismo id. PNG, JPEG o GIF de hasta [`MAX_SIGNATURE_IMAGE`].
+    pub fn add_image(&mut self, store: &Store, filename: &str, data: &[u8]) -> Result<String> {
+        let mime = image_mime(data).ok_or_else(|| ComposeError::Attachment {
+            name: filename.to_string(),
+            reason: "no es una imagen PNG, JPEG o GIF".into(),
+        })?;
+        if data.len() > MAX_SIGNATURE_IMAGE {
+            return Err(ComposeError::TooLarge { size: data.len() as u64, max: MAX_SIGNATURE_IMAGE as u64 });
+        }
+        let blob = store.blobs().put(data)?;
+        let hex: String = blob.0.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let cid = format!("{hex}@{CID_DOMAIN}");
+        if !self.images.contains_key(&cid) && self.images.len() >= MAX_SIGNATURE_IMAGES {
+            return Err(ComposeError::TooLarge { size: self.images.len() as u64, max: MAX_SIGNATURE_IMAGES as u64 });
+        }
+        let ext = mime.trim_start_matches("image/").replace("jpeg", "jpg");
+        let stem: String = std::path::Path::new(filename)
+            .file_stem()
+            .map(|s| {
+                s.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_')).take(40).collect()
+            })
+            .filter(|s: &String| !s.is_empty())
+            .unwrap_or_else(|| "firma".into());
+        self.images.insert(
+            cid.clone(),
+            SignatureImage { filename: format!("{stem}.{ext}"), mime: mime.into(), blob, size: data.len() as u64 },
+        );
+        Ok(cid)
+    }
+
+    /// Las imágenes de firma como `(cid, origen)` (para dibujarlas en el redactor).
+    pub fn image_sources(&self) -> Vec<(String, AttachmentSource)> {
+        self.images.iter().map(|(cid, i)| (cid.clone(), AttachmentSource::Blob(i.blob))).collect()
+    }
+
+    /// Pone al borrador, como adjuntos en línea, las imágenes de firma que su cuerpo usa, y quita
+    /// las de una firma anterior que ya no usa (al cambiar de identidad).
+    pub fn sync_images(&self, draft: &mut Draft) {
+        let used = draft.body.content_ids();
+        let norm = |c: &str| c.trim().trim_start_matches('<').trim_end_matches('>').to_ascii_lowercase();
+        draft.attachments.retain(|a| match &a.kind {
+            AttachmentKind::Inline { content_id } => {
+                let c = norm(content_id);
+                !c.ends_with(&format!("@{CID_DOMAIN}")) || used.iter().any(|u| norm(u) == c)
+            }
+            _ => true,
+        });
+        for cid in used {
+            let key = norm(&cid);
+            let Some(img) = self.images.get(&key) else { continue };
+            let present = draft
+                .attachments
+                .iter()
+                .any(|a| matches!(&a.kind, AttachmentKind::Inline { content_id } if norm(content_id) == key));
+            if !present {
+                let mut a = Attachment::inline_image(img.filename.clone(), img.mime.clone(), key, Vec::new());
+                a.source = AttachmentSource::Blob(img.blob);
+                a.size = img.size;
+                draft.attachments.push(a);
+            }
+        }
     }
 
     /// Firma que corresponde a la identidad (`reply` = respuesta o reenvío).

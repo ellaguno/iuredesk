@@ -2,7 +2,7 @@
 //!
 //! `cargo run -p iuredesk-ui --example ui_shot -- /tmp/shot.png [--dark] [--density dense|compact|comfortable]
 //!  [--module today|mail|calendar|contacts|notes|tasks|assistant|onboarding|provider|manual|duplicate] [--at HH:MM] [--palette[=texto]]
-//!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--contact-photos] [--quick-steps] [--lang en|es] [--size 1440x900] [--ppp 1]
+//!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--contact-photos] [--sig-logo] [--quick-steps] [--lang en|es] [--size 1440x900] [--ppp 1]
 //!  [--ai reading|datascope|compose|triage|chat|minutes|panel] [--weather] [--today-edit] [--no-ai] [--import]
 //!  [--native-decorations | --chrome adwaita|windows|macos] [--hc] [--crop-height N]
 //!  [--reader] [--focus] [--context-collapsed] [--strip] [--attachments [--attachments-menu]] [--emoji]
@@ -489,6 +489,31 @@ fn main() -> Result<(), String> {
         use iuredesk_engine::iuredesk_integrations::{SisterApp, Suite};
         app.set_suite(Suite::empty().with_app(SisterApp::Project, "/opt/iureproject/iureproject"));
         app.set_projects_for_tests(vec!["/casos/Caso Ramírez.iurp".into(), "/casos/Mudanza.iurp".into()], vec![]);
+    }
+    // F1.2: `--sig-logo`: firma con logotipo en la primera identidad y en la cuenta del despacho.
+    if args.iter().any(|a| a == "--sig-logo") {
+        let logo = image::RgbaImage::from_fn(360, 90, |x, y| {
+            let inside = |cx: i32, cy: i32, r: i32| (x as i32 - cx).pow(2) + (y as i32 - cy).pow(2) <= r * r;
+            if inside(45, 45, 36) || ((95..350).contains(&x) && (30..42).contains(&y)) {
+                image::Rgba([30, 90, 170, 255])
+            } else if (95..280).contains(&x) && (52..60).contains(&y) {
+                image::Rgba([150, 160, 175, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let mut png = Vec::new();
+        let _ = logo.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+        let mut emails: Vec<String> = app.session.identities().into_iter().map(|(_, i)| i.email).take(1).collect();
+        emails.push("laura@despacho.example.org".into());
+        if let Ok(md) = app.session.add_signature_image("despacho.png", &png) {
+            for e in emails {
+                app.session.set_signature_markdown(
+                    &e,
+                    &format!("**Laura Méndez**  \nDespacho Méndez · Abogados  \n+52 55 5555 0100\n\n{md}\n"),
+                );
+            }
+        }
     }
     if args.iter().any(|a| a == "--compose") {
         // `--secure`: clave propia y de los destinatarios (Autocrypt mutuo) → «Cifrar» se enciende.

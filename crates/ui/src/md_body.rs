@@ -283,6 +283,22 @@ impl CidImages {
         }
         CidImages { store, sources, key: h.finish() }
     }
+
+    /// Suma otras imágenes por `Content-ID` (las de las firmas, F1.2) sin pisar las del borrador.
+    pub(crate) fn with(mut self, extra: &[(String, AttachmentSource)]) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.key.hash(&mut h);
+        for (cid, src) in extra.iter().take(500) {
+            let cid = cid.trim().to_ascii_lowercase();
+            if let std::collections::hash_map::Entry::Vacant(e) = self.sources.entry(cid) {
+                e.key().hash(&mut h);
+                e.insert(src.clone());
+            }
+        }
+        self.key = h.finish();
+        self
+    }
 }
 
 /// El `cid:` de un bloque que es solo una imagen en línea.
@@ -340,6 +356,36 @@ impl iure_doc_ui::DiagramRenderer for CidImages {
 mod tests {
     use super::*;
     use iuredesk_engine::iuredesk_compose::rich::{Inline, Span};
+
+    /// F1.2: el logotipo de la firma queda en el redactor como un bloque de imagen propio y se
+    /// dibuja desde las imágenes de las firmas, aunque aún no sea adjunto del borrador.
+    #[test]
+    fn signature_logo_is_drawn_in_the_editor() {
+        use iure_doc_ui::DiagramRenderer;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(iuredesk_store::Store::open(dir.path()).unwrap());
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(40, 20, image::Rgba([10, 80, 160, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut book = iuredesk_engine::iuredesk_compose::SignatureBook::default();
+        let cid = book.add_image(&store, "logo.png", &png).unwrap();
+        let sig = RichBody::from_markdown(&format!("**Ana**  \nDespacho\n\n![Logo](cid:{cid})"));
+        let mut body = RichBody::from_plain("Hola");
+        iuredesk_engine::iuredesk_compose::signature::apply(
+            &mut body,
+            Some(&sig),
+            iuredesk_engine::iuredesk_compose::SignaturePlacement::AboveQuote,
+        );
+        let md = rich_to_md(&body);
+        let block = md.split("\n\n").find(|b| b.contains("cid:")).expect("bloque de imagen");
+        let images = CidImages::new(store.clone(), &[]).with(&book.image_sources());
+        assert!(images.accepts(block), "{md}");
+        let drawn = images.render(block, 1.0).unwrap();
+        assert_eq!((drawn.width, drawn.height), (40, 20));
+        // Sin las imágenes de las firmas no habría con qué dibujarlo.
+        assert!(!CidImages::new(store, &[]).accepts(block));
+    }
 
     #[test]
     fn the_signature_survives_the_trip_through_markdown() {

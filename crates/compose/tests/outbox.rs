@@ -20,6 +20,7 @@ use iuredesk_model::account::{Account, AccountKind, AuthMethod, Identity, Protoc
 use iuredesk_model::{AccountId, Folder, FolderRole, MessageEnvelope};
 use iuredesk_oauth::BoxFuture;
 use iuredesk_store::Store;
+use mail_parser::MimeHeaders;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -526,4 +527,53 @@ async fn smtp_unreachable_and_missing_password() {
     assert_eq!(err.kind, SendErrorKind::MissingPassword);
     let msg = err.message(iuredesk_compose::Lang::Es);
     assert!(msg.contains(&account.email) && msg.contains(&account.outgoing.host), "{msg}");
+}
+
+/// PNG mínimo (1×1) para las firmas.
+const PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49,
+    0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0xF0, 0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D,
+    0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+/// F1.2: el logotipo de la firma sale dentro del mensaje (parte `image/png` con su `Content-ID`
+/// y el HTML apuntando a `cid:`), aunque el borrador no lo traiga como adjunto; cambiar a una
+/// firma sin imagen la quita.
+#[tokio::test]
+async fn signature_image_travels_inline() {
+    use iuredesk_compose::signature::{SignatureBook, apply};
+    use iuredesk_compose::{Signature, SignaturePlacement};
+    let e = env(0, false);
+    let mut book = SignatureBook::default();
+    let cid = book.add_image(&e.store, "Logo Acme.png", PNG_1X1).unwrap();
+    assert!(cid.ends_with("@firma.iuredesk"), "{cid}");
+    // La misma imagen, el mismo id; lo que no es imagen, no.
+    assert_eq!(book.add_image(&e.store, "otra.png", PNG_1X1).unwrap(), cid);
+    assert!(book.add_image(&e.store, "x.png", b"hola").is_err());
+    let sig = RichBody::from_markdown(&format!("**Ana López**\n\n![Logo](cid:{cid})"));
+    book.upsert(Signature { name: "firma".into(), body: sig.clone() });
+    book.save(&e.store).unwrap();
+
+    let mut d = draft();
+    apply(&mut d.body, Some(&sig), SignaturePlacement::AboveQuote);
+    assert!(d.attachments.is_empty());
+    e.outbox.queue(ACCT, &d, &FsResolver).unwrap();
+    e.outbox.process_due(&e.source).await.unwrap();
+    let sent = e.transport.sent.lock().unwrap().pop().expect("enviado");
+    let m = mail_parser::MessageParser::default().parse(&sent.raw).unwrap();
+    let html = m.body_html(0).unwrap();
+    assert!(html.contains(&format!("cid:{cid}")), "{html}");
+    let img = m.parts.iter().find(|p| p.content_type().is_some_and(|c| c.ctype() == "image")).expect("la imagen");
+    assert_eq!(img.content_id(), Some(cid.as_str()));
+    assert_eq!(img.contents(), PNG_1X1);
+    assert!(!String::from_utf8_lossy(&sent.raw).contains("multipart/mixed"), "en línea, no como adjunto");
+
+    // Otra firma (sin imagen): el adjunto en línea de la anterior se va.
+    let mut d2 = d.clone();
+    book.sync_images(&mut d2);
+    assert_eq!(d2.attachments.len(), 1);
+    apply(&mut d2.body, Some(&RichBody::from_plain("Ana")), SignaturePlacement::AboveQuote);
+    book.sync_images(&mut d2);
+    assert!(d2.attachments.is_empty());
 }

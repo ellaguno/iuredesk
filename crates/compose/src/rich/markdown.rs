@@ -254,7 +254,18 @@ fn paragraph(content: &[Inline], _prefix: &str) -> Vec<String> {
 /// Escapa lo que al principio de una línea se leería como bloque (`#`, `-`, `>`, `1.`…).
 fn escape_line_start(line: &str) -> String {
     let t = line.trim_start();
-    if t.starts_with(['#', '-', '+', '>', '=']) {
+    // Solo lo que de verdad abriría un bloque: `+52 55…` o `-5 °C` se quedan como están (antes
+    // se veían `\+52` en el editor de la firma).
+    let after = |n: usize| t.get(n..).unwrap_or("");
+    let blank_after = |n: usize| after(n).is_empty() || after(n).starts_with([' ', '\t']);
+    let hashes = t.chars().take_while(|c| *c == '#').count();
+    let only = |c: char| t.trim_end().chars().all(|x| x == c || x == ' ');
+    let block = t.starts_with('>')
+        || (hashes > 0 && hashes <= 6 && blank_after(hashes))
+        || ((t.starts_with('-') || t.starts_with('+')) && blank_after(1))
+        || (t.starts_with('-') && only('-'))
+        || (t.starts_with('=') && only('='));
+    if block {
         let lead = line.len().saturating_sub(t.len());
         return format!("{}\\{t}", line.get(..lead).unwrap_or(""));
     }
@@ -434,5 +445,19 @@ mod tests {
         };
         let md = export(&body);
         assert_eq!(import(&md), body, "{md}");
+    }
+
+    /// Un teléfono `+52…` o `-5 °C` al principio de un renglón no se escapan (se veían `\+52`);
+    /// lo que sí sería lista, título, cita o subrayado, sí.
+    #[test]
+    fn escapes_only_real_block_starts() {
+        let body = RichBody::from_plain("Laura\n+52 55 5555 0100\n-5 °C\n#etiqueta");
+        let md = export(&body);
+        assert!(md.contains("\n+52 55") && md.contains("\n-5 °C") && md.contains("\n#etiqueta"), "{md}");
+        assert_eq!(import(&md).to_plain(), body.to_plain(), "{md}");
+        for risky in ["- uno", "+ dos", "# título", "> cita", "===", "---", "###### seis"] {
+            let b = RichBody::from_plain(&format!("x\n{risky}"));
+            assert_eq!(import(&export(&b)).to_plain(), b.to_plain(), "{risky}");
+        }
     }
 }

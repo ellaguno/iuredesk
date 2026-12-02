@@ -5,7 +5,7 @@
 
 use egui::{Context, RichText, Ui};
 use iuredesk_engine::session::{ConnectionTest, kind_label, servers_editable};
-use iuredesk_engine::{AccountRow, DensityPref, ShortcutScheme, StartPref, ThemePref};
+use iuredesk_engine::{AccountRow, DensityPref, ShortcutScheme, StartPref, Text, ThemePref};
 use iuredesk_model::account::{Account, Identity, Protocol};
 use iurefficient_ui::fonts::FontChoice;
 use iurefficient_ui::{
@@ -89,6 +89,9 @@ pub struct AccountsUi {
     pub(crate) section: Section,
     /// Firma en edición por dirección (cuentas sin editor: el buzón de ejemplo).
     signatures: std::collections::HashMap<String, String>,
+    /// F1.2: imagen para la firma que se está eligiendo y preparando en segundo plano: dirección
+    /// de la firma y resultado (nombre y bytes ya reducidos).
+    sig_image: Option<(String, std::sync::mpsc::Receiver<Option<Result<(String, Vec<u8>), Text>>>)>,
     /// Cuenta pendiente de confirmar que se quita.
     pub(crate) confirm_remove: Option<String>,
     pub(crate) editor: Option<AccountEditor>,
@@ -115,6 +118,7 @@ pub fn show(app: &mut DeskApp, ctx: &Context) {
         app.settings_ui.autostart = None;
         return;
     }
+    poll_signature_image(app);
     let mut open = true;
     let mut run: Option<String> = None;
     let max_h = (ctx.content_rect().height() - 150.0).clamp(200.0, 700.0);
@@ -234,6 +238,8 @@ fn accounts(app: &mut DeskApp, ui: &mut Ui, run: &mut Option<String>) {
     let mut reauth: Option<String> = None;
     let mut sync: Option<String> = None;
     let mut save_sig: Option<(String, String)> = None;
+    let sig_images = signature_images(app);
+    let mut pick_for: Option<String> = None;
     let mut shared_submit: Option<(String, String)> = None;
     let mut shared_close = false;
     let shared_add = app.session.shared_add.clone();
@@ -285,8 +291,12 @@ fn accounts(app: &mut DeskApp, ui: &mut Ui, run: &mut Option<String>) {
                     ui.label(RichText::new(pick("Signature", "Firma")).color(c.text_muted));
                     let text =
                         app.settings_ui.signatures.entry(r.email.clone()).or_insert_with(|| r.signature.clone());
-                    if signature_editor(ui, ("sig-sample", &r.email), text) && *text != r.signature {
+                    let (changed, insert) = signature_editor(ui, ("sig-sample", &r.email), text, &sig_images);
+                    if changed && *text != r.signature {
                         save_sig = Some((r.email.clone(), text.clone()));
+                    }
+                    if insert {
+                        pick_for = Some(r.email.clone());
                     }
                     return;
                 }
@@ -429,6 +439,9 @@ fn accounts(app: &mut DeskApp, ui: &mut Ui, run: &mut Option<String>) {
     if let Some((email, text)) = save_sig {
         app.session.set_signature_markdown(&email, &text);
     }
+    if let Some(email) = pick_for {
+        pick_signature_image(app, email);
+    }
     if let Some(id) = edit {
         open_editor(app, &id);
     }
@@ -515,6 +528,8 @@ fn editor_window(app: &mut DeskApp, ctx: &Context) {
     let mut test = false;
     let test_state = app.session.connection_test(&ed.account.id).cloned();
     let editable = servers_editable(&ed.account);
+    let sig_images = signature_images(app);
+    let mut pick_image = false;
     // Modal: siempre encima de los ajustes (una ventana normal podía quedar detrás).
     let modal = egui::Modal::new(egui::Id::unique("account-editor")).show(ctx, |ui| {
             ui.set_width(540.0);
@@ -538,7 +553,9 @@ fn editor_window(app: &mut DeskApp, ctx: &Context) {
                     ui.end_row();
                 });
                 ui.label(RichText::new(pick("Signature", "Firma")).color(c.text_muted));
-                signature_editor(ui, ("sig-account", &ed.account.email), &mut ed.signature);
+                if signature_editor(ui, ("sig-account", &ed.account.email), &mut ed.signature, &sig_images).1 {
+                    pick_image = true;
+                }
                 ui.add_space(10.0);
                 section_label(ui, pick("Identities (From:)", "Identidades (De:)"));
                 muted(
@@ -672,6 +689,9 @@ fn editor_window(app: &mut DeskApp, ctx: &Context) {
         });
     if modal.should_close() {
         open = false;
+    }
+    if pick_image {
+        pick_signature_image(app, ed.account.email.clone());
     }
     if test {
         let pw = (!ed.password.is_empty()).then(|| ed.password.clone());
@@ -1006,15 +1026,27 @@ fn today_background(app: &mut DeskApp, ui: &mut Ui) {
 }
 
 /// F1.2: la firma con el editor de la suite (Markdown con formato al escribir: negrita, enlaces,
-/// listas). Devuelve si cambió.
-fn signature_editor(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, text: &mut String) -> bool {
+/// listas, imágenes dibujadas en su lugar) y «Insertar imagen…». Devuelve si cambió y si se pidió
+/// una imagen.
+fn signature_editor(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    text: &mut String,
+    images: &std::sync::Arc<dyn iure_doc_ui::DiagramRenderer>,
+) -> (bool, bool) {
     let c = theme::colors(ui);
-    let hooks =
-        iure_doc_ui::Hooks { paste: Some(std::sync::Arc::new(iure_doc_ui::SystemClipboard)), ..Default::default() };
+    let hooks = iure_doc_ui::Hooks {
+        paste: Some(std::sync::Arc::new(iure_doc_ui::SystemClipboard)),
+        diagrams: Some(images.clone()),
+        ..Default::default()
+    };
     let mut changed = false;
+    // Más alto con imágenes, para que el logotipo se vea entero.
+    let pictures = text.matches("](cid:").count().min(3) as f32;
+    let height = 96.0 + 140.0 * pictures;
     egui::Frame::new().fill(c.surface_alt).corner_radius(6.0).inner_margin(6.0).show(ui, |ui| {
-        ui.allocate_ui(egui::vec2(ui.available_width(), 96.0), |ui| {
-            ui.set_min_height(96.0);
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.set_min_height(height);
             let out = iure_doc_ui::show_blocks_hooks(
                 ui,
                 egui::Id::unique(("settings-signature", salt)),
@@ -1029,7 +1061,121 @@ fn signature_editor(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::Debug, t
             changed = out.changed;
         });
     });
-    changed
+    let insert = ui
+        .button(pick("Insert image…", "Insertar imagen…"))
+        .on_hover_text(pick(
+            "A logo or photo (PNG, JPEG or GIF). It travels inside each message, so recipients see it without downloading anything.",
+            "Un logotipo o foto (PNG, JPEG o GIF). Viaja dentro de cada mensaje: quien lo recibe la ve sin descargar nada.",
+        ))
+        .clicked();
+    (changed, insert)
+}
+
+/// Imágenes de las firmas para dibujarlas en el editor.
+fn signature_images(app: &DeskApp) -> std::sync::Arc<dyn iure_doc_ui::DiagramRenderer> {
+    std::sync::Arc::new(
+        crate::md_body::CidImages::new(app.session.store().clone(), &[]).with(&app.session.signature_image_sources()),
+    )
+}
+
+/// Lado mayor de una imagen de firma (píxeles): de sobra para un logotipo, ligero para el correo.
+const SIG_MAX_W: u32 = 600;
+const SIG_MAX_H: u32 = 240;
+
+/// Elige una imagen y la prepara en segundo plano para la firma de `email`.
+fn pick_signature_image(app: &mut DeskApp, email: String) {
+    if app.settings_ui.sig_image.is_some() {
+        return;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.settings_ui.sig_image = Some((email, rx));
+    let waker = app.session.waker();
+    app.session.runtime().spawn_blocking(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title(pick("Image for the signature", "Imagen para la firma"))
+            .add_filter(pick("Images", "Imágenes"), &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+            .pick_file();
+        let _ = tx.send(picked.map(|p| prepare_signature_image(&p)));
+        waker();
+    });
+}
+
+/// Lee, reduce (a lo más [`SIG_MAX_W`]×[`SIG_MAX_H`]) y vuelve a codificar la imagen: PNG si
+/// cabe; si no, JPEG sobre blanco.
+pub(crate) fn prepare_signature_image(path: &std::path::Path) -> Result<(String, Vec<u8>), Text> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let unreadable = || {
+        Text::new(format!("“{name}” couldn't be read as an image."), format!("No se pudo leer «{name}» como imagen."))
+    };
+    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > 30 * 1024 * 1024 {
+        return Err(Text::new("The image is too big (over 30 MB).", "La imagen es muy grande (más de 30 MB)."));
+    }
+    let data = std::fs::read(path).map_err(|_| unreadable())?;
+    let mut reader =
+        image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().map_err(|_| unreadable())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(12_000);
+    limits.max_image_height = Some(12_000);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|_| unreadable())?;
+    let img = if img.width() > SIG_MAX_W || img.height() > SIG_MAX_H {
+        img.resize(SIG_MAX_W, SIG_MAX_H, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|_| unreadable())?;
+    if png.len() <= iuredesk_engine::iuredesk_compose::signature::MAX_SIGNATURE_IMAGE {
+        return Ok((name, png));
+    }
+    // Una foto: JPEG, con la transparencia sobre blanco.
+    let rgba = img.to_rgba8();
+    let mut rgb = image::RgbImage::new(rgba.width(), rgba.height());
+    for (d, s) in rgb.pixels_mut().zip(rgba.pixels()) {
+        let a = u16::from(s[3]);
+        let mix = |v: u8| ((u16::from(v) * a + 255 * (255 - a)) / 255) as u8;
+        *d = image::Rgb([mix(s[0]), mix(s[1]), mix(s[2])]);
+    }
+    let mut jpg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 85).encode_image(&rgb).map_err(|_| unreadable())?;
+    Ok((name, jpg))
+}
+
+/// La imagen elegida, ya preparada: se guarda y se agrega al final de la firma.
+fn poll_signature_image(app: &mut DeskApp) {
+    let Some((email, rx)) = &app.settings_ui.sig_image else { return };
+    let got = match rx.try_recv() {
+        Ok(v) => v,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+    };
+    let email = email.clone();
+    app.settings_ui.sig_image = None;
+    let (name, bytes) = match got {
+        None => return,
+        Some(Err(t)) => return app.notice(iuredesk_engine::Notice::error(t)),
+        Some(Ok(v)) => v,
+    };
+    let md = match app.session.add_signature_image(&name, &bytes) {
+        Ok(md) => md,
+        Err(t) => return app.notice(iuredesk_engine::Notice::error(t)),
+    };
+    let append = |text: &mut String| {
+        let t = text.trim_end().to_string();
+        *text = if t.is_empty() { format!("{md}\n") } else { format!("{t}\n\n{md}\n") };
+    };
+    match app.settings_ui.editor.as_mut().filter(|e| e.account.email == email) {
+        // En el editor de la cuenta: se guarda con «Guardar».
+        Some(ed) => append(&mut ed.signature),
+        None => {
+            let current = app.session.signature_markdown(&email);
+            let text = app.settings_ui.signatures.entry(email.clone()).or_insert(current);
+            append(text);
+            let text = text.clone();
+            app.session.set_signature_markdown(&email, &text);
+        }
+    }
 }
 
 /// UX-28: color de acento (botón principal, selección, enlaces, foco). El kit lo aclara u
@@ -1503,5 +1649,29 @@ fn quick_steps(app: &mut DeskApp, ui: &mut Ui) {
             }
         }
         app.session.set_quick_steps(steps);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// F1.2: una foto grande queda del tamaño de una firma y ligera; lo que no es imagen da un
+    /// aviso en vez de fallar.
+    #[test]
+    fn signature_image_is_reduced() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("logo.png");
+        let img =
+            image::RgbaImage::from_fn(2400, 1200, |x, y| image::Rgba([(x % 256) as u8, (y % 256) as u8, 90, 255]));
+        img.save(&big).unwrap();
+        let (name, bytes) = super::prepare_signature_image(&big).unwrap();
+        assert_eq!(name, "logo.png");
+        assert!(bytes.len() <= iuredesk_engine::iuredesk_compose::signature::MAX_SIGNATURE_IMAGE);
+        assert!(iuredesk_engine::iuredesk_compose::signature::image_mime(&bytes).is_some());
+        let back = image::load_from_memory(&bytes).unwrap();
+        assert!(back.width() <= 600 && back.height() <= 240, "{}x{}", back.width(), back.height());
+        assert_eq!(back.width(), 480, "conserva la proporción");
+        let bad = dir.path().join("no.png");
+        std::fs::write(&bad, b"no soy una imagen").unwrap();
+        assert!(super::prepare_signature_image(&bad).unwrap_err().es.contains("No se pudo leer"));
     }
 }

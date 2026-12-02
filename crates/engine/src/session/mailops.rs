@@ -119,6 +119,34 @@ impl Session {
         }
     }
 
+    /// F1.2: guarda una imagen para la firma (ya reducida por quien llama) y devuelve el Markdown
+    /// que la inserta (`![logo](cid:…)`).
+    pub fn add_signature_image(&mut self, filename: &str, data: &[u8]) -> std::result::Result<String, Text> {
+        let cid = self.signatures.add_image(&self.store, filename, data).map_err(|e| match e {
+            iuredesk_compose::ComposeError::TooLarge { .. } => Text::new(
+                "The image is too big for a signature (up to 512 KB). Use a smaller one.",
+                "La imagen es muy grande para una firma (hasta 512 KB). Usa una más pequeña.",
+            ),
+            iuredesk_compose::ComposeError::Attachment { .. } => {
+                Text::new("That file isn't a PNG, JPEG or GIF image.", "Ese archivo no es una imagen PNG, JPEG o GIF.")
+            }
+            e => Text::new(format!("The image could not be saved: {e}"), format!("No se pudo guardar la imagen: {e}")),
+        })?;
+        self.signatures.save(&self.store).map_err(|e| {
+            Text::new(format!("The image could not be saved: {e}"), format!("No se pudo guardar la imagen: {e}"))
+        })?;
+        let alt: String = std::path::Path::new(filename)
+            .file_stem()
+            .map(|s| s.to_string_lossy().chars().filter(|c| !matches!(c, '[' | ']' | '\\')).take(40).collect())
+            .unwrap_or_default();
+        Ok(format!("![{alt}](cid:{cid})"))
+    }
+
+    /// Las imágenes de las firmas, para dibujarlas en el redactor y en los ajustes.
+    pub fn signature_image_sources(&self) -> Vec<(String, iuredesk_compose::AttachmentSource)> {
+        self.signatures.image_sources()
+    }
+
     // ------------------------------------------------------------------ redactar
 
     /// Mensaje nuevo desde una cuenta (o la primera), con su firma.
@@ -252,11 +280,14 @@ impl Session {
         if !with_attachments {
             d.attachments.clear();
         }
+        // Las imágenes de la firma van siempre (son pequeñas): si no, el borrador se ve roto.
+        self.signatures.sync_images(&mut d);
         let mid = iuredesk_compose::generate_message_id(&d.identity.email);
         // Los borradores guardan el CCO para reabrirse con él (nunca sale así: al enviar se
         // construye de nuevo sin `Bcc:`).
         let opts = BuildOptions { message_id: Some(mid.clone()), keep_bcc: true, ..BuildOptions::now() };
-        match iuredesk_compose::build_message(&d, &iuredesk_compose::FsResolver, &opts) {
+        let resolver = iuredesk_compose::StoreResolver { store: &self.store };
+        match iuredesk_compose::build_message(&d, &resolver, &opts) {
             Ok(b) => b.raw,
             Err(_) => crate::compose::plain_rfc822(&d, Utc::now(), &mid),
         }
@@ -611,5 +642,10 @@ mod signature_tests {
         assert_eq!(back, rich);
         assert!(back.to_html_fragment().contains("<strong>Laura</strong>"));
         assert!(back.to_html_fragment().contains("https://despacho.example.org"));
+        // F1.2: el logotipo (`cid:`) también vuelve igual.
+        let logo = RichBody::from_markdown("**Laura**\n\n![Logo](cid:0a1b2c3d4e5f6071@firma.iuredesk)");
+        let back = RichBody::from_markdown(&signature_md(&logo));
+        assert_eq!(back.content_ids(), vec!["0a1b2c3d4e5f6071@firma.iuredesk".to_string()]);
+        assert_eq!(back, logo);
     }
 }

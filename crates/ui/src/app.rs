@@ -249,7 +249,12 @@ impl DeskApp {
         let mut body = RichBody::from_markdown(
             "Hola Carmen,\n\nTe envío la **propuesta de honorarios** para el caso 241/2026. Los puntos principales:\n\n- Honorarios fijos por etapa\n- Gastos de juzgado *aparte*\n- Revisión mensual del avance\n\nEl detalle está en el [portal del despacho](https://despacho.example.org/casos/241).\n\nSaludos,",
         );
-        let sig = RichBody::from_plain("Laura Méndez\nDespacho Méndez · Abogados\n+52 55 5555 0100");
+        // Con una firma con logotipo (F1.2, `ui_shot --sig-logo`), esa.
+        let sig = self
+            .session
+            .signature_for(&cd.draft.identity, false)
+            .filter(|s| !s.content_ids().is_empty())
+            .unwrap_or_else(|| RichBody::from_plain("Laura Méndez\nDespacho Méndez · Abogados\n+52 55 5555 0100"));
         signature::apply(&mut body, Some(&sig), SignaturePlacement::AboveQuote);
         cd.draft.body = body;
         cd.draft.attachments.push(Attachment::bytes("propuesta_honorarios.pdf", "application/pdf", vec![0; 184_320]));

@@ -254,6 +254,8 @@ impl Outbox {
     pub fn queue(&self, account: AccountId, draft: &Draft, resolver: &dyn ContentResolver) -> Result<OutboxId> {
         draft.validate()?;
         let mut d = draft.clone();
+        // Las imágenes de la firma viajan dentro del mensaje.
+        crate::signature::SignatureBook::load(&self.store).unwrap_or_default().sync_images(&mut d);
         let blobs = self.store.blobs();
         for a in &mut d.attachments {
             if !matches!(a.source, AttachmentSource::Blob(_)) {
