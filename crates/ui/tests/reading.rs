@@ -179,6 +179,13 @@ fn open_in_window_by_command_and_keyboard() {
     h.query_all_by_label_contains("Cerrar ventana").next().unwrap().click_accesskit();
     settle(&mut h);
     assert_eq!(h.state().reader_windows().len(), 1);
+
+    // Regresión: «Responder» desde la ventana abría el redactor dentro de la principal, escondido
+    // detrás de la ventana del mensaje. Ahora va en su propia ventana.
+    h.query_all_by_label("Responder").last().unwrap().click_accesskit();
+    settle(&mut h);
+    assert_eq!(h.state().composer_count(), 1);
+    assert_eq!(h.state().composer_own_window(0), Some(true));
 }
 
 #[test]

@@ -241,7 +241,13 @@ fn act(app: &mut DeskApp, ctx: &Context, id: u64, a: Act) {
             // Los comandos actúan sobre el mensaje enfocado: el de esta ventana.
             app.session.set_selection(vec![msg], Some(msg));
             app.session.request_focus(msg);
+            let composers = app.composers.len();
             app.run(ctx, cmd);
+            // Responder o reenviar desde esta ventana: el redactor va en su propia ventana. Dentro
+            // de la principal quedaba escondido detrás de esta y había que ir a buscarlo.
+            for w in app.composers.iter_mut().skip(composers) {
+                w.own_window = true;
+            }
             if leaves {
                 set(app, after);
             }

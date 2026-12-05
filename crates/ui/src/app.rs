@@ -390,6 +390,11 @@ impl DeskApp {
         self.composers.len()
     }
 
+    /// El redactor `i` va en su propia ventana del sistema (pruebas).
+    pub fn composer_own_window(&self, i: usize) -> Option<bool> {
+        self.composers.get(i).map(|w| w.own_window)
+    }
+
     /// Asunto de la primera ventana de redacción (pruebas).
     pub fn composer_subject(&self) -> Option<String> {
         self.composers.first().map(|w| w.cd.draft.subject.clone())
@@ -432,6 +437,11 @@ impl DeskApp {
     }
 
     /// Un cuadro completo. `ui` ocupa la ventana.
+    /// Entrada cruda antes de cada cuadro (`eframe::App::raw_input_hook`).
+    pub fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        crate::header::release_after_os_drag(ctx, raw);
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) {
         let frame_start = std::time::Instant::now();
         self.frame(ui);
