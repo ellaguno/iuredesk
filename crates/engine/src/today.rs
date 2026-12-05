@@ -33,6 +33,8 @@ const NEEDS_REPLY_WINDOW_DAYS: i64 = 10;
 const MAIL_SCAN: usize = 400;
 /// Elementos como máximo por grupo.
 const MAX_ITEMS: usize = 50;
+/// Correos recientes en la tarjeta de correo.
+const RECENT_MAIL: usize = 10;
 /// «Próximas»: tareas que vencen en estos días.
 const UPCOMING_DAYS: i64 = 7;
 /// Cumpleaños que se anuncian con estos días de antelación.
@@ -155,6 +157,8 @@ pub struct MailItem {
     pub from_addr: String,
     pub subject: String,
     pub date: DateTime<Utc>,
+    /// Sin leer.
+    pub unread: bool,
 }
 
 /// Recuento de correo de una cuenta.
@@ -205,6 +209,8 @@ pub struct DaySummary {
     pub tomorrow: Option<AgendaItem>,
     pub tasks: DayTasks,
     pub accounts: Vec<AccountMail>,
+    /// Lo último que llegó a las bandejas de entrada de todas las cuentas (más reciente primero).
+    pub recent: Vec<MailItem>,
     pub needs_reply: Vec<MailItem>,
     pub flagged: Vec<MailItem>,
     pub birthdays: Vec<Birthday>,
@@ -378,6 +384,7 @@ fn mail_item(e: &MessageEnvelope) -> MailItem {
         from_addr: from.map(|m| m.addr.clone()).unwrap_or_default(),
         subject: e.subject.chars().take(300).collect(),
         date: e.date,
+        unread: !e.flags.seen,
     }
 }
 
@@ -489,6 +496,10 @@ pub fn build(i: &DayInput) -> DaySummary {
             .count() as u64;
         a.important = a.important.min(a.unread);
     }
+    let mut recent: Vec<MailItem> = i.inbox.iter().filter(|e| !e.flags.deleted).map(mail_item).collect();
+    recent.sort_by_key(|m| std::cmp::Reverse(m.date));
+    recent.dedup_by_key(|m| m.id);
+    recent.truncate(RECENT_MAIL);
     let needs_reply = needs_reply(i, &me, &from_me);
     let mut flagged: Vec<MailItem> = i.flagged.iter().filter(|e| !e.flags.deleted).map(mail_item).collect();
     flagged.sort_by_key(|m| std::cmp::Reverse(m.date));
@@ -524,6 +535,7 @@ pub fn build(i: &DayInput) -> DaySummary {
         tomorrow: tomorrow_first,
         tasks,
         accounts,
+        recent,
         needs_reply,
         flagged,
         birthdays,
@@ -1017,6 +1029,23 @@ mod tests {
         // Sin direcciones propias no se adivina nada.
         i.me.clear();
         assert!(build(&i).needs_reply.is_empty());
+    }
+
+    #[test]
+    fn recent_mail_is_newest_first_and_bounded() {
+        let mut i = input();
+        let me = "yo@despacho.mx";
+        // 15 correos, uno cada hora; el 3 está borrado y el 5 llega repetido.
+        i.inbox = (1..=15).map(|n| msg(n, n, "ana@cliente.mx", me, n as i64)).collect();
+        i.inbox.push(msg(5, 5, "ana@cliente.mx", me, 5));
+        if let Some(m) = i.inbox.get_mut(2) {
+            m.flags.deleted = true;
+        }
+        i.inbox[0].flags.seen = false;
+        let s = build(&i);
+        let ids: Vec<u64> = s.recent.iter().map(|m| m.id.get()).collect();
+        assert_eq!(ids, vec![1, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert!(s.recent[0].unread && !s.recent[1].unread);
     }
 
     #[test]

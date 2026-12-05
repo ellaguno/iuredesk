@@ -1,6 +1,6 @@
 //! «Mi día» (F6.1): la pantalla con la que abre IureDesk. Saludo y fecha, cifras del día, y
 //! tarjetas: agenda (línea de «ahora», la próxima cita con su cuenta atrás y «Unirse»), tareas de
-//! todas las fuentes con su insignia, correo (importantes, «Necesita respuesta», marcados y la
+//! todas las fuentes con su insignia, correo (los diez últimos, «Necesita respuesta», marcados y la
 //! priorización del asistente bajo demanda), Iurefficient y recordatorios (cumpleaños).
 //!
 //! El resumen lo calcula el motor en segundo plano ([`iuredesk_engine::today`]); aquí solo se
@@ -1227,34 +1227,13 @@ fn mail_card(app: &mut DeskApp, ui: &mut Ui, s: &DaySummary, now: DateTime<Utc>,
         if s.accounts.is_empty() {
             muted(ui, pick("No mail accounts yet.", "Aún no hay cuentas de correo."));
         }
-        for a in &s.accounts {
-            let label = format!("{} · {} {}", a.email, a.unread, pick("unread", "sin leer"));
-            let (rect, resp) = row(ui, 36.0, &label);
-            iurefficient_ui::widgets::avatar::paint_avatar(
-                ui.painter(),
-                pos2(rect.left() + 13.0, rect.center().y),
-                26.0,
-                &a.name,
-                &a.email,
-            );
-            let x = rect.left() + 36.0;
-            let mut right = rect.right();
-            if a.important > 0 {
-                let t = if a.important == 1 {
-                    pick("1 important", "1 importante").to_string()
-                } else {
-                    format!("{} {}", a.important, pick("important", "importantes"))
-                };
-                right -= tag(ui, pos2(right, rect.center().y - 8.0), &t, c.warning) + 10.0;
-            }
-            let t = format!("{} {}", a.unread, pick("unread", "sin leer"));
-            let g = ui.painter().layout_no_wrap(t, theme::small_font(&ctx), c.text_muted);
-            let gw = g.size().x;
-            ui.painter().galley(pos2(right - gw, rect.center().y - g.size().y / 2.0), g, c.text_muted);
-            right -= gw + 12.0;
-            text_at(ui, pos2(x, rect.center().y - 9.0), &a.email, theme::body_font(&ctx), c.text, right - x);
-            if resp.clicked() {
-                acts.push(Act::Inbox(a.inbox));
+        if !s.accounts.is_empty() && s.recent.is_empty() {
+            muted(ui, pick("Your inbox is empty.", "Tu bandeja de entrada está vacía."));
+        }
+        for m in &s.recent {
+            let when = iuredesk_engine::time::list_date(m.date, now, app.session.zone());
+            if mail_row(ui, m, &when, None) {
+                acts.push(Act::Message(Box::new(m.clone())));
             }
         }
         if !s.needs_reply.is_empty() {
@@ -1267,7 +1246,7 @@ fn mail_card(app: &mut DeskApp, ui: &mut Ui, s: &DaySummary, now: DateTime<Utc>,
                 } else {
                     format!("{} {} h", pick("", "hace"), waited.num_hours()).trim().to_string()
                 };
-                if mail_row(ui, m, &ago, Icon::Reply) {
+                if mail_row(ui, m, &ago, Some(Icon::Reply)) {
                     acts.push(Act::Message(Box::new(m.clone())));
                 }
             }
@@ -1284,7 +1263,7 @@ fn mail_card(app: &mut DeskApp, ui: &mut Ui, s: &DaySummary, now: DateTime<Utc>,
             });
             for m in s.flagged.iter().take(3) {
                 let when = iuredesk_engine::time::list_date(m.date, now, app.session.zone());
-                if mail_row(ui, m, &when, Icon::Flag) {
+                if mail_row(ui, m, &when, Some(Icon::Flag)) {
                     acts.push(Act::Message(Box::new(m.clone())));
                 }
             }
@@ -1327,15 +1306,29 @@ fn mail_card(app: &mut DeskApp, ui: &mut Ui, s: &DaySummary, now: DateTime<Utc>,
     }
 }
 
-/// Fila de un correo: icono, remitente en negrita, asunto y hora. Devuelve si se pulsó.
-fn mail_row(ui: &mut Ui, m: &MailItem, when: &str, ic: Icon) -> bool {
+/// Fila de un correo: icono, remitente en negrita, asunto y hora. Sin icono (los recientes), un
+/// punto marca los no leídos y solo esos van en negrita. Devuelve si se pulsó.
+fn mail_row(ui: &mut Ui, m: &MailItem, when: &str, ic: Option<Icon>) -> bool {
     let c = theme::colors(ui);
     let ctx = ui.ctx().clone();
-    let label = format!("{} — {}", m.from, m.subject);
+    let label = if ic.is_none() && m.unread {
+        format!("{} — {} — {}", pick("Unread", "Sin leer"), m.from, m.subject)
+    } else {
+        format!("{} — {}", m.from, m.subject)
+    };
     let (rect, resp) = row(ui, 30.0, &label);
-    let ir = Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(14.0, 14.0));
-    let tint = if ic == Icon::Flag { c.danger } else { c.text_muted };
-    icons::paint(ui.painter(), ir, ic, tint, tint);
+    let bold = ic.is_some() || m.unread;
+    match ic {
+        Some(ic) => {
+            let ir = Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(14.0, 14.0));
+            let tint = if ic == Icon::Flag { c.danger } else { c.text_muted };
+            icons::paint(ui.painter(), ir, ic, tint, tint);
+        }
+        None if m.unread => {
+            ui.painter().circle_filled(pos2(rect.left() + 8.0, rect.center().y), 3.5, c.accent);
+        }
+        None => {}
+    }
     let g = ui.painter().layout_no_wrap(when.to_string(), theme::small_font(&ctx), c.text_muted);
     let gw = g.size().x;
     ui.painter().galley(pos2(rect.right() - gw, rect.center().y - g.size().y / 2.0), g, c.text_muted);
@@ -1343,8 +1336,8 @@ fn mail_row(ui: &mut Ui, m: &MailItem, when: &str, ic: Icon) -> bool {
     let max = rect.right() - gw - 12.0 - x;
     let name_w = (max * 0.38).min(170.0);
     let y = rect.center().y - 9.0;
-    let w =
-        text_at(ui, pos2(x, y), &m.from, theme::medium_font(&ctx, theme::density(&ctx).body_size()), c.text, name_w);
+    let font = if bold { theme::medium_font(&ctx, theme::density(&ctx).body_size()) } else { theme::body_font(&ctx) };
+    let w = text_at(ui, pos2(x, y), &m.from, font, c.text, name_w);
     text_at(ui, pos2(x + w + 8.0, y), &m.subject, theme::body_font(&ctx), c.text_muted, max - w - 8.0);
     resp.clicked()
 }
