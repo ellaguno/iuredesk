@@ -274,8 +274,11 @@ impl TokenSink for Sink {
             Token::DoctypeToken(d) => {
                 if st.out.is_empty() {
                     // Se conserva el doctype: decide modo estándar o «quirks», y muchos boletines
-                    // dependen de quirks para sus tablas.
-                    st.out.push_str("<!DOCTYPE ");
+                    // dependen de quirks para sus tablas. Va en minúsculas a propósito: Blitz
+                    // analiza como XML todo documento que empiece por `<!DOCTYPE` con «XHTML» en
+                    // la primera línea, y en XML `<style>` no es hoja de estilos sino texto (el CSS
+                    // salía impreso arriba del correo de Google Cloud). Un correo siempre es HTML.
+                    st.out.push_str("<!doctype ");
                     st.out.push_str(d.name.as_deref().unwrap_or("html"));
                     if let Some(p) = &d.public_id {
                         st.out.push_str(" PUBLIC \"");
@@ -390,6 +393,11 @@ fn attr_allowed(element: &str, name: &str, value: &str, in_svg: bool) -> bool {
         return false;
     }
     if element == "form" && matches!(name, "action" | "method" | "target" | "enctype") {
+        return false;
+    }
+    // `<html xmlns="…xhtml">` hace que Blitz lo analice como XML (ver `DoctypeToken`). En HTML el
+    // atributo no hace nada.
+    if element == "html" && name == "xmlns" {
         return false;
     }
     // Estilos con comportamiento ejecutable de IE/Firefox antiguos.
@@ -682,10 +690,23 @@ mod tests {
 
     #[test]
     fn doctype_kept() {
-        assert!(s("<!DOCTYPE html><p>x").starts_with("<!DOCTYPE html>"));
+        assert!(s("<!DOCTYPE html><p>x").starts_with("<!doctype html>"));
         let legacy = s(
             r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd"><p>x"#,
         );
         assert!(legacy.contains("Transitional"), "{legacy}");
+    }
+
+    #[test]
+    fn xhtml_mail_not_sniffed_as_xml() {
+        // Regresión: con doctype XHTML (o `<html xmlns=…xhtml>`) Blitz usaba el analizador XML y
+        // el CSS de `<style>` salía como texto al principio del correo.
+        let xhtml = s(
+            r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml"><head><style type=text/css>.a { color: red }</style></head><body>x</body></html>"#,
+        );
+        assert!(!xhtml.starts_with("<!DOCTYPE"), "{xhtml}");
+        assert!(!s(r#"<html xmlns="http://www.w3.org/1999/xhtml"><p>x"#).contains("xmlns"));
+        assert!(s(r#"<svg xmlns="http://www.w3.org/2000/svg"></svg>"#).contains("xmlns"));
     }
 }

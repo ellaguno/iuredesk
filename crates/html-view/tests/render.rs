@@ -122,6 +122,19 @@ fn painted_text_is_selectable() {
     assert_eq!(t.caret_at(d.x + 1.0, d.y + 2.0), Some(dos));
 }
 
+/// Regresión: un correo con doctype XHTML (Google Cloud) se analizaba como XML y el CSS de su
+/// `<style>` aparecía como texto arriba del mensaje.
+#[test]
+fn xhtml_mail_style_is_not_text() {
+    let html = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns:v=urn:schemas-microsoft-com:vml DIR=LTR><head><title></title>
+<style type=text/css>.ExternalClass { width: 100%; }</style></head>
+<body bgcolor=#ffffff><table width=100%><tr><td>Hola</td></tr></table></body></html>"#;
+    let r = render(html, &RenderOptions::default()).unwrap();
+    let all = r.text.text_between(0, r.text.len());
+    assert_eq!(all.trim(), "Hola", "{all:?}");
+}
+
 #[test]
 fn dark_mode_only_when_supported() {
     let plain = render("<p>hola</p>", &RenderOptions { dark_mode: true, ..RenderOptions::default() }).unwrap();
