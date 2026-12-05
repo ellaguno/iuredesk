@@ -264,7 +264,7 @@ fn drag_area(ui: &mut Ui, rect: Rect) {
     let resp = ui.interact(rect, Id::unique("iuredesk-header-drag"), Sense::click_and_drag());
     a11y::area(&resp, pick("Title bar", "Barra de título"));
     if resp.drag_started_by(PointerButton::Primary) {
-        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        hand_pointer_to_os(&ctx, ViewportCommand::StartDrag);
     }
     if resp.double_clicked() {
         toggle_maximize(&ctx);
@@ -578,9 +578,41 @@ pub(crate) fn window_frame(app: &DeskApp, ui: &mut Ui) {
             ctx.set_cursor_icon(cursor);
         }
         if resp.drag_started_by(PointerButton::Primary) {
-            ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+            hand_pointer_to_os(&ctx, ViewportCommand::BeginResize(dir));
         }
     }
+}
+
+/// Marca de «el sistema se quedó con el ratón» (ver [`hand_pointer_to_os`]).
+fn os_drag_id() -> Id {
+    Id::unique("iuredesk-os-pointer-grab")
+}
+
+/// Mover o redimensionar la ventana lo hace el compositor: se queda con el ratón y la app nunca
+/// recibe el botón soltado. egui creía que el arrastre seguía (la esquina forzaba su cursor en
+/// cada cuadro, «congelado», y el siguiente clic solo soltaba el botón fantasma). Se suelta aquí
+/// el arrastre y en el próximo cuadro se inyecta la liberación ([`release_after_os_drag`]).
+fn hand_pointer_to_os(ctx: &Context, cmd: ViewportCommand) {
+    ctx.send_viewport_cmd(cmd);
+    ctx.stop_dragging();
+    ctx.data_mut(|d| d.insert_temp(os_drag_id(), true));
+    ctx.request_repaint();
+}
+
+/// Inyecta el botón soltado pendiente al principio de la entrada del cuadro. Va lejos de la
+/// ventana para que no cuente como clic, y luego «puntero fuera» hasta el siguiente movimiento real.
+pub(crate) fn release_after_os_drag(ctx: &Context, raw: &mut egui::RawInput) {
+    let pending = ctx.data_mut(|d| d.remove_temp::<bool>(os_drag_id())).unwrap_or(false);
+    if !pending {
+        return;
+    }
+    let release = egui::Event::PointerButton {
+        pos: pos2(-10_000.0, -10_000.0),
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    raw.events.splice(0..0, [release, egui::Event::PointerGone]);
 }
 
 /// Zonas de cambio de tamaño: 6 px por lado, esquinas de 12 px.
@@ -604,6 +636,27 @@ fn grips(r: Rect) -> [(ResizeDirection, Rect, CursorIcon); 8] {
 mod tests {
     use super::*;
     use WindowButton::*;
+
+    #[test]
+    fn os_drag_releases_the_button_once() {
+        let ctx = Context::default();
+        let mut raw = egui::RawInput::default();
+        release_after_os_drag(&ctx, &mut raw);
+        assert!(raw.events.is_empty(), "sin arrastre del sistema no se inyecta nada");
+        hand_pointer_to_os(&ctx, ViewportCommand::StartDrag);
+        let mut raw = egui::RawInput { events: vec![egui::Event::PointerMoved(pos2(5.0, 5.0))], ..Default::default() };
+        release_after_os_drag(&ctx, &mut raw);
+        assert!(
+            matches!(raw.events.first(), Some(egui::Event::PointerButton { pressed: false, .. })),
+            "{:?}",
+            raw.events
+        );
+        assert!(matches!(raw.events.get(1), Some(egui::Event::PointerGone)));
+        assert!(matches!(raw.events.get(2), Some(egui::Event::PointerMoved(_))), "lo real va después");
+        let mut raw = egui::RawInput::default();
+        release_after_os_drag(&ctx, &mut raw);
+        assert!(raw.events.is_empty(), "solo una vez");
+    }
 
     #[test]
     fn parses_gnome_button_layouts() {
