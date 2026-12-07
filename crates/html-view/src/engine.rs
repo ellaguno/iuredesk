@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use anyrender::{PaintScene as _, render_to_buffer};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::traversal::TreeTraverser;
-use blitz_dom::{BaseDocument, DocumentConfig, UserAgentStylesheet, local_name};
+use blitz_dom::{BaseDocument, DocumentConfig, NodeId, UserAgentStylesheet, local_name};
 use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use peniko::kurbo::{Affine, Rect as KRect};
@@ -153,7 +153,7 @@ fn css_to_px(css: f32, scale: f32) -> u32 {
 /// de los layouts de `parley` de cada raíz de texto (lo mismo que pinta `blitz-paint`).
 fn collect_text(doc: &BaseDocument, scale: f32, max_h: u32) -> TextMap {
     let mut map = TextMap::default();
-    for id in TreeTraverser::new(doc) {
+    for id in layout_order(doc) {
         let Some(node) = doc.get_node(id) else { continue };
         if !node.flags.is_inline_root() {
             continue;
@@ -197,6 +197,29 @@ fn collect_text(doc: &BaseDocument, scale: f32, max_h: u32) -> TextMap {
         }
     }
     map
+}
+
+/// Nodos visitados como mucho al recorrer el árbol de layout.
+const MAX_LAYOUT_NODES: usize = 500_000;
+
+/// Nodos en preorden del árbol de **layout**: como el del DOM, pero con los bloques anónimos en su
+/// sitio. Un bloque con texto suelto y bloques hijos (Gmail: `<div>texto<br><div>…</div></div>`)
+/// mete el texto en un bloque anónimo que no es hijo en el DOM: recorriendo el DOM ese texto no
+/// entraba en el mapa y no se podía seleccionar.
+fn layout_order(doc: &BaseDocument) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack = vec![doc.root_node().id];
+    while let Some(id) = stack.pop() {
+        if out.len() >= MAX_LAYOUT_NODES {
+            break;
+        }
+        let Some(node) = doc.get_node(id) else { continue };
+        out.push(id);
+        let layout = node.layout_children.borrow();
+        let kids: &[NodeId] = layout.as_deref().unwrap_or(&node.children);
+        stack.extend(kids.iter().rev().copied());
+    }
+    out
 }
 
 /// Zonas de cada `<a href>` (una por línea si el enlace se parte), en px físicos.

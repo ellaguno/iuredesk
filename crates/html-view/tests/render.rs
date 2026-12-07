@@ -135,6 +135,21 @@ fn xhtml_mail_style_is_not_text() {
     assert_eq!(all.trim(), "Hola", "{all:?}");
 }
 
+/// Regresión: en un bloque con texto suelto y bloques hijos (Gmail: `<div>texto<br><div>…</div>`),
+/// el texto suelto va en un bloque anónimo que el mapa de texto ponía después de los hijos, así
+/// que al arrastrar desde abajo la selección no llegaba a la primera línea.
+#[test]
+fn anonymous_block_text_keeps_document_order() {
+    let html = r#"<div dir="ltr">Primera línea<br><br><b><a href="mailto:a@b.c">a@b.c</a></b><div><b><br></b></div><div>Tercera.</div><blockquote><div>Cuarta</div></blockquote></div>"#;
+    let r = render(html, &RenderOptions::default()).unwrap();
+    let t = &r.text;
+    let all = t.text_between(0, t.len());
+    assert_eq!(all, "Primera línea\na@b.c\nTercera.\nCuarta", "{all:?}");
+    // Las líneas van de arriba abajo: el orden de los caracteres sigue al de la pantalla.
+    let ys: Vec<f32> = t.lines.iter().map(|l| l.rect.y).collect();
+    assert!(ys.windows(2).all(|w| w[0] <= w[1]), "{ys:?}");
+}
+
 #[test]
 fn dark_mode_only_when_supported() {
     let plain = render("<p>hola</p>", &RenderOptions { dark_mode: true, ..RenderOptions::default() }).unwrap();
