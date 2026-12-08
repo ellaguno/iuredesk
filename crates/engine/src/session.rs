@@ -44,6 +44,7 @@ pub use notes::{note_matches, note_title};
 pub use notes_files::NoteSaved;
 pub use opened::FileOpened;
 pub use outbox::OfflineTransport;
+pub(crate) use rules_glue::FOCUS_KEY;
 pub use rules_glue::{IureBadge, IureKind, RulePlace, SieveRow};
 pub use shared::{SharedMailboxAdd, SharedMailboxFailure, can_open_shared};
 pub use tasks::{TaskCaps, TaskSource};

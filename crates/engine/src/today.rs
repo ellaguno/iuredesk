@@ -7,6 +7,10 @@
 //!   las fuentes mezcladas con su insignia, vencidas/hoy/próximas, correo que espera respuesta,
 //!   enlace para unirse a la reunión, cumpleaños.
 //!
+//! El correo que se muestra es el de la pestaña «Principal» de la bandeja (UX-34): sin
+//! promociones, notificaciones, redes ni listas. «Necesita respuesta» además exige que lo haya
+//! escrito una persona con la que hay trato (ver [`needs_reply`]).
+//!
 //! La cuenta atrás de la próxima cita ([`DaySummary::next_event`]) se calcula al pintar con la
 //! hora de ese momento, así la línea de «ahora» avanza aunque el resumen tenga un minuto.
 
@@ -17,6 +21,8 @@ use iuredesk_model::{
     AccountId, Calendar, ContactId, EventId, EventTime, Folder, FolderId, FolderRole, MessageEnvelope, MessageId, Task,
     TaskList, TaskListId,
 };
+use iuredesk_rules::category::{self, Category};
+use iuredesk_rules::{Headers, RuleBook, Signals};
 use iuredesk_store::{AccountLabel, Store};
 
 use crate::calendar::Occurrence;
@@ -43,6 +49,13 @@ const BIRTHDAY_DAYS: i64 = 14;
 const MAX_TASKS: usize = 5_000;
 /// Texto de un evento que se revisa para encontrar el enlace de la reunión.
 const MAX_EVENT_TEXT: usize = 20_000;
+/// Sobres de entrada que se clasifican siempre (los más nuevos), además de los de la ventana de
+/// «Necesita respuesta».
+const CLASSIFY_NEWEST: usize = 80;
+/// Crudos que se leen como mucho para conocer las cabeceras (lo demás se clasifica sin ellas).
+const MAX_HEADER_READS: usize = 200;
+/// Un desconocido solo «espera respuesta» si el mensaje va a pocas personas.
+const MAX_STRANGER_RECIPIENTS: usize = 3;
 
 // ---------------------------------------------------------------------------------------------
 // Tipos
@@ -369,9 +382,23 @@ pub struct DayInput {
     pub flagged: Vec<MessageEnvelope>,
     /// Direcciones de mis contactos (minúsculas).
     pub known: HashSet<String>,
+    /// Clasificación de los sobres de entrada (como la bandeja). Lo que falte cuenta como
+    /// Principal sin señales de máquina.
+    pub class: HashMap<MessageId, MailClass>,
     /// (contacto, nombre, fecha de nacimiento).
     pub birthdays: Vec<(ContactId, String, NaiveDate)>,
     pub iure: Option<IureDigest>,
+}
+
+/// Cómo se ve un sobre de entrada desde la bandeja.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MailClass {
+    /// La pestaña en la que cae (Principal, Promociones, Notificaciones…).
+    pub category: Category,
+    /// Las cabeceras dicen que es automático, masivo o de lista.
+    pub machine: bool,
+    /// Se conocen las cabeceras (el crudo está descargado).
+    pub headers: bool,
 }
 
 fn mail_item(e: &MessageEnvelope) -> MailItem {
@@ -496,7 +523,8 @@ pub fn build(i: &DayInput) -> DaySummary {
             .count() as u64;
         a.important = a.important.min(a.unread);
     }
-    let mut recent: Vec<MailItem> = i.inbox.iter().filter(|e| !e.flags.deleted).map(mail_item).collect();
+    let mut recent: Vec<MailItem> =
+        i.inbox.iter().filter(|e| !e.flags.deleted && primary(i, e)).map(mail_item).collect();
     recent.sort_by_key(|m| std::cmp::Reverse(m.date));
     recent.dedup_by_key(|m| m.id);
     recent.truncate(RECENT_MAIL);
@@ -554,8 +582,21 @@ fn next_birthday(born: NaiveDate, today: NaiveDate) -> Option<NaiveDate> {
     if this >= today { Some(this) } else { on(today.year().checked_add(1)?) }
 }
 
+/// ¿Cae en «Principal»? (sin clasificar: sí, como hace la bandeja antes de saber más).
+fn primary(i: &DayInput, e: &MessageEnvelope) -> bool {
+    i.class.get(&e.id).is_none_or(|c| c.category == Category::Primary)
+}
+
 /// Hilos cuyo último mensaje es para mí, sin responder, de hace más de un día (y menos de diez
 /// días). Lo más reciente primero.
+///
+/// UX-34: además debe parecer escrito por una persona que espera algo de mí:
+/// - en «Principal» (no promociones, notificaciones, redes ni listas);
+/// - sin señales de máquina (cabeceras de lista o automáticas, `noreply@`, `admin@`,
+///   `wordpress@`, subdominios de envío como `notice.tienda.example`…);
+/// - de alguien con quien hay trato (contacto, le he escrito, de mi organización o un hilo en el
+///   que ya participé) o, si es un desconocido, con cabeceras limpias, dirigido a mí entre pocas
+///   personas y sin asunto de aviso (pedido, recibo, código…).
 fn needs_reply(i: &DayInput, me: &HashSet<String>, from_me: &dyn Fn(&MessageEnvelope) -> bool) -> Vec<MailItem> {
     if me.is_empty() {
         return Vec::new();
@@ -569,14 +610,22 @@ fn needs_reply(i: &DayInput, me: &HashSet<String>, from_me: &dyn Fn(&MessageEnve
     let mut last: HashMap<String, (DateTime<Utc>, bool)> = HashMap::new();
     // Respuestas mías por `In-Reply-To`/`References` (hilos sin id local).
     let mut replied_ids: HashMap<String, DateTime<Utc>> = HashMap::new();
+    // Hilos en los que escribí alguna vez.
+    let mut mine_threads: HashSet<String> = HashSet::new();
+    // Personas a las que escribí.
+    let mut written: HashSet<String> = HashSet::new();
     for e in i.inbox.iter().chain(i.sent.iter()) {
         let mine = from_me(e);
         let k = key(e);
-        let cur = last.entry(k).or_insert((e.date, mine));
+        let cur = last.entry(k.clone()).or_insert((e.date, mine));
         if e.date > cur.0 {
             *cur = (e.date, mine);
         }
         if mine {
+            mine_threads.insert(k);
+            for m in e.to.iter().chain(e.cc.iter()).take(200) {
+                written.insert(m.addr.trim().to_lowercase());
+            }
             for r in e.in_reply_to.iter().chain(e.references.iter()).take(100) {
                 let d = replied_ids.entry(r.clone()).or_insert(e.date);
                 if e.date > *d {
@@ -584,6 +633,14 @@ fn needs_reply(i: &DayInput, me: &HashSet<String>, from_me: &dyn Fn(&MessageEnve
                 }
             }
         }
+    }
+    let mut my_domains: HashSet<String> = HashSet::new();
+    {
+        let mut s = Signals::default();
+        for a in me {
+            s.add_mine(a);
+        }
+        my_domains.extend(s.my_domains);
     }
     let (oldest, newest) =
         (i.now - Duration::days(NEEDS_REPLY_WINDOW_DAYS), i.now - Duration::hours(NEEDS_REPLY_AFTER_HOURS));
@@ -601,7 +658,12 @@ fn needs_reply(i: &DayInput, me: &HashSet<String>, from_me: &dyn Fn(&MessageEnve
         if !e.to.iter().any(|m| me.contains(&m.addr.to_lowercase())) {
             continue;
         }
-        if e.from.iter().any(|m| is_bulk(&m.addr)) {
+        let class = i.class.get(&e.id);
+        if class.is_some_and(|c| c.category != Category::Primary || c.machine) {
+            continue;
+        }
+        let Some(sender) = e.from.first().map(|m| m.addr.trim().to_lowercase()) else { continue };
+        if is_bulk(&sender) || category::machine_sender(&sender) {
             continue;
         }
         let k = key(e);
@@ -615,10 +677,90 @@ fn needs_reply(i: &DayInput, me: &HashSet<String>, from_me: &dyn Fn(&MessageEnve
         if e.message_id.as_ref().and_then(|m| replied_ids.get(m)).is_some_and(|d| *d > e.date) {
             continue;
         }
+        let domain = iuredesk_rules::domain_of(&sender);
+        let acquainted = i.known.contains(&sender)
+            || written.contains(&sender)
+            || (!domain.is_empty() && my_domains.contains(domain))
+            || mine_threads.contains(&k);
+        if !acquainted {
+            let recipients = e.to.len().saturating_add(e.cc.len());
+            let clean = class.is_some_and(|c| c.headers);
+            if !clean || recipients > MAX_STRANGER_RECIPIENTS || category::transactional_subject(&e.subject) {
+                continue;
+            }
+        }
         out.push(mail_item(e));
         if out.len() >= MAX_ITEMS {
             break;
         }
+    }
+    out
+}
+
+/// Clasifica los sobres de entrada como la bandeja (Principal, Promociones, Notificaciones…):
+/// «Mover siempre a…» del usuario, pistas del proveedor (Gmail, Microsoft 365), cabeceras del
+/// crudo cuando está descargado y lo ya calculado por la bandeja. Acotado: los más nuevos y los
+/// de la ventana de «Necesita respuesta».
+fn classify_inbox(
+    store: &Store,
+    a: &GatherArgs,
+    inbox: &[MessageEnvelope],
+    sent: &[MessageEnvelope],
+    known: &HashSet<String>,
+) -> HashMap<MessageId, MailClass> {
+    let mut signals = Signals::default();
+    for m in &a.me {
+        signals.add_mine(m);
+    }
+    signals.contacts.extend(known.iter().map(|k| iuredesk_rules::norm_addr(k)));
+    for e in sent.iter().take(MAIL_SCAN.saturating_mul(4)) {
+        for m in e.to.iter().chain(e.cc.iter()).take(200) {
+            signals.replied.insert(iuredesk_rules::norm_addr(&m.addr));
+        }
+    }
+    let overrides = RuleBook::load(store).categories.overrides;
+    let cached: HashMap<u64, Category> =
+        iuredesk_rules::book::load::<Vec<(u64, Category)>>(store, crate::session::FOCUS_KEY)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+    let mut hints: HashMap<AccountId, std::collections::BTreeMap<u64, String>> = HashMap::new();
+    let oldest = a.now - Duration::days(NEEDS_REPLY_WINDOW_DAYS);
+    let mut order: Vec<&MessageEnvelope> = inbox.iter().collect();
+    order.sort_by_key(|e| std::cmp::Reverse(e.date));
+    let mut reads = 0usize;
+    let mut out = HashMap::new();
+    for (n, e) in order.into_iter().enumerate() {
+        if n >= CLASSIFY_NEWEST && e.date < oldest {
+            break;
+        }
+        let headers = if e.blob.is_some() && reads < MAX_HEADER_READS {
+            reads = reads.saturating_add(1);
+            store.get_raw(e.id).map(|raw| Headers::parse(&raw)).unwrap_or_default()
+        } else {
+            Headers::default()
+        };
+        let hint = hints
+            .entry(e.account)
+            .or_insert_with(|| iuredesk_sync::category_hint::load(store, e.account))
+            .get(&e.id.get())
+            .cloned();
+        let fresh = category::classify(e, &headers, &signals, &overrides, hint.as_deref());
+        // Sin cabeceras, lo que ya calculó la bandeja (con ellas) sabe más; salvo que mande el
+        // usuario o el remitente sea una persona conocida.
+        let cat = match cached.get(&e.id.get()) {
+            Some(c)
+                if headers.is_empty()
+                    && !matches!(fresh.1, category::CategoryReason::Override | category::CategoryReason::Person) =>
+            {
+                *c
+            }
+            _ => fresh.0,
+        };
+        out.insert(
+            e.id,
+            MailClass { category: cat, machine: category::machine_headers(&headers), headers: !headers.is_empty() },
+        );
     }
     out
 }
@@ -739,6 +881,7 @@ pub fn gather(store: &Store, a: GatherArgs) -> DayInput {
             }
         }
     }
+    let class = classify_inbox(store, &a, &inbox, &sent, &known);
     DayInput {
         now: a.now,
         zone: a.zone,
@@ -754,6 +897,7 @@ pub fn gather(store: &Store, a: GatherArgs) -> DayInput {
         sent,
         flagged,
         known,
+        class,
         birthdays,
         iure: a.iure,
     }
@@ -1022,6 +1166,7 @@ mod tests {
         reply2.message_id = Some("r2@x".into());
         reply2.in_reply_to = Some("10@x".into());
         i.sent = vec![reply, reply2];
+        i.known.insert("ana@cliente.mx".into());
         let s = build(&i);
         let ids: Vec<u64> = s.needs_reply.iter().map(|m| m.id.get()).collect();
         assert_eq!(ids, vec![1]);
@@ -1029,6 +1174,56 @@ mod tests {
         // Sin direcciones propias no se adivina nada.
         i.me.clear();
         assert!(build(&i).needs_reply.is_empty());
+    }
+
+    /// UX-34: tiendas, CMS y avisos (AliExpress, WordPress, Amazon, Iurefficient) no «esperan
+    /// respuesta», aunque vayan a mí y nadie los haya contestado; tampoco salen entre los
+    /// recientes si la bandeja los manda a Promociones o Notificaciones.
+    #[test]
+    fn needs_reply_skips_stores_and_notices() {
+        let mut i = input();
+        let me = "yo@despacho.mx";
+        let class = |category, machine, headers| MailClass { category, machine, headers };
+        i.inbox = vec![
+            msg(1, 1, "transaction@notice.aliexpress.com", me, 30),
+            msg(2, 2, "wordpress@midespacho.mx", me, 30),
+            msg(3, 3, "auto-confirm@amazon.com.mx", me, 30),
+            msg(4, 4, "admin@iurefficient.com", me, 30),
+            // 5: dirección «humana», pero la bandeja la manda a Notificaciones.
+            msg(5, 5, "pagos@tienda.example", me, 30),
+            // 6: cabeceras de lista (List-Unsubscribe…), aunque sea un contacto.
+            msg(6, 6, "carmen@cliente.mx", me, 30),
+            // 7: desconocido sin cabeceras: no se sabe si es una persona.
+            msg(7, 7, "hola@desconocido.example", me, 30),
+            // 8: desconocido con cabeceras limpias y asunto de aviso.
+            {
+                let mut m = msg(8, 8, "ventas@otra.example", me, 30);
+                m.subject = "Tu pedido 123 fue enviado".into();
+                m
+            },
+            // 9: desconocido, limpio, solo a mí → una persona nueva que escribe.
+            msg(9, 9, "pedro@nuevo-cliente.mx", me, 30),
+            // 10: contacto, limpio → espera respuesta.
+            msg(10, 10, "luis@cliente.mx", me, 40),
+            // 11: alguien de mi organización (sin cabeceras).
+            msg(11, 11, "lucia@despacho.mx", me, 50),
+            // 12: le escribí antes (en enviados).
+            msg(12, 12, "kim@proveedor.mx", me, 60),
+        ];
+        i.known.insert("carmen@cliente.mx".into());
+        i.known.insert("luis@cliente.mx".into());
+        i.sent = vec![msg(100, 99, me, "kim@proveedor.mx", 24 * 5)];
+        i.class.insert(MessageId(5), class(Category::Updates, false, true));
+        i.class.insert(MessageId(6), class(Category::Primary, true, true));
+        i.class.insert(MessageId(8), class(Category::Primary, false, true));
+        i.class.insert(MessageId(9), class(Category::Primary, false, true));
+        i.class.insert(MessageId(10), class(Category::Primary, false, true));
+        let s = build(&i);
+        let ids: Vec<u64> = s.needs_reply.iter().map(|m| m.id.get()).collect();
+        assert_eq!(ids, vec![9, 10, 11, 12]);
+        // Recientes: sin lo que la bandeja aparta (5 va a Notificaciones).
+        assert!(s.recent.iter().all(|m| m.id.get() != 5));
+        assert!(s.recent.iter().any(|m| m.id.get() == 6));
     }
 
     #[test]

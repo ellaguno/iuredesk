@@ -105,10 +105,11 @@ fn today_renders_and_items_navigate() {
     let day = h.state_mut().session.day_summary().unwrap();
     let m = day.needs_reply.first().unwrap().clone();
     // UX-14: la caja «Pregúntale a…» empuja el correo hacia abajo; se desplaza como el usuario.
+    // UX-34: puede salir también entre los recientes; la fila de «Necesita respuesta» es la última.
     let label = format!("{} — {}", m.from, m.subject);
-    h.get_by_label(&label).scroll_to_me();
+    h.query_all_by_label(&label).last().unwrap().scroll_to_me();
     settle(&mut h);
-    h.get_by_label(&label).click();
+    h.query_all_by_label(&label).last().unwrap().click();
     settle(&mut h);
     assert_eq!(h.state().session.module, Module::Mail);
     assert_eq!(h.state().session.focused(), Some(m.id), "el mensaje queda abierto");

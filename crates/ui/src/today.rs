@@ -1,6 +1,6 @@
 //! «Mi día» (F6.1): la pantalla con la que abre IureDesk. Saludo y fecha, cifras del día, y
 //! tarjetas: agenda (línea de «ahora», la próxima cita con su cuenta atrás y «Unirse»), tareas de
-//! todas las fuentes con su insignia, correo (los diez últimos, «Necesita respuesta», marcados y la
+//! todas las fuentes con su insignia, correo (los diez últimos de «Principal», «Necesita respuesta», marcados y la
 //! priorización del asistente bajo demanda), Iurefficient y recordatorios (cumpleaños).
 //!
 //! El resumen lo calcula el motor en segundo plano ([`iuredesk_engine::today`]); aquí solo se
@@ -1228,7 +1228,7 @@ fn mail_card(app: &mut DeskApp, ui: &mut Ui, s: &DaySummary, now: DateTime<Utc>,
             muted(ui, pick("No mail accounts yet.", "Aún no hay cuentas de correo."));
         }
         if !s.accounts.is_empty() && s.recent.is_empty() {
-            muted(ui, pick("Your inbox is empty.", "Tu bandeja de entrada está vacía."));
+            muted(ui, pick("Nothing new in Primary.", "Nada nuevo en Principal."));
         }
         for m in &s.recent {
             let when = iuredesk_engine::time::list_date(m.date, now, app.session.zone());

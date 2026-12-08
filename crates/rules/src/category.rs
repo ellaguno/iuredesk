@@ -130,14 +130,21 @@ const FORUM_DOMAINS: [&str; 7] = [
     "mailman",
 ];
 
-const AUTOMATED_LOCAL: [&str; 20] = [
+const AUTOMATED_LOCAL: [&str; 27] = [
     "noreply",
     "no-reply",
     "no_reply",
     "donotreply",
     "do-not-reply",
+    "no-responder",
+    "noresponder",
+    "no_responder",
     "notifications",
     "notification",
+    "notificaciones",
+    "notificacion",
+    "avisos",
+    "alertas",
     "notify",
     "alerts",
     "alert",
@@ -196,6 +203,111 @@ const BULK_HEADERS: [&str; 8] = [
     "feedback-id",
     "x-ses-outgoing",
 ];
+
+/// Cuentas de rol y de sistemas (tiendas, CMS, plataformas) que casi nunca esperan respuesta,
+/// aunque no sean masivas. Solo para «Necesita respuesta»: no cambian la pestaña.
+const ROLE_LOCAL: [&str; 24] = [
+    "admin",
+    "administrator",
+    "administrador",
+    "system",
+    "sistema",
+    "wordpress",
+    "root",
+    "daemon",
+    "robot",
+    "bot",
+    "mailer",
+    "automated",
+    "automatico",
+    "automatic",
+    "notice",
+    "transaction",
+    "transactions",
+    "auto-confirm",
+    "shipment-tracking",
+    "order-update",
+    "order-updates",
+    "store-news",
+    "account-update",
+    "service",
+];
+
+/// Subdominios de envío (`notice.tienda.example`, `mail.tienda.example`…).
+const MACHINE_SUBDOMAINS: [&str; 22] = [
+    "notice",
+    "notices",
+    "notify",
+    "notification",
+    "notifications",
+    "mail",
+    "email",
+    "emails",
+    "e",
+    "em",
+    "news",
+    "newsletter",
+    "mkt",
+    "marketing",
+    "mailer",
+    "mailing",
+    "bounce",
+    "bounces",
+    "alerts",
+    "updates",
+    "promo",
+    "txn",
+];
+
+/// Fragmentos que delatan un remitente automático en cualquier parte de la parte local.
+const MACHINE_FRAGMENTS: [&str; 6] = ["noreply", "no-reply", "donotreply", "notif", "newsletter", "mailer-daemon"];
+
+/// ¿El remitente es una máquina (aviso, tienda, CMS, boletín, cuenta de rol)? Se mira la parte
+/// local y los subdominios de envío; no hace falta el crudo.
+pub fn machine_sender(addr: &str) -> bool {
+    let a = crate::norm_addr(addr);
+    let (local, domain) = a.split_once('@').unwrap_or((a.as_str(), ""));
+    if local_matches(local, &AUTOMATED_LOCAL) || local_matches(local, &PROMO_LOCAL) || local_matches(local, &ROLE_LOCAL)
+    {
+        return true;
+    }
+    if MACHINE_FRAGMENTS.iter().any(|f| local.contains(f)) {
+        return true;
+    }
+    // Las etiquetas antes del dominio registrable (las dos últimas; tres si es `com.mx`…).
+    let labels: Vec<&str> = domain.split('.').take(16).collect();
+    let keep = if labels.len() >= 3
+        && labels
+            .get(labels.len().saturating_sub(2))
+            .is_some_and(|l| matches!(*l, "com" | "co" | "org" | "net" | "gob" | "edu"))
+    {
+        3
+    } else {
+        2
+    };
+    labels.iter().take(labels.len().saturating_sub(keep)).any(|l| MACHINE_SUBDOMAINS.contains(l))
+}
+
+/// ¿Las cabeceras dicen que es un envío automático, masivo o de lista? Vacías → `false`.
+pub fn machine_headers(headers: &Headers) -> bool {
+    let prec = headers.get("precedence").map(|v| v.trim().to_lowercase()).unwrap_or_default();
+    headers.has("list-unsubscribe")
+        || headers.has("list-id")
+        || headers.has("list-post")
+        || matches!(prec.as_str(), "bulk" | "list" | "junk" | "auto_reply")
+        || headers.get("auto-submitted").is_some_and(|v| !v.trim().eq_ignore_ascii_case("no"))
+        || headers.has("x-auto-response-suppress")
+        || headers.has("x-autoreply")
+        || headers.has("x-autorespond")
+        || headers.get("return-path").is_some_and(|v| v.trim() == "<>")
+        || BULK_HEADERS.iter().any(|h| headers.has(h))
+}
+
+/// ¿El asunto es de un aviso transaccional (pedido, recibo, código, envío…)?
+pub fn transactional_subject(subject: &str) -> bool {
+    let s = subject.to_lowercase();
+    UPDATE_WORDS.iter().any(|w| s.contains(w))
+}
 
 fn local_matches(local: &str, words: &[&str]) -> bool {
     words.iter().any(|w| {
@@ -363,6 +475,41 @@ mod tests {
         for (i, (got, want)) in cases.iter().enumerate() {
             assert_eq!(got, want, "caso {i}");
         }
+    }
+
+    #[test]
+    fn machine_senders_and_headers() {
+        for a in [
+            "transaction@notice.aliexpress.com",
+            "AliExpress@mail.aliexpress.com",
+            "wordpress@midespacho.mx",
+            "auto-confirm@amazon.com.mx",
+            "store-news@amazon.com",
+            "admin@iurefficient.com",
+            "noreply@iurefficient.com",
+            "notificaciones@banco.example",
+            "no-responder@sat.gob.mx",
+            "hola@e.tienda.example",
+        ] {
+            assert!(machine_sender(a), "{a}");
+        }
+        for a in ["ana@cliente.mx", "luis.perez@despacho.com.mx", "eduardo@llaguno.com", "mail@", "", "@"] {
+            assert!(!machine_sender(a), "{a}");
+        }
+        assert!(!machine_headers(&Headers::default()));
+        assert!(!machine_headers(&Headers::from_pairs([("Subject", "Hola"), ("Auto-Submitted", "no")])));
+        for h in [
+            ("List-Unsubscribe", "<https://t.example/u>"),
+            ("Auto-Submitted", "auto-generated"),
+            ("Precedence", "bulk"),
+            ("Feedback-ID", "1:2:3"),
+            ("X-Auto-Response-Suppress", "All"),
+            ("Return-Path", "<>"),
+        ] {
+            assert!(machine_headers(&Headers::from_pairs([h])), "{h:?}");
+        }
+        assert!(transactional_subject("Tu pedido 123 fue enviado"));
+        assert!(!transactional_subject("¿Nos vemos el martes?"));
     }
 
     #[test]

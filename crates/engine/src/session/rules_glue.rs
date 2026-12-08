@@ -40,7 +40,8 @@ const MAX_FOCUS_CACHE: usize = 20_000;
 /// Desde cuántos mensajes sin clasificar se clasifica en segundo plano al arrancar (R1.2).
 const WARM_MIN: usize = 1_000;
 /// Clave de las clasificaciones recordadas.
-const FOCUS_KEY: &str = "rules/category";
+/// Categorías ya calculadas con cabeceras (también las lee «Mi día»).
+pub(crate) const FOCUS_KEY: &str = "rules/category";
 /// Espera máxima de un aviso de correo nuevo mientras se aplican las reglas.
 const HOLD_NOTICE: Duration = Duration::from_secs(20);
 /// Cada cuánto se revisan los seguimientos.
