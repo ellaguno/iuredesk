@@ -211,8 +211,32 @@ pub fn cache_dir() -> PathBuf {
     crate::remote_images::cache_root().with_file_name("news-audio")
 }
 
-fn unavailable(name: &str) -> Text {
-    Text::new(format!("Couldn't read {name} (no connection?)."), format!("No se pudo leer {name} (¿sin conexión?)."))
+/// Por qué no se pudo leer una fuente: no se llegó al sitio, o el sitio contestó algo que no sirve
+/// (un 404, una página en vez de la lista…). El aviso no culpa a la conexión si el sitio contestó.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fail {
+    Offline,
+    Site,
+}
+
+impl Fail {
+    /// Si algún intento llegó al sitio, el problema es del sitio.
+    fn or(self, other: Fail) -> Fail {
+        if self == Fail::Site || other == Fail::Site { Fail::Site } else { Fail::Offline }
+    }
+}
+
+fn unavailable(name: &str, fail: Fail) -> Text {
+    match fail {
+        Fail::Offline => Text::new(
+            format!("Couldn't read {name} (no connection?)."),
+            format!("No se pudo leer {name} (¿sin conexión?)."),
+        ),
+        Fail::Site => Text::new(
+            format!("{name} answered with an error; the problem seems to be on the site."),
+            format!("{name} respondió con un error; el problema parece estar en el sitio."),
+        ),
+    }
 }
 
 fn no_audio() -> Text {
@@ -236,12 +260,12 @@ fn client(timeout: Duration) -> Option<reqwest::Client> {
         .ok()
 }
 
-async fn get(client: &reqwest::Client, url: &str, max: usize) -> Option<Vec<u8>> {
-    let resp = client.get(url).send().await.ok()?;
+async fn get(client: &reqwest::Client, url: &str, max: usize) -> Result<Vec<u8>, Fail> {
+    let resp = client.get(url).send().await.map_err(|_| Fail::Offline)?;
     if !resp.status().is_success() {
-        return None;
+        return Err(Fail::Site);
     }
-    crate::today_bg::body_limited(resp, max).await
+    crate::today_bg::body_limited(resp, max).await.ok_or(Fail::Site)
 }
 
 /// Títulos de WordPress y feeds: entidades (`&#8211;`, `&amp;`), sin etiquetas, una línea.
@@ -524,14 +548,38 @@ fn looks_like_feed(u: &Url) -> bool {
     p.contains("feed") || p.contains("rss") || p.contains("atom") || p.ends_with(".xml")
 }
 
+/// Las dos direcciones de la lista de artículos de un WordPress: la bonita (`/wp-json/`) y la que
+/// no depende de las reglas de reescritura del servidor (`?rest_route=`). La segunda responde en
+/// los sitios sin enlaces permanentes y cuando el `.htaccess` se pierde (SesoLibre, 2026-12-09:
+/// la portada cargaba y `/wp-json/` daba el 404 del hospedaje).
+fn wp_urls(origin: &str) -> [String; 2] {
+    let query = format!("per_page={MAX_PER_SOURCE}&_fields=date_gmt,link,title,categories");
+    [format!("{origin}/wp-json/wp/v2/posts?{query}"), format!("{origin}/?rest_route=/wp/v2/posts&{query}")]
+}
+
 /// Los últimos artículos de un WordPress (los que se pueden mostrar como mucho).
-async fn wordpress(client: &reqwest::Client, origin: &str, audio_category: Option<u64>) -> Option<Vec<NewsItem>> {
-    let url = format!("{origin}/wp-json/wp/v2/posts?per_page={MAX_PER_SOURCE}&_fields=date_gmt,link,title,categories");
-    let body = get(client, &url, MAX_LIST).await?;
-    let json: Value = serde_json::from_slice(&body).ok()?;
-    let mut items = json.is_array().then(|| parse_wp(&json, audio_category))?;
-    items.sort_by_key(|i| std::cmp::Reverse(i.date));
-    Some(items)
+async fn wordpress(client: &reqwest::Client, origin: &str, audio_category: Option<u64>) -> Result<Vec<NewsItem>, Fail> {
+    let mut fail = Fail::Offline;
+    for url in wp_urls(origin) {
+        let body = match get(client, &url, MAX_LIST).await {
+            Ok(body) => body,
+            // Sin conexión no hay segundo intento que valga.
+            Err(Fail::Offline) => return Err(fail),
+            Err(Fail::Site) => {
+                fail = Fail::Site;
+                continue;
+            }
+        };
+        fail = Fail::Site;
+        let Ok(json) = serde_json::from_slice::<Value>(&body) else { continue };
+        if !json.is_array() {
+            continue;
+        }
+        let mut items = parse_wp(&json, audio_category);
+        items.sort_by_key(|i| std::cmp::Reverse(i.date));
+        return Ok(items);
+    }
+    Err(fail)
 }
 
 /// Los artículos fuera de la categoría con audio también pueden traer el reproductor (SesoLibre
@@ -543,37 +591,41 @@ async fn probe_pages(client: &reqwest::Client, items: &mut [NewsItem]) {
             continue;
         }
         let Some(page) = parse_url(&item.link) else { continue };
-        let Some(html) = get(client, page.as_str(), MAX_PAGE).await else { continue };
+        let Ok(html) = get(client, page.as_str(), MAX_PAGE).await else { continue };
         if let Some(mp3) = page_audio(&String::from_utf8_lossy(&html), &page) {
             item.audio = AudioRef::Url(mp3);
         }
     }
 }
 
-async fn feed(client: &reqwest::Client, url: &str) -> Option<Vec<NewsItem>> {
+async fn feed(client: &reqwest::Client, url: &str) -> Result<Vec<NewsItem>, Fail> {
     let body = get(client, url, MAX_LIST).await?;
     let items = parse_feed(&body);
-    (!items.is_empty()).then_some(items)
+    if items.is_empty() { Err(Fail::Site) } else { Ok(items) }
 }
 
 /// Los artículos de una fuente.
 pub async fn fetch_source(src: &NewsSource) -> Result<Vec<NewsItem>, Text> {
-    let fail = || unavailable(&src.name);
-    let url = parse_url(&src.url).ok_or_else(fail)?;
-    let client = client(TIMEOUT).ok_or_else(fail)?;
+    let fail = |f: Fail| unavailable(&src.name, f);
+    let url = parse_url(&src.url).ok_or_else(|| fail(Fail::Offline))?;
+    let client = client(TIMEOUT).ok_or_else(|| fail(Fail::Offline))?;
     if looks_like_feed(&url) {
-        return feed(&client, url.as_str()).await.ok_or_else(fail);
+        return feed(&client, url.as_str()).await.map_err(fail);
     }
     let origin = url.origin().ascii_serialization();
-    if let Some(mut items) = wordpress(&client, &origin, src.audio_category).await {
-        probe_pages(&client, &mut items).await;
-        return Ok(items);
-    }
-    if let Some(items) = feed(&client, url.as_str()).await {
-        return Ok(items);
-    }
+    let wp = match wordpress(&client, &origin, src.audio_category).await {
+        Ok(mut items) => {
+            probe_pages(&client, &mut items).await;
+            return Ok(items);
+        }
+        Err(f) => f,
+    };
+    let plain = match feed(&client, url.as_str()).await {
+        Ok(items) => return Ok(items),
+        Err(f) => f,
+    };
     let with_feed = format!("{}/feed/", url.as_str().trim_end_matches('/'));
-    feed(&client, &with_feed).await.ok_or_else(fail)
+    feed(&client, &with_feed).await.map_err(|f| fail(wp.or(plain).or(f)))
 }
 
 /// Todas las fuentes, en orden.
@@ -609,7 +661,7 @@ pub async fn fetch_audio(link: &str, audio: &AudioRef, dir: &Path) -> Result<Pat
         AudioRef::Url(u) => parse_url(u).ok_or_else(no_audio)?.to_string(),
         AudioRef::Page => {
             let c = client(TIMEOUT).ok_or_else(no_audio)?;
-            let html = get(&c, page.as_str(), MAX_PAGE).await.ok_or_else(|| unavailable(&page_name(&page)))?;
+            let html = get(&c, page.as_str(), MAX_PAGE).await.map_err(|f| unavailable(&page_name(&page), f))?;
             page_audio(&String::from_utf8_lossy(&html), &page).ok_or_else(no_audio)?
         }
     };
@@ -623,7 +675,7 @@ pub async fn fetch_audio(link: &str, audio: &AudioRef, dir: &Path) -> Result<Pat
     if std::fs::metadata(&file).is_ok_and(|m| m.len() > 0) {
         return Ok(file);
     }
-    let fail = || unavailable(&page_name(&page));
+    let fail = || unavailable(&page_name(&page), Fail::Offline);
     let c = client(AUDIO_TIMEOUT).ok_or_else(fail)?;
     let resp = c.get(&url).send().await.map_err(|_| fail())?;
     let typ = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -884,6 +936,74 @@ mod tests {
                 ("Resumen", AudioRef::Page),
             ]
         );
+    }
+
+    /// Un sitio de prueba que contesta lo que diga `route` (estado y cuerpo) a cada ruta pedida.
+    async fn fake_site(route: fn(&str) -> (u16, &'static str, &'static str)) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let (status, typ, body) = route(req.split_whitespace().nth(1).unwrap_or(""));
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: {typ}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        base
+    }
+
+    /// Regresión (SesoLibre, 2026-12-09): el servidor perdió sus reglas de reescritura, `/wp-json/`
+    /// daba el 404 del hospedaje y la API seguía viva en `?rest_route=`. Se lee por ahí.
+    #[tokio::test]
+    async fn wordpress_without_rewrite_rules_is_read_through_rest_route() {
+        let base = fake_site(|path| {
+            if path.starts_with("/?rest_route=/wp/v2/posts&") {
+                (
+                    200,
+                    "application/json",
+                    r#"[{"date_gmt":"2026-12-09T18:23:00","link":"https://example.org/?p=1","title":{"rendered":"Resumen"},"categories":[14]}]"#,
+                )
+            } else {
+                (404, "text/html", "<html><title>404 - PAGE NOT FOUND</title></html>")
+            }
+        })
+        .await;
+        let src = NewsSource { name: "X".into(), url: base, topic: Topic::Other, audio_category: Some(14) };
+        let items = fetch_source(&src).await.unwrap();
+        let titles: Vec<_> = items.iter().map(|i| (i.title.as_str(), i.audio.clone())).collect();
+        assert_eq!(titles, [("Resumen", AudioRef::Page)]);
+    }
+
+    /// El aviso distingue «no hay conexión» de «el sitio contestó con un error».
+    #[tokio::test]
+    async fn the_notice_tells_a_broken_site_from_no_connection() {
+        let base = fake_site(|_| (404, "text/html", "<html>404</html>")).await;
+        let src = NewsSource { name: "Roto".into(), url: base, topic: Topic::Other, audio_category: None };
+        assert_eq!(fetch_source(&src).await.unwrap_err(), unavailable("Roto", Fail::Site));
+
+        // Un puerto en el que ya nadie escucha: no se llega al sitio.
+        let gone = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://127.0.0.1:{}", l.local_addr().unwrap().port())
+        };
+        let src = NewsSource { name: "Lejos".into(), url: gone, topic: Topic::Other, audio_category: None };
+        assert_eq!(fetch_source(&src).await.unwrap_err(), unavailable("Lejos", Fail::Offline));
+        assert_ne!(unavailable("X", Fail::Site), unavailable("X", Fail::Offline));
+    }
+
+    #[test]
+    fn wordpress_urls_are_the_pretty_one_and_the_rest_route_one() {
+        let [pretty, plain] = wp_urls("https://sesolibre.com");
+        assert!(pretty.starts_with("https://sesolibre.com/wp-json/wp/v2/posts?per_page=3&_fields="));
+        assert!(plain.starts_with("https://sesolibre.com/?rest_route=/wp/v2/posts&per_page=3&_fields="));
     }
 
     proptest! {
