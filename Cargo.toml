@@ -1,5 +1,7 @@
 [workspace]
 resolver = "3"
+# Copias parcheadas de dependencias (ver `[patch.crates-io]`): no son crates del proyecto.
+exclude = ["vendor"]
 members = [
     "crates/model",
     "crates/store",
@@ -238,6 +240,12 @@ dbg_macro = "warn"
 todo = "warn"
 too_many_arguments = "allow"
 type_complexity = "allow"
+
+# winit 0.30 no recibe archivos soltados en Wayland (llega en 0.31, que egui aún no usa): copia de
+# 0.30.13 con ese respaldo (`vendor/winit`, `docs/excepciones.md`). Se quita al subir a un egui
+# con winit 0.31.
+[patch.crates-io]
+winit = { path = "vendor/winit" }
 
 # Solo tablas de líneas en el código propio y nada de depuración en las dependencias: con la
 # depuración completa cada binario de prueba o ejemplo pesaba ~700 MB, el enlazador pasaba de

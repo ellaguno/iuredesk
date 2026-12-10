@@ -119,3 +119,24 @@ como texto (como antes); no hay otro motor de fórmulas en Rust puro de su calid
 **Alcance:** solo el dibujo de fórmulas en el editor de notas. Si el dueño no la aprueba, se quita
 la dependencia `iure-doc-export` de `iuredesk-ui` y los dibujantes `NoteFormulas`
 (`crates/ui/src/note_diagrams.rs`); el resto del editor (S1.12) no cambia.
+
+## Copia parcheada de `winit` (2026-12-09)
+
+**Qué:** `vendor/winit` es winit 0.30.13 tal cual se publica, más un archivo
+(`src/platform_impl/linux/wayland/dnd.rs`) y sus enganches en `state.rs`, `seat/mod.rs` y `mod.rs`
+de esa carpeta; `Cargo.toml` solo cambia en que `wayland` activa `percent-encoding` y en que no
+lleva ejemplos ni pruebas. La usa todo el árbol por `[patch.crates-io]`.
+
+**Por qué:** winit 0.30 no recibe archivos soltados en Wayland (sí en X11, Windows y macOS), y egui
+0.37 y 0.38 siguen en winit 0.30; el soporte llega en winit 0.31. Sin esto no se pueden arrastrar
+archivos al redactor en Wayland (pedido del dueño, UX-35).
+
+**Pureza:** no es una excepción a «solo Rust»: sigue siendo Rust, con las mismas dependencias que
+winit ya traía (`smithay-client-toolkit`, `percent-encoding`). El código agregado no tiene
+`unsafe`. Se anota aquí porque es código de terceros dentro del repositorio (Apache-2.0, con su
+`LICENSE`).
+
+**Alcance y salida:** solo la recepción de archivos (`text/uri-list`); no se inicia ningún
+arrastre ni se toca el portapapeles. Al subir a un egui con winit 0.31 se borran `vendor/winit` y
+el `[patch.crates-io]`. Las otras apps de la suite con egui tienen la misma carencia y pueden usar
+la misma copia.

@@ -340,6 +340,12 @@ pub fn show_all(app: &mut DeskApp, ctx: &Context) {
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     open = false;
                 }
+                // Lo soltado sobre esta ventana es para este mensaje (cada ventana del sistema
+                // recibe lo suyo: la principal no lo ve).
+                let dropped = take_dropped(ui.ctx());
+                if !dropped.is_empty() {
+                    w.attach(&dropped);
+                }
                 egui::CentralPanel::default().show(ui, |ui| {
                     header(ui, w, false, &mut mine);
                     form(ui, w, &identities, &presets, &env, &mut mine);
@@ -534,6 +540,36 @@ fn run_act(app: &mut DeskApp, ctx: &Context, i: usize, act: Act) {
             }
         }
     }
+}
+
+/// Archivos soltados en este cuadro sobre la ventana de `ctx` (la principal o la de un redactor);
+/// mientras se arrastran por encima, la oscurece con «Suelta para adjuntar».
+pub(crate) fn take_dropped(ctx: &Context) -> Vec<PathBuf> {
+    let (hovering, dropped) = ctx.input(|i| {
+        (
+            !i.raw.hovered_files.is_empty(),
+            i.raw
+                .dropped_files
+                .iter()
+                .take(100)
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect::<Vec<_>>(),
+        )
+    });
+    if hovering {
+        let rect = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-overlay")));
+        painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(110));
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            pick("Drop to attach", "Suelta para adjuntar"),
+            egui::FontId::proportional(22.0),
+            egui::Color32::WHITE,
+        );
+    }
+    dropped
 }
 
 /// Abre el redactor (o lo enfoca) con archivos soltados sobre la ventana.

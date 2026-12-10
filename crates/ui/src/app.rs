@@ -407,6 +407,14 @@ impl DeskApp {
         crate::compose::on_picked_image(self, crate::compose::PickedImage { window, image });
     }
 
+    /// Nombres de los adjuntos de la ventana de redacción `i` (pruebas).
+    pub fn composer_attachments(&self, i: usize) -> Vec<String> {
+        self.composers
+            .get(i)
+            .map(|w| w.cd.draft.attachments.iter().map(|a| a.filename.clone()).collect())
+            .unwrap_or_default()
+    }
+
     /// Adjuntos en línea de la primera ventana de redacción (pruebas).
     pub fn composer_inline_images(&self) -> usize {
         self.composers
@@ -642,30 +650,7 @@ impl DeskApp {
 
     /// Archivos soltados sobre la ventana: se adjuntan al redactor (o abren uno nuevo).
     fn dropped_files(&mut self, ctx: &Context) {
-        let (hovering, dropped) = ctx.input(|i| {
-            (
-                !i.raw.hovered_files.is_empty(),
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .map(|f| f.path().to_path_buf())
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .collect::<Vec<_>>(),
-            )
-        });
-        if hovering {
-            let rect = ctx.content_rect();
-            let painter =
-                ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-overlay")));
-            painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(110));
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                pick("Drop to attach", "Suelta para adjuntar"),
-                egui::FontId::proportional(22.0),
-                egui::Color32::WHITE,
-            );
-        }
+        let dropped = crate::compose::take_dropped(ctx);
         if !dropped.is_empty() && !self.session.needs_onboarding() {
             crate::compose::on_dropped(self, dropped);
         }

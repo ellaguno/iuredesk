@@ -583,6 +583,63 @@ fn the_composer_moves_to_its_own_window_and_back() {
     assert!(h.query_by_label("Abrir en ventana propia maximizada").is_some());
 }
 
+/// Un archivo soltado sobre la ventana, como lo entrega el sistema.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// Pedido del dueño (2026-12-09): arrastrar archivos al redactor los adjunta. Lo soltado va al
+/// mensaje abierto (sin repetir un archivo ni adjuntar carpetas); sin redactor, abre uno nuevo.
+#[test]
+fn dropped_files_become_attachments() {
+    spanish();
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let pdf = files.path().join("contrato firmado.pdf");
+    let png = files.path().join("recibo.png");
+    std::fs::write(&pdf, b"%PDF-1.4").unwrap();
+    std::fs::write(&png, b"png").unwrap();
+    let drop = |h: &mut Harness<'_, DeskApp>, paths: &[&std::path::Path]| {
+        for p in paths {
+            h.input_mut().dropped_files.push(Arc::new(Dropped(p.to_path_buf())));
+        }
+        settle(h);
+    };
+    let mut h = harness(sample_app(dir.path(), false), vec2(1440.0, 900.0));
+    settle(&mut h);
+
+    // Sin redactor abierto: se abre un mensaje nuevo con el archivo.
+    assert_eq!(h.state().composer_count(), 0);
+    drop(&mut h, &[&pdf]);
+    assert_eq!(h.state().composer_count(), 1);
+    assert_eq!(h.state().composer_attachments(0), ["contrato firmado.pdf"]);
+
+    // Con el redactor abierto: se suman; el repetido y la carpeta no.
+    drop(&mut h, &[&png, &pdf, files.path()]);
+    assert_eq!(h.state().composer_count(), 1);
+    assert_eq!(h.state().composer_attachments(0), ["contrato firmado.pdf", "recibo.png"]);
+    assert!(h.query_by_label("Quitar recibo.png").is_some(), "el adjunto se ve en el redactor");
+
+    // En su propia ventana sigue recibiendo lo que le sueltan.
+    let txt = files.path().join("notas.txt");
+    std::fs::write(&txt, b"hola").unwrap();
+    h.get_by_label("Abrir en ventana propia maximizada").click();
+    settle(&mut h);
+    drop(&mut h, &[&txt]);
+    assert_eq!(h.state().composer_count(), 1);
+    assert_eq!(h.state().composer_attachments(0), ["contrato firmado.pdf", "recibo.png", "notas.txt"]);
+}
+
 /// Regresión del dueño (2026-11-24): Tab en el asunto se perdía en los botones de la barra de
 /// formato (no llegaba al mensaje) y Ctrl+Intro no enviaba desde el mensaje.
 #[test]
