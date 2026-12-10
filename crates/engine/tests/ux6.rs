@@ -333,3 +333,56 @@ fn notes_live_in_folders() {
     let acme = s.notes().into_iter().find(|n| n.body.contains("zarzamora-acme")).unwrap();
     assert_eq!(s.note_folder(&acme), "Clientes");
 }
+
+/// UX-36 (dueño 2026-12-10: una nota «desapareció» de su carpeta y apareció en la principal): la
+/// nota no sale de su carpeta al cambiarle el título, su copia en conflicto queda a su lado y, si
+/// se borra fuera, deshacer la devuelve a la misma carpeta.
+#[test]
+fn notes_stay_in_their_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let notes_dir = folder.path().join("Notas");
+    let mut s = note_session(dir.path(), &notes_dir);
+    let f = s.create_note_folder("", "Reuniones").unwrap();
+    s.set_notes_folder_view(&f);
+    flush(&mut s);
+    s.run("notes.new").unwrap();
+    let id = s.note_focus().unwrap();
+    s.save_note(id, "Junta", "acuerdos").unwrap();
+    flush(&mut s);
+    assert!(notes_dir.join("Reuniones/Junta.md").is_file());
+    let folder_of = |s: &Session, id| s.notes().into_iter().find(|n| n.id == id).map(|n| s.note_folder(&n));
+
+    // Título nuevo: el archivo se renombra dentro de la carpeta.
+    s.save_note(id, "Junta de socios", "acuerdos").unwrap();
+    assert_eq!(folder_of(&s, id).as_deref(), Some("Reuniones"), "ni un momento fuera de su carpeta");
+    flush(&mut s);
+    let p = notes_dir.join("Reuniones/Junta de socios.md");
+    assert!(p.is_file() && !notes_dir.join("Reuniones/Junta.md").exists());
+    assert!(!notes_dir.join("Junta de socios.md").exists(), "no en la raíz");
+    assert_eq!(folder_of(&s, id).as_deref(), Some("Reuniones"));
+    assert_eq!(s.note_focus(), Some(id));
+
+    // Conflicto (IureEditor y aquí a la vez): la copia queda en la misma carpeta.
+    std::fs::write(&p, "# Junta de socios\n\nversión de IureEditor\n").unwrap();
+    s.save_note(id, "Junta de socios", "versión de IureDesk").unwrap();
+    until(&mut s, |s| s.notes().iter().any(|n| n.id != id && n.body == "versión de IureDesk"));
+    let copy = s.notes().into_iter().find(|n| n.id != id && n.body == "versión de IureDesk").unwrap();
+    assert_eq!(s.note_folder(&copy), "Reuniones", "la copia, junto a la nota");
+    until(&mut s, |s| s.notes().iter().any(|n| n.id == copy.id && n.file.is_some()));
+    let copy = s.notes().into_iter().find(|n| n.id == copy.id).unwrap();
+    assert!(copy.file.as_ref().unwrap().name.starts_with("Reuniones/"), "{:?}", copy.file);
+    assert_eq!(folder_of(&s, id).as_deref(), Some("Reuniones"));
+
+    // Borrada fuera: se va con aviso; deshacer la devuelve a su carpeta.
+    until(&mut s, |s| s.notes().iter().any(|n| n.id == id && n.body == "versión de IureEditor"));
+    flush(&mut s);
+    std::fs::remove_file(&p).unwrap();
+    until(&mut s, |s| !s.notes().iter().any(|n| n.title == "Junta de socios"));
+    s.run("undo").unwrap();
+    let back = s.note_focus().unwrap();
+    assert_eq!(folder_of(&s, back).as_deref(), Some("Reuniones"), "vuelve a su carpeta");
+    flush(&mut s);
+    assert!(p.is_file(), "y su archivo también");
+    assert!(!notes_dir.join("Junta de socios.md").exists());
+}

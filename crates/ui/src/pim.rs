@@ -500,6 +500,9 @@ impl NoteEdit {
 /// Espera tras teclear antes de guardar la nota (segundos).
 const NOTE_SAVE_DELAY: f64 = 1.5;
 
+/// UX-36: tope de lo que se teclea en el título de una nota (el motor recorta igual al guardar).
+const NOTE_TITLE_CHARS: usize = 200;
+
 /// S1.12: editar la nota aquí o volver a verla (guarda lo escrito al volver).
 pub(crate) fn toggle_note_edit(app: &mut DeskApp) {
     flush_note(app);
@@ -857,8 +860,36 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
         } else {
             edit.title.clone()
         };
-        let t = ui.label(RichText::new(&shown_title).font(theme::bold_font(ui.ctx(), 24.0)).color(c.text));
-        crate::widgets::named(&t, egui::Role::Label, &shown_title);
+        if editing {
+            // UX-36: al editar aquí, el título también se escribe (antes era solo un rótulo y no
+            // había forma de cambiarlo). Se guarda con el texto; el archivo sigue al título.
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut edit.title)
+                    .id(egui::Id::unique(("note-title", edit.id)))
+                    .font(theme::bold_font(ui.ctx(), 24.0))
+                    .text_color(c.text)
+                    .hint_text(pick("Untitled note", "Nota sin título"))
+                    .char_limit(NOTE_TITLE_CHARS)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(f32::INFINITY),
+            );
+            crate::widgets::text_label(&r, pick("Note title", "Título de la nota"));
+            if r.changed() {
+                // Un título es una línea: lo pegado con saltos queda en una.
+                if edit.title.contains(['\n', '\r']) {
+                    edit.title = edit.title.replace(['\n', '\r'], " ");
+                }
+                edit.dirty_at = Some(ui.input(|i| i.time));
+            }
+            // Intro en el título pasa al texto.
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                let body_id = egui::Id::unique(("note-editor", edit.id));
+                ui.memory_mut(|m| m.request_focus(body_id));
+            }
+        } else {
+            let t = ui.label(RichText::new(&shown_title).font(theme::bold_font(ui.ctx(), 24.0)).color(c.text));
+            crate::widgets::named(&t, egui::Role::Label, &shown_title);
+        }
         ui.add_space(8.0);
         if editing {
             // S1.12: el editor; se guarda solo al dejar de teclear. Con ancho, a su lado la vista de

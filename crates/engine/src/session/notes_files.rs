@@ -318,7 +318,12 @@ impl Session {
             FsEvent::Removed { name } => {
                 let Some(mut n) = by_file(&name) else { return };
                 if is_dirty(&n) {
-                    // Hay cambios de aquí sin escribir: se vuelve a crear el archivo.
+                    // Hay cambios de aquí sin escribir: se vuelve a crear el archivo, en la carpeta
+                    // en la que estaba (UX-36: antes reaparecía en la raíz).
+                    let folder = self.note_folder(&n);
+                    if !folder.is_empty() {
+                        self.set_note_folder(n.id, &folder);
+                    }
                     n.file = None;
                     let _ = self.store.put_note(&n);
                     self.notes_reconcile();
@@ -336,7 +341,8 @@ impl Session {
                     format!("\"{t}\" was deleted from the notes folder"),
                     format!("«{t}» se eliminó de la carpeta de notas"),
                 );
-                n.file = None;
+                // UX-36: la nota guarda su archivo: al deshacer, `undo_note` saca de ahí la carpeta
+                // a la que vuelve (y lo quita antes de reescribirla).
                 self.push_undo(text.clone(), vec![(Inverse::Note(Box::new(NoteUndo::Deleted(Box::new(n)))), None)]);
                 self.notices.push(Notice { kind: NoticeKind::Info, text, undo: true, secs: None });
             }
@@ -358,6 +364,7 @@ impl Session {
         };
         let Ok(copy_id) = self.store.put_note(&copy) else { return };
         self.notes_fs.copies.insert(n.id, copy_id);
+        self.copy_beside(&n, copy_id);
         let p = notes_fs::parse(content);
         n.title = clip(&p.title, super::notes::MAX_NOTE_TITLE);
         n.body = clip(&p.body, super::notes::MAX_NOTE_BODY);
@@ -377,6 +384,16 @@ impl Session {
             secs: Some(30),
         });
         self.notes_reconcile();
+    }
+
+    /// UX-36: la copia en conflicto de una nota queda en su misma carpeta (antes iba a la raíz y,
+    /// viendo la carpeta, lo escrito parecía perdido).
+    fn copy_beside(&mut self, original: &Note, copy: NoteId) {
+        let folder = self.note_folder(original);
+        let placed = self.store.get_note(copy).ok().flatten().is_some_and(|c| c.file.is_some());
+        if !folder.is_empty() && !placed {
+            self.set_note_folder(copy, &folder);
+        }
     }
 
     /// Escribe las notas con cambios sin escribir (o que aún no tienen archivo).
@@ -447,6 +464,7 @@ impl Session {
             };
             let cid = self.store.put_note(&copy).map_err(store_err)?;
             self.notes_fs.copies.insert(id, cid);
+            self.copy_beside(&n, cid);
             self.data_gen = self.data_gen.wrapping_add(1);
             self.notes_reconcile();
             return Ok(NoteSaved::Copied(cid));

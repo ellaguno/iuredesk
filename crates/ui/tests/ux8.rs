@@ -153,6 +153,90 @@ fn notes_view_and_edit_here() {
     assert!(h.query_by_label("Editar aquí").is_some());
 }
 
+/// UX-36 (dueño 2026-12-10: «no puedo editar su título»): al editar aquí el título es un campo; lo
+/// escrito se guarda solo y el archivo de la nota toma el nombre nuevo. En «Ver» sigue de rótulo.
+#[test]
+fn note_title_is_editable_when_editing_here() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let notes = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path());
+    a.session.notes_fs_for_tests(notes.path().to_path_buf(), Duration::from_millis(30));
+    let start = Instant::now();
+    while !notes.path().join("Pendientes UX-8.md").is_file() {
+        assert!(start.elapsed() < Duration::from_secs(15), "la nota no llegó a la carpeta");
+        assert!(a.session.notes_fs_flush(Duration::from_secs(10)));
+    }
+    let mut h = harness(a);
+    settle(&mut h);
+    assert!(h.query_by_label("Título de la nota").is_none(), "en «Ver» el título no se edita");
+    h.get_by_label("Editar aquí").click();
+    settle(&mut h);
+    h.get_by_label("Título de la nota").focus();
+    h.run_steps(2);
+    h.get_by_label("Título de la nota").type_text(" renombrada");
+    let title = |h: &Harness<'_, DeskApp>| {
+        let s = &h.state().session;
+        let id = s.note_focus().unwrap();
+        s.notes().into_iter().find(|n| n.id == id).unwrap().title
+    };
+    let start = Instant::now();
+    while title(&h) != "Pendientes UX-8 renombrada" {
+        assert!(start.elapsed() < Duration::from_secs(15), "el título no se guardó: {}", title(&h));
+        h.run_steps(5);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(body(&h), BODY, "el texto intacto");
+    // El archivo sigue al título.
+    let start = Instant::now();
+    while !notes.path().join("Pendientes UX-8 renombrada.md").is_file() {
+        assert!(start.elapsed() < Duration::from_secs(15), "el archivo no tomó el nombre nuevo");
+        h.state_mut().session.notes_fs_flush(Duration::from_secs(5));
+        h.run_steps(2);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(!notes.path().join("Pendientes UX-8.md").exists(), "no queda el archivo viejo");
+}
+
+/// UX-36 (dueño 2026-12-10: «hice algo y desapareció mi nota»): Ctrl+Z escribiendo en la nota
+/// deshace lo tecleado, no la última acción de la aplicación (aquí, «nota creada», que la borraba).
+#[test]
+fn ctrl_z_while_typing_does_not_undo_the_note() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app(dir.path()));
+    settle(&mut h);
+    let id = h.state().session.note_focus().unwrap();
+    assert!(h.state().session.is_enabled("undo"), "la creación de la nota se puede deshacer");
+    h.get_by_label("Editar aquí").click();
+    settle(&mut h);
+    h.get_by_label("Texto de la nota").focus();
+    h.run_steps(2);
+    h.get_by_label("Texto de la nota").type_text("Algo nuevo. ");
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(5);
+    settle(&mut h);
+    let s = &h.state().session;
+    assert!(s.notes().iter().any(|n| n.id == id), "la nota sigue ahí");
+    assert_eq!(s.note_focus(), Some(id), "y sigue elegida");
+    assert!(s.is_enabled("undo"), "la aplicación no deshizo nada");
+    assert!(h.query_by_label("Texto de la nota").is_some(), "el editor sigue abierto");
+    // Fuera de un campo de texto, Ctrl+Z sí es el deshacer de la aplicación.
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, "notes.toggle_edit");
+    settle(&mut h);
+    ctx.memory_mut(|m| {
+        if let Some(f) = m.focused() {
+            m.surrender_focus(f);
+        }
+    });
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(5);
+    assert!(!h.state().session.notes().iter().any(|n| n.id == id), "deshacer la creación la quita");
+}
+
 /// UX-12: «Nueva nota» la crea con título y la abre en IureEditor (donde se escribe).
 #[test]
 fn new_note_opens_in_iureditor() {

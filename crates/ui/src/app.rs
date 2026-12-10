@@ -1262,6 +1262,10 @@ impl DeskApp {
         let in_calendar = self.session.module == Module::Calendar;
         let in_mail = self.session.module == Module::Mail;
         let in_tasks = self.session.module == Module::Tasks;
+        // UX-36: con el cursor en un campo de texto (el editor de una nota, una búsqueda), Ctrl+Z
+        // deshace lo tecleado ahí. Antes lo tomaba la aplicación y deshacía su última acción
+        // («nota movida a carpeta», «nota creada»…): la nota que se estaba escribiendo desaparecía.
+        let editing_text = ctx.text_edit_focused();
         let mut fire: Option<&'static str> = None;
         // UX-23: Supr (o el atajo de borrar del esquema) con el ratón sobre una fila que no es la
         // elegida la borra a ella, con aviso; sobre la elegida, lo de siempre.
@@ -1306,6 +1310,7 @@ impl DeskApp {
                 let key = if *key == Key::Equals { Key::Plus } else { *key };
                 for (cmd, chord) in command::bindings(scheme) {
                     if cmd == "app.palette"
+                        || (cmd == "undo" && editing_text)
                         // Las teclas de función (F1, F6, F11) valen también escribiendo.
                         || (typing && !chord.has_modifier() && !is_function_key(chord.key))
                         || (cmd.starts_with("cal.") && !in_calendar)
