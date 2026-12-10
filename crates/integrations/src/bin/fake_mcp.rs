@@ -5,7 +5,10 @@
 //! - `silent`: lee stdin y nunca responde (prueba de tiempos de espera);
 //! - `garbage`: escribe basura en stdout antes de servir (el cliente debe ignorarla);
 //! - `exit`: termina sin responder;
-//! - `no-recording`: sin las herramientas de grabación (como IureTranscribe 0.8.5).
+//! - `no-recording`: sin las herramientas de grabación (como IureTranscribe 0.8.5);
+//! - `live`: con «transcribir mientras se graba» activado: `start_recording` y
+//!   `recording_status` dicen `live`, y `transcribe_file` con `reuse_live` devuelve en seguida la
+//!   transcripción en vivo en vez de un trabajo.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -30,6 +33,11 @@ struct Fake {
     added: Mutex<Vec<Value>>,
     /// Grabación en curso (como IureTranscribe): en pausa o no.
     recording: Mutex<Option<bool>>,
+}
+
+/// `FAKE_MCP_MODE=live`: IureTranscribe con la transcripción en vivo activada.
+fn live_mode() -> bool {
+    std::env::var("FAKE_MCP_MODE").as_deref() == Ok("live")
 }
 
 fn s<'a>(a: &'a Value, k: &str) -> &'a str {
@@ -87,6 +95,14 @@ impl Handler for Fake {
                 Ok(Reply::Data(json!({"slept": ms})))
             }
             "fail" => Err(CallError::Tool(anyhow::anyhow!("falló a propósito"))),
+            // La grabación ya se transcribió en vivo: no hay trabajo, se devuelve esa transcripción.
+            "transcribe_file" if live_mode() && a.get("reuse_live").and_then(Value::as_bool) == Some(true) => {
+                Ok(Reply::Data(json!({
+                    "status": "done", "text": "[00:00:01] En vivo", "totalChars": 18, "audioSecs": 12.5,
+                    "outputs": [{"format": "txt", "path": "/tmp/grabaciones/reunion.txt"}],
+                    "openLink": "iuretranscribe://open?path=%2Ftmp%2Fgrabaciones%2Freunion.wav", "live": true,
+                })))
+            }
             "transcribe_file" => Ok(Reply::Data(json!({
                 "status": "running", "jobId": "job-1", "percent": 10, "stage": "decoding", "input": s(a, "path"),
                 // Lo que llegó de la reunión (UX-31), para que la prueba lo vea.
@@ -201,16 +217,25 @@ impl Handler for Fake {
                 let name = if s(a, "title").is_empty() { "reunion".to_string() } else { s(a, "title").to_string() };
                 // Como la 0.8.8: aviso si la carpeta de grabaciones no se pudo crear.
                 let warning = (name == "bloqueada").then_some("No se pudo usar la carpeta Música; se guarda en datos.");
-                Ok(Reply::Data(
-                    json!({"path": format!("/tmp/grabaciones/{name}.wav"), "active": true, "warning": warning}),
-                ))
+                Ok(Reply::Data(if live_mode() {
+                    json!({"path": format!("/tmp/grabaciones/{name}.wav"), "active": true, "warning": warning, "live": true})
+                } else {
+                    // Como la 0.8.8: sin `live`.
+                    json!({"path": format!("/tmp/grabaciones/{name}.wav"), "active": true, "warning": warning})
+                }))
             }
             "recording_status" => {
                 let r = *self.recording.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(Reply::Data(json!({
+                let mut st = json!({
                     "active": r.is_some(), "elapsedSecs": 12.5, "paused": r == Some(true),
                     "micLevel": 3.0, "sysLevel": 0.2, "path": "/tmp/grabaciones/reunion.wav", "error": null,
-                })))
+                });
+                if live_mode() {
+                    st["live"] = json!(r.is_some());
+                    // Fuera de rango a propósito: el cliente lo acota.
+                    st["livePendingSecs"] = json!(1.0e9);
+                }
+                Ok(Reply::Data(st))
             }
             "pause_recording" => {
                 let mut r = self.recording.lock().unwrap_or_else(|e| e.into_inner());

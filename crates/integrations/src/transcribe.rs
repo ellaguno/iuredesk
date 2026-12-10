@@ -244,6 +244,18 @@ impl Suite {
 
     /// UX-31: como [`Suite::transcribe_recording`], con los datos de la reunión.
     pub fn transcribe_meeting(&self, file: &Path, meta: &MeetingMeta) -> Result<Outcome<TranscriptionJob>> {
+        self.transcribe_with(file, meta, false)
+    }
+
+    /// Como [`Suite::transcribe_meeting`], para una grabación que se acaba de detener: pide a
+    /// IureTranscribe que, si la transcribió en vivo y sus ajustes dicen que esa transcripción es
+    /// la final, la devuelva en vez de transcribir otra vez (`reuse_live`; pedido del dueño
+    /// 2026-12-09). Un IureTranscribe que no conoce el argumento lo ignora y transcribe como antes.
+    pub fn transcribe_recorded(&self, file: &Path, meta: &MeetingMeta) -> Result<Outcome<TranscriptionJob>> {
+        self.transcribe_with(file, meta, true)
+    }
+
+    fn transcribe_with(&self, file: &Path, meta: &MeetingMeta, reuse_live: bool) -> Result<Outcome<TranscriptionJob>> {
         let mut client = match self.connect_mcp(SisterApp::Transcribe)? {
             Outcome::Ready(c) => c,
             Outcome::NotInstalled(h) => return Ok(Outcome::NotInstalled(h)),
@@ -252,6 +264,9 @@ impl Suite {
         let input = absolute(file)?;
         let mut args = json!({"path": input, "wait_seconds": 2, "timestamps": true});
         meta.args(&mut args);
+        if reuse_live && let Some(obj) = args.as_object_mut() {
+            obj.insert("reuse_live".into(), Value::Bool(true));
+        }
         let r = client.call_tool("transcribe_file", args, Some(Duration::from_secs(60)))?.into_ok()?;
         let data = r.data().ok_or_else(|| IntegrationError::Protocol("respuesta sin datos".into()))?;
         let (state, job_id) = parse_state(&data)?;

@@ -148,6 +148,10 @@ pub struct RecordingState {
     /// Deteniendo y guardando.
     pub stopping: bool,
     pub error: Option<String>,
+    /// IureTranscribe transcribe mientras graba (según sus ajustes).
+    pub live: bool,
+    /// Segundos de retraso de la transcripción en vivo.
+    pub live_pending_secs: f64,
 }
 
 /// Transcripción en curso.
@@ -446,18 +450,16 @@ impl SuiteHub {
                     match suite.start_recording(&title) {
                         Ok(SuiteOutcome::Ready(r)) => {
                             let warning = r.warning.clone();
+                            let live = r.live;
                             *lock(&recording) = Some(r);
-                            *lock(&rec_state) = Some(RecordingState { title, meeting, ..Default::default() });
+                            *lock(&rec_state) = Some(RecordingState { title, meeting, live, ..Default::default() });
                             spawn_recording_status(Arc::clone(&recording), Arc::clone(&rec_state), waker.clone());
                             match warning {
                                 // P. ej., la carpeta de grabaciones no se pudo crear: dónde quedó.
                                 Some(w) => {
                                     SuiteEvent::Done(Text::new(format!("Recording. {w}"), format!("Grabando. {w}")))
                                 }
-                                None => SuiteEvent::Done(Text::new(
-                                    "Recording. Stop it from the bar at the top.",
-                                    "Grabando. Detenla desde la barra de arriba.",
-                                )),
+                                None => SuiteEvent::Done(start_text(live)),
                             }
                         }
                         other => outcome(other.map(|o| o.map(|_| ())), |_| SuiteEvent::Failed(Text::default())),
@@ -499,7 +501,7 @@ impl SuiteHub {
                     *lock(&rec_state) = None;
                     match saved {
                         Err(e) => SuiteEvent::Failed(err_text(&e)),
-                        Ok(rec) => match transcribe_inner(&suite, &rec.path, &meeting.meta, &progress) {
+                        Ok(rec) => match transcribe_inner(&suite, &rec.path, &meeting.meta, true, &progress) {
                             Err(ev) => ev,
                             Ok((text, open_link)) => {
                                 let (summary, minutes, docs_problem) = meeting_docs(&suite, &rec.path, &progress);
@@ -613,6 +615,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Lo que se dice al empezar a grabar; con transcripción en vivo se avisa (el usuario espera lo
+/// mismo que al grabar dentro de IureTranscribe).
+fn start_text(live: bool) -> Text {
+    if live {
+        Text::new(
+            "Recording and transcribing live. Stop it from the bar at the top.",
+            "Grabando y transcribiendo en vivo. Detenla desde la barra de arriba.",
+        )
+    } else {
+        Text::new("Recording. Stop it from the bar at the top.", "Grabando. Detenla desde la barra de arriba.")
+    }
+}
+
 /// Segundos que una grabación se sigue consultando como mucho (8 h).
 const MAX_RECORDING_SECS: usize = 8 * 3600;
 
@@ -640,6 +655,8 @@ fn spawn_recording_status(
                         s.mic_level = st.mic_level;
                         s.sys_level = st.sys_level;
                         s.error = st.error;
+                        s.live = st.live;
+                        s.live_pending_secs = st.live_pending_secs;
                     }
                     Err(e) => s.error = Some(e.human(crate::lang::spanish())),
                 },
@@ -655,7 +672,7 @@ fn transcribe(
     title: String,
     progress: &Arc<Mutex<Option<TranscribeProgress>>>,
 ) -> SuiteEvent {
-    match transcribe_inner(suite, file, &MeetingMeta::default(), progress) {
+    match transcribe_inner(suite, file, &MeetingMeta::default(), false, progress) {
         Ok((text, _)) => SuiteEvent::Transcript { title, text },
         Err(ev) => ev,
     }
@@ -697,11 +714,13 @@ fn meeting_docs(
 }
 
 /// Transcribe (o lee una transcripción ya escrita): el texto y, si lo dio, el enlace que abre la
-/// grabación en IureTranscribe. El error ya es el evento que se muestra.
+/// grabación en IureTranscribe. El error ya es el evento que se muestra. `recorded`: es la
+/// grabación que se acaba de detener; si IureTranscribe ya la transcribió en vivo, devuelve eso.
 fn transcribe_inner(
     suite: &Suite,
     file: &Path,
     meta: &MeetingMeta,
+    recorded: bool,
     progress: &Arc<Mutex<Option<TranscribeProgress>>>,
 ) -> std::result::Result<(String, Option<String>), SuiteEvent> {
     if is_text_transcript(file) {
@@ -719,7 +738,8 @@ fn transcribe_inner(
     }
     let set = |p: Option<TranscribeProgress>| *progress.lock().unwrap_or_else(PoisonError::into_inner) = p;
     set(Some(TranscribeProgress { percent: 0, stage: String::new() }));
-    let mut job = match suite.transcribe_meeting(file, meta) {
+    let started = if recorded { suite.transcribe_recorded(file, meta) } else { suite.transcribe_meeting(file, meta) };
+    let mut job = match started {
         Ok(SuiteOutcome::Ready(j)) => j,
         other => {
             set(None);

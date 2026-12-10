@@ -4,6 +4,12 @@
 //! `stop_recording`. La grabación vive en ese proceso: [`Recording`] lo mantiene abierto (un
 //! [`McpClient`]) desde que empieza hasta que se detiene; si se suelta sin detener, el proceso
 //! hijo muere y la grabación queda como esté en disco.
+//!
+//! Transcripción en vivo (pedido del dueño 2026-12-09): si IureTranscribe tiene activado
+//! «transcribir mientras se graba», su `start_recording` responde `live: true` y
+//! `recording_status` trae `live` y `livePendingSecs`, igual que cuando se graba en su ventana.
+//! Las versiones que graban por MCP sin transcribir en vivo (0.8.6–0.8.8) no mandan esos campos:
+//! `live` queda en `false` y todo sigue como antes (se transcribe al detener).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -25,6 +31,8 @@ pub struct Recording {
     /// Aviso de IureTranscribe al empezar (p. ej., la carpeta de grabaciones no se pudo crear y
     /// se graba en la de respaldo; desde la 0.8.8), en el idioma de IureTranscribe.
     pub warning: Option<String>,
+    /// IureTranscribe está transcribiendo mientras graba (según sus ajustes).
+    pub live: bool,
 }
 
 /// Cómo va la grabación.
@@ -39,7 +47,14 @@ pub struct RecordingStatus {
     pub sys_level: f32,
     /// Lo que salió mal sin detener la grabación.
     pub error: Option<String>,
+    /// Se está transcribiendo en vivo.
+    pub live: bool,
+    /// Segundos de audio que la transcripción en vivo lleva de retraso (0 si no hay en vivo).
+    pub live_pending_secs: f64,
 }
+
+/// Retraso máximo creíble de la transcripción en vivo (un día); lo demás se recorta.
+const MAX_LIVE_PENDING_SECS: f64 = 86_400.0;
 
 /// Grabación terminada.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,7 +99,8 @@ impl Suite {
             .and_then(Value::as_str)
             .map(|w| w.trim().chars().take(600).collect::<String>())
             .filter(|w| !w.is_empty());
-        Ok(Outcome::Ready(Recording { client, path, warning }))
+        let live = data.get("live").and_then(Value::as_bool).unwrap_or(false);
+        Ok(Outcome::Ready(Recording { client, path, warning, live }))
     }
 }
 
@@ -101,6 +117,8 @@ impl Recording {
             mic_level: level("micLevel"),
             sys_level: level("sysLevel"),
             error: v.get("error").and_then(Value::as_str).map(|e| e.chars().take(300).collect()),
+            live: v.get("live").and_then(Value::as_bool).unwrap_or(false),
+            live_pending_secs: f64_of(&v, "livePendingSecs").clamp(0.0, MAX_LIVE_PENDING_SECS),
         })
     }
 

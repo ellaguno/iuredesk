@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iuredesk_integrations::{
-    EditorTarget, IntegrationError, JobState, McpClient, McpOptions, OcrOptions, Opener, Outcome, SisterApp, Suite,
+    EditorTarget, IntegrationError, JobState, McpClient, McpOptions, MeetingMeta, OcrOptions, Opener, Outcome,
+    SisterApp, Suite,
 };
 use serde_json::json;
 
@@ -89,6 +90,48 @@ fn grabar_una_reunion() {
     assert_eq!(done.path, Path::new("/tmp/grabaciones/reunion.wav"));
     assert_eq!(done.duration_secs, 12.5);
     assert!(matches!(Suite::empty().start_recording("x").unwrap(), Outcome::NotInstalled(_)));
+}
+
+/// Regresión (dueño 2026-12-09): «Grabar» desde IureDesk no transcribía hasta detener aunque
+/// IureTranscribe tuviera activado transcribir mientras graba. Con un IureTranscribe que
+/// transcribe en vivo por MCP, IureDesk lo sabe (inicio y estado) y, al detener, recibe esa
+/// transcripción en seguida en vez de esperar una segunda.
+#[test]
+fn grabar_con_transcripcion_en_vivo() {
+    let s = Suite::empty().with_app(SisterApp::Transcribe, FAKE).with_mcp_options(opts(Some("live")));
+    let mut rec = s.start_recording("Junta").unwrap().ready().unwrap();
+    assert!(rec.live, "IureTranscribe avisa que transcribe en vivo");
+    let st = rec.status().unwrap();
+    assert!(st.live);
+    assert_eq!(st.live_pending_secs, 86_400.0, "retraso acotado");
+    rec.stop().unwrap();
+    // El audio falso no existe en disco: se transcribe uno temporal.
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("reunion.wav");
+    std::fs::write(&audio, b"RIFF").unwrap();
+    let meta = MeetingMeta { title: "Junta".into(), ..Default::default() };
+    let job = s.transcribe_recorded(&audio, &meta).unwrap().ready().unwrap();
+    let JobState::Done(t) = job.state() else { panic!("la transcripción en vivo ya estaba lista") };
+    assert_eq!(t.text, "[00:00:01] En vivo");
+    assert!(t.open_link.is_some());
+}
+
+/// Con un IureTranscribe que no transcribe en vivo por MCP (0.8.6–0.8.8) nada cambia: no hay
+/// `live` y `reuse_live` se ignora (se transcribe al detener).
+#[test]
+fn grabar_sin_transcripcion_en_vivo_sigue_igual() {
+    let s = fake_suite(SisterApp::Transcribe);
+    let mut rec = s.start_recording("Junta").unwrap().ready().unwrap();
+    assert!(!rec.live);
+    let st = rec.status().unwrap();
+    assert!(!st.live);
+    assert_eq!(st.live_pending_secs, 0.0);
+    rec.stop().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("reunion.wav");
+    std::fs::write(&audio, b"RIFF").unwrap();
+    let job = s.transcribe_recorded(&audio, &MeetingMeta::default()).unwrap().ready().unwrap();
+    assert!(matches!(job.state(), JobState::Running { percent: 10, .. }));
 }
 
 /// Regresión (Windows): si IureTranscribe no pudo crear la carpeta de grabaciones, graba en la de

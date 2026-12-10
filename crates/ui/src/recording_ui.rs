@@ -4,6 +4,8 @@
 //!   (paleta): el título es el de la cita en curso o la próxima, o «Reunión» y la hora.
 //! - Mientras se graba, una píldora siempre visible arriba («● Grabando · Comité · 12:04») con
 //!   pausar/seguir y detener. Grabar sin indicador sería un problema legal y de confianza.
+//! - Si IureTranscribe tiene activado transcribir mientras graba, la píldora lo dice («en vivo»,
+//!   con el retraso si pasa de unos segundos), como su propia ventana.
 //! - Al detener, IureTranscribe guarda el audio y lo transcribe; la transcripción llega como una
 //!   **nota de minuta** (si hay Notas) con la ruta del audio; si no, va al asistente.
 
@@ -186,6 +188,18 @@ pub(crate) fn record_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     out.response
 }
 
+/// «Transcribiendo en vivo» mientras IureTranscribe transcribe lo que se graba; con el retraso si
+/// pasa de 3 s (como en la ventana de IureTranscribe). Nada si no hay en vivo, en pausa o al guardar.
+fn live_label(st: &RecordingState) -> Option<String> {
+    if !st.live || st.paused || st.stopping {
+        return None;
+    }
+    let base = pick("Transcribing live", "Transcribiendo en vivo");
+    let lag =
+        if st.live_pending_secs.is_finite() { st.live_pending_secs.clamp(0.0, 86_400.0).round() as u64 } else { 0 };
+    Some(if lag > 3 { format!("{base} · {} {lag} s", pick("delay", "retraso")) } else { base.to_string() })
+}
+
 enum PillAct {
     Pause(bool),
     Stop,
@@ -204,6 +218,9 @@ fn pill_body(ui: &mut egui::Ui, st: &RecordingState) -> Option<PillAct> {
         pick("Recording", "Grabando")
     };
     ui.label(RichText::new(format!("{state} · {} · {}", st.title, clock(st.elapsed_secs))).strong().color(c.text));
+    if let Some(live) = live_label(st) {
+        ui.label(RichText::new(live).small().color(c.accent));
+    }
     if !st.stopping {
         // Nivel de entrada: que se vea que el micrófono oye.
         let level = st.mic_level.max(st.sys_level).clamp(0.0, 1.0);
@@ -384,5 +401,23 @@ mod tests {
         assert_eq!(clock(724.4), "12:04");
         assert_eq!(clock(3_725.0), "1:02:05");
         assert_eq!(clock(-5.0), "00:00");
+    }
+
+    /// Regresión (dueño 2026-12-09): la píldora dice cuándo IureTranscribe transcribe en vivo.
+    #[test]
+    fn live_label_only_while_transcribing_live() {
+        let mut st = RecordingState { title: "Junta".into(), ..Default::default() };
+        assert_eq!(live_label(&st), None, "sin en vivo no se dice nada");
+        st.live = true;
+        assert!(live_label(&st).is_some_and(|l| !l.contains(" s")));
+        st.live_pending_secs = 12.4;
+        assert!(live_label(&st).is_some_and(|l| l.ends_with("12 s")));
+        st.live_pending_secs = f64::NAN;
+        assert!(live_label(&st).is_some());
+        st.paused = true;
+        assert_eq!(live_label(&st), None);
+        st.paused = false;
+        st.stopping = true;
+        assert_eq!(live_label(&st), None);
     }
 }
