@@ -101,7 +101,9 @@ fn suggestions_follow_what_the_user_sends_and_receives() {
     for n in 0..2 {
         mail(&st, sent, n, me(), Mailbox::new("Mario Enviado", "mario@example.com"));
     }
-    assert_eq!(suggest(&mut s, "mar"), ["mario@example.com", "marta@example.com", "mariana@agenda.example.com"]);
+    // A quien se le escribió, luego el contacto guardado y al final quien solo escribe (la tienda,
+    // una máquina a la que nunca se le escribió, no sale).
+    assert_eq!(suggest(&mut s, "mar"), ["mario@example.com", "mariana@agenda.example.com", "marta@example.com"]);
     // El nombre viene de las cabeceras.
     assert_eq!(s.suggest_addresses("mario", 6).first().and_then(|m| m.name.clone()).as_deref(), Some("Mario Enviado"));
     // Ya cargado, pedirlo otra vez no vuelve a leer el almacén enseguida ni cambia la generación.

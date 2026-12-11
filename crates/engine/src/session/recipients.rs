@@ -9,8 +9,10 @@
 //!
 //! El orden lo decide el uso: pesa mucho más haberle escrito (To/Cc/Bcc de lo enviado) que haber
 //! recibido algo suyo, y eso más que haber coincidido como destinatarios; todo se atenúa con el
-//! tiempo (vida media de 90 días, sin llegar a cero). Antes del uso va la forma de coincidir: lo
-//! que **empieza** una palabra del nombre o de la dirección va antes que lo que solo la contiene.
+//! tiempo (vida media de 90 días, sin llegar a cero). Antes del uso van dos cosas: primero los
+//! contactos y las personas a las que **ya se les escribió** (lo solo recibido está lleno de
+//! tiendas y avisos), y luego la forma de coincidir: lo que **empieza** una palabra del nombre o
+//! de la dirección va antes que lo que solo la contiene.
 //!
 //! Decisiones por omisión (dueño, 2026-12-11: «propón y sigue»):
 //! - Se sugieren también direcciones a las que el usuario nunca escribió (alguien que le escribe
@@ -38,12 +40,46 @@ use super::{EngineJob, JobOutput, Session};
 const RELOAD_AFTER: Duration = Duration::from_secs(30);
 /// Contactos que se piden a la libreta para ordenar.
 const MAX_CONTACTS: usize = 500;
-/// Candidatos máximos que se ordenan por tecla.
+/// Contactos y nombres del directorio que se ordenan por tecla, como máximo.
 const MAX_CANDIDATES: usize = 2_000;
 /// Vida media del peso de un uso.
 const HALF_LIFE_DAYS: f64 = 90.0;
 /// Peso que conserva un uso por viejo que sea.
 const FLOOR: f64 = 0.25;
+
+/// Subdominios de envío automático que [`category::machine_sender`] no mira (vistos en una
+/// cuenta real: `subscribed@noreply.github.com`, `info@eml.…`, `informacion@aviso.…`).
+const MACHINE_LABELS: [&str; 14] = [
+    "notificaciones",
+    "notifications",
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "reply",
+    "eml",
+    "aviso",
+    "avisos",
+    "mkt",
+    "marketing",
+    "bounce",
+    "bounces",
+    "correo",
+];
+
+/// ¿La dirección es de una máquina? La regla de las categorías más los subdominios de arriba.
+fn machine(addr: &str) -> bool {
+    if category::machine_sender(addr) {
+        return true;
+    }
+    let (local, domain) = addr.rsplit_once('@').unwrap_or((addr, ""));
+    // `do_not_reply@…`: con guiones bajos se le escapa a la regla de las categorías.
+    if local.contains("not_reply") || local.contains("no_reply") {
+        return true;
+    }
+    let labels: Vec<&str> = domain.split('.').take(16).collect();
+    // Las dos últimas etiquetas son el dominio en sí (`github.com`), no un subdominio.
+    labels.iter().take(labels.len().saturating_sub(2)).any(|l| MACHINE_LABELS.contains(l))
+}
 
 /// Una persona del índice, lista para buscar.
 #[derive(Clone, Debug, PartialEq)]
@@ -68,11 +104,7 @@ impl RecipientIndex {
         for usage in people {
             let i = out.entries.len();
             out.by_addr.insert(usage.addr.clone(), i);
-            out.entries.push(Entry {
-                name_lower: usage.name.to_lowercase(),
-                machine: category::machine_sender(&usage.addr),
-                usage,
-            });
+            out.entries.push(Entry { name_lower: usage.name.to_lowercase(), machine: machine(&usage.addr), usage });
         }
         out
     }
@@ -129,6 +161,9 @@ fn starts_word(text: &str, needle: &str) -> bool {
 struct Candidate {
     mailbox: Mailbox,
     contact: bool,
+    /// Contacto, nombre del directorio o alguien a quien ya se le escribió: va antes que quien
+    /// solo aparece en lo recibido (ahí abundan tiendas y avisos que ninguna regla delata).
+    known: bool,
     prefix: bool,
     score: f64,
 }
@@ -146,7 +181,7 @@ pub(crate) fn rank(
     let is_own = |addr: &str| own.iter().any(|o| o.trim().eq_ignore_ascii_case(addr));
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<Candidate> = Vec::new();
-    let mut add = |mailbox: Mailbox, contact: bool| {
+    let add = |seen: &mut HashMap<String, usize>, out: &mut Vec<Candidate>, mailbox: Mailbox, contact: bool| {
         let key = mailbox.addr.trim().to_lowercase();
         if key.is_empty() || seen.contains_key(&key) || out.len() >= MAX_CANDIDATES {
             return;
@@ -154,34 +189,54 @@ pub(crate) fn rank(
         let name = mailbox.name.as_deref().unwrap_or("").to_lowercase();
         let prefix = starts_word(&name, needle) || starts_word(&key, needle);
         let score = index.get(&key).map_or(0.0, |e| score(&e.usage, is_own(&key), now));
+        let known = contact || index.get(&key).is_none_or(|e| e.usage.sent > 0);
         seen.insert(key, out.len());
-        out.push(Candidate { mailbox, contact, prefix, score });
+        out.push(Candidate { mailbox, contact, known, prefix, score });
     };
     for m in contacts {
-        add(m, true);
+        add(&mut seen, &mut out, m, true);
     }
+    // Del índice solo pueden llegar a la lista sus `limit` mejores: se eligen antes de armar
+    // candidatos, para que el tope no deje fuera a nadie por su lugar en el almacén (con una
+    // sola letra coinciden miles).
+    let mut best: Vec<(bool, bool, f64, &Entry)> = Vec::new();
     for e in &index.entries {
         let u = &e.usage;
-        if !(u.addr.contains(needle) || e.name_lower.contains(needle)) {
+        if !(u.addr.contains(needle) || e.name_lower.contains(needle)) || seen.contains_key(u.addr.as_str()) {
             continue;
         }
+        let mine = is_own(&u.addr);
         // Nunca se le escribió: fuera las máquinas y las direcciones propias.
-        if u.sent == 0 && (e.machine || is_own(&u.addr)) {
+        if u.sent == 0 && (e.machine || mine) {
             continue;
         }
-        let m = if u.name.is_empty() {
+        let prefix = starts_word(&e.name_lower, needle) || starts_word(&u.addr, needle);
+        best.push((u.sent > 0, prefix, score(u, mine, now), e));
+    }
+    best.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.3.name_lower.cmp(&b.3.name_lower))
+            .then_with(|| a.3.usage.addr.cmp(&b.3.usage.addr))
+    });
+    for (known, prefix, score, e) in best.into_iter().take(limit) {
+        let u = &e.usage;
+        let mailbox = if u.name.is_empty() {
             Mailbox::addr(u.addr.clone())
         } else {
             Mailbox::new(u.name.clone(), u.addr.clone())
         };
-        add(m, false);
+        seen.insert(u.addr.clone(), out.len());
+        out.push(Candidate { mailbox, contact: false, known, prefix, score });
     }
     for m in directory {
-        add(m, false);
+        add(&mut seen, &mut out, m, false);
     }
     out.sort_by(|a, b| {
-        b.prefix
-            .cmp(&a.prefix)
+        b.known
+            .cmp(&a.known)
+            .then_with(|| b.prefix.cmp(&a.prefix))
             .then_with(|| b.score.total_cmp(&a.score))
             .then_with(|| b.contact.cmp(&a.contact))
             .then_with(|| a.mailbox.display().to_lowercase().cmp(&b.mailbox.display().to_lowercase()))
@@ -280,6 +335,49 @@ mod tests {
     fn run(needle: &str, contacts: Vec<Mailbox>, people: Vec<PersonUse>) -> Vec<Mailbox> {
         let index = RecipientIndex::build(people);
         rank(needle, contacts, Vec::new(), &index, &["yo@example.org".to_string()], NOW, 6)
+    }
+
+    /// Regresión (cuenta real): con «ama» salían primero Amazon Marketplace y compañía (cientos
+    /// de recibidos, nunca escritos) antes que personas a las que sí se les escribe.
+    #[test]
+    fn someone_written_to_comes_before_a_sender_never_written_to() {
+        let people = vec![
+            person("ventas@amazon.example", "Amazon Marketplace", 0, 310, 0, 1),
+            person("amariani@example.org", "Alejandro Mariani", 2, 5, 0, 900),
+            person("pedro@example.org", "Pedro Camacho", 1, 0, 0, 900),
+        ];
+        assert_eq!(
+            addrs(&run("ama", Vec::new(), people)),
+            vec!["amariani@example.org", "pedro@example.org", "ventas@amazon.example"]
+        );
+    }
+
+    /// Regresión (cuenta real): los avisos de GitHub y los boletines salían al escribir «no» o
+    /// «info» porque la máquina se delata en el subdominio, no en la parte local.
+    #[test]
+    fn machines_given_away_by_their_subdomain_are_not_suggested() {
+        let people = vec![
+            person("subscribed@noreply.github.com", "Subscribed", 0, 0, 760, 1),
+            person("info@eml.networksolutions.com", "Network Solutions", 0, 121, 0, 1),
+            person("informacion@aviso.telmex.com", "TELMEX", 0, 94, 0, 1),
+            person("info@despacho.com.mx", "Despacho", 0, 3, 0, 1),
+            person("do_not_reply@smailer1.casa.example", "Casa de bolsa", 0, 34, 0, 1),
+        ];
+        assert_eq!(addrs(&run("no", Vec::new(), people.clone())), Vec::<&str>::new());
+        assert_eq!(addrs(&run("casa", Vec::new(), people.clone())), Vec::<&str>::new());
+        assert_eq!(addrs(&run("info", Vec::new(), people)), vec!["info@despacho.com.mx"]);
+    }
+
+    /// Regresión (cuenta real, 10 000 personas): con una letra coinciden miles y el tope de
+    /// candidatos dejaba solo a las primeras por orden de dirección, no a las más usadas.
+    #[test]
+    fn the_most_used_person_survives_thousands_of_matches() {
+        let mut people: Vec<PersonUse> =
+            (0..5_000).map(|i| person(&format!("a{i:05}@example.org"), "Elena", 0, 1, 0, 400)).collect();
+        people.push(person("zoe@example.org", "Eduardo Zeta", 50, 0, 0, 1));
+        let out = run("e", Vec::new(), people);
+        assert_eq!(out.len(), 6);
+        assert_eq!(addrs(&out).first(), Some(&"zoe@example.org"));
     }
 
     #[test]

@@ -470,6 +470,39 @@ fn recipient_rows_share_a_baseline_with_their_label() {
     }
 }
 
+/// UX-38 (cuenta real del dueño): con varios destinatarios de nombre largo las burbujas no bajaban
+/// de renglón; se salían por la derecha y ensanchaban la ventana. Ahora caben en su ancho.
+#[test]
+fn long_recipient_chips_wrap_inside_the_window() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample_app(dir.path(), false);
+    app.demo_compose();
+    let mut h = harness(app, vec2(1440.0, 900.0));
+    settle(&mut h);
+    let right = h.get_by_label("Asunto").rect().right();
+    let names = [
+        "Carlos Alberto Sanchez [gte. tesoreria banca electronica subsidiarias jr]",
+        "Alfredo Serna [supervisor atencion a usuarios]",
+        "Emilio Martínez-Parente Zubiría",
+        "Cinthia Karem Ramos [gerente de comunicacion corporativa y mkt digital y algo más largo aún que no cabe en un renglón entero de la ventana]",
+    ];
+    let typed: String = names.iter().enumerate().map(|(i, n)| format!("{n} <p{i}@example.org>, ")).collect();
+    h.get_by_label("Para").click();
+    settle(&mut h);
+    h.get_by_label("Para").type_text(&typed);
+    settle(&mut h);
+    assert!((h.get_by_label("Asunto").rect().right() - right).abs() < 0.5, "la ventana no se ensancha");
+    for i in 0..names.len() {
+        let close = h.get_by_label(&format!("Quitar p{i}@example.org")).rect();
+        assert!(close.right() <= right + 0.5, "burbuja {i} fuera: {close:?}, borde {right}");
+    }
+    let rows: std::collections::BTreeSet<i32> = (0..names.len())
+        .map(|i| h.get_by_label(&format!("Quitar p{i}@example.org")).rect().center().y as i32)
+        .collect();
+    assert!(rows.len() >= 3, "bajaron de renglón: {rows:?}");
+}
+
 /// F7.1 → UX-12: «Nueva nota» crea la nota y la abre en IureEditor (aquí no hay editor ligero).
 #[test]
 fn new_note_goes_to_iureditor() {

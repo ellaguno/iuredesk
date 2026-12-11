@@ -677,6 +677,15 @@ fn chip_height_id() -> egui::Id {
     egui::Id::unique("compose-chip-height")
 }
 
+/// Lo que una burbuja mide de más sobre su nombre (márgenes y la X), medido en el cuadro anterior.
+fn chip_extra(ui: &Ui) -> f32 {
+    ui.data(|d| d.get_temp::<f32>(chip_extra_id())).unwrap_or(34.0).clamp(0.0, 120.0)
+}
+
+fn chip_extra_id() -> egui::Id {
+    egui::Id::unique("compose-chip-extra")
+}
+
 /// Una burbuja: si se pidió quitarla (su X) y el rectángulo del nombre (lo que se arrastra; la X
 /// queda fuera para que su clic llegue).
 fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Rect) {
@@ -684,6 +693,22 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Rect) {
     let ok = is_valid(m);
     let mut remove = false;
     let mut name_rect = egui::Rect::NOTHING;
+    let label = m.name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&m.addr);
+    let text = RichText::new(label).color(if ok { c.text } else { c.danger });
+    // Un `Frame` no se acomoda solo en `horizontal_wrapped` (se pone donde va el cursor, quepa o
+    // no): se mide antes y, si no cabe en lo que queda del renglón, se baja al siguiente. Un nombre
+    // más ancho que el renglón entero se corta con «…» (el completo, al pasar el ratón).
+    let extra = chip_extra(ui);
+    let full_w = egui::WidgetText::from(text.clone())
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+        .size()
+        .x;
+    let line_w = ui.max_rect().width();
+    let name_w = full_w.min((line_w - extra).max(40.0));
+    let at_line_start = ui.cursor().min.x <= ui.max_rect().min.x + 0.5;
+    if !at_line_start && name_w + extra > ui.available_size_before_wrap().x {
+        ui.end_row();
+    }
     let frame = egui::Frame::new()
         .fill(if ok { c.surface_alt } else { iurefficient_ui::theme::colors(ui).danger.gamma_multiply(0.12) })
         .stroke(Stroke::new(1.0, if ok { c.separator } else { c.danger }))
@@ -692,13 +717,18 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Rect) {
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.horizontal(|ui| {
-                let label = m.name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&m.addr);
-                let r = ui.label(RichText::new(label).color(if ok { c.text } else { c.danger }));
+                let r = ui
+                    .allocate_ui(vec2(name_w, ui.spacing().interact_size.y), |ui| {
+                        ui.add(egui::Label::new(text).truncate())
+                    })
+                    .inner;
                 name_rect = r.rect;
+                let who =
+                    if name_w < full_w && label != m.addr { format!("{label} <{}>", m.addr) } else { m.addr.clone() };
                 let tip = if ok {
-                    m.addr.clone()
+                    who
                 } else {
-                    format!("{} — {}", m.addr, pick("not a valid address", "no es una dirección válida"))
+                    format!("{who} — {}", pick("not a valid address", "no es una dirección válida"))
                 };
                 r.on_hover_text(tip);
                 if icons::icon_button(ui, Icon::Close, &format!("{} {}", pick("Remove", "Quitar"), m.addr), true)
@@ -712,6 +742,11 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Rect) {
     let h = frame.response.rect.height();
     if h.is_finite() && (chip_height(ui) - h).abs() > 0.25 {
         ui.data_mut(|d| d.insert_temp(chip_height_id(), h));
+        ui.ctx().request_repaint();
+    }
+    let x = frame.response.rect.width() - name_rect.width();
+    if x.is_finite() && name_rect.is_positive() && (chip_extra(ui) - x).abs() > 0.25 {
+        ui.data_mut(|d| d.insert_temp(chip_extra_id(), x));
         ui.ctx().request_repaint();
     }
     (remove, name_rect)
