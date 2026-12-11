@@ -49,6 +49,9 @@ pub struct MailState {
     accounts_init: bool,
     /// Mensajes desplegados en la conversación.
     expanded: HashSet<MessageId>,
+    /// UX-40: el mensaje que la lectura tiene a la vista y cuántos cuadros le quedan de llevar la
+    /// vista hasta él (al elegir otro, la conversación brinca a ese mensaje).
+    jump: Option<(MessageId, u8)>,
     conv: Option<(MessageId, u64, Vec<MessageEnvelope>)>,
     card: Option<(MessageId, u64, ContextCard)>,
     /// Mensajes con la historia citada desplegada.
@@ -117,6 +120,7 @@ impl Default for MailState {
             expanded_accounts: HashSet::new(),
             accounts_init: false,
             expanded: HashSet::new(),
+            jump: None,
             conv: None,
             card: None,
             show_quoted: HashSet::new(),
@@ -1962,11 +1966,24 @@ fn reading_pane(app: &mut DeskApp, ui: &mut Ui, inline_card: Option<(&ContextCar
     hairline(ui);
 
     let last = conv.last().map(|e| e.id);
+    // UX-40 (dueño 2026-12-11): al elegir un mensaje, la conversación brinca a él (antes la vista
+    // se quedaba donde estaba, en mensajes viejos, y no se entendía cuál se había abierto).
+    if app.mail.jump.is_none_or(|(m, _)| m != id) {
+        app.mail.jump = Some((id, JUMP_FRAMES));
+    }
+    let jump = app.mail.jump.is_some_and(|(_, left)| left > 0);
+    if let Some((_, left)) = app.mail.jump.as_mut() {
+        *left = left.saturating_sub(1);
+    }
     egui::ScrollArea::both().auto_shrink([false, false]).id_salt("reading-scroll").show(ui, |ui| {
+        let top = ui.cursor().min;
         ui.add_space(8.0);
         crate::assistant::reading_cards(app, ui, id);
         let n = conv.len();
         for (k, env) in conv.iter().enumerate() {
+            if jump && env.id == id {
+                jump_to_message(ui, if k == 0 { top } else { ui.cursor().min });
+            }
             let expanded = env.id == id || Some(env.id) == last || app.mail.expanded.contains(&env.id) || n == 1;
             if message_card(app, ui, env, expanded) && !app.mail.expanded.remove(&env.id) {
                 app.mail.expanded.insert(env.id);
@@ -2084,6 +2101,20 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
     if edit_steps {
         app.open_settings(crate::settings::Section::Mail, None, None);
     }
+}
+
+/// Cuadros durante los que la lectura lleva la vista al mensaje elegido (lo de arriba puede
+/// cambiar de alto un cuadro después).
+pub(crate) const JUMP_FRAMES: u8 = 3;
+
+/// UX-40: deja la parte de arriba de la lectura en `at` (el principio del mensaje elegido), sin
+/// animación.
+pub(crate) fn jump_to_message(ui: &Ui, at: egui::Pos2) {
+    ui.scroll_to_rect_animation(
+        Rect::from_min_size(at, vec2(1.0, 1.0)),
+        Some(Align::TOP),
+        egui::style::ScrollAnimation::none(),
+    );
 }
 
 /// Un mensaje de la conversación (plegado: cabecera y extracto). Devuelve `true` si se pulsó la

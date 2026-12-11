@@ -529,3 +529,45 @@ fn delete_key_over_a_row_asks_and_deletes_that_one() {
     assert!(!h.state_mut().session.in_trash(open));
     assert_eq!(h.state().session.focused(), Some(open), "el abierto sigue abierto");
 }
+
+/// UX-40 (dueño 2026-12-11): al elegir una conversación, la lectura brinca al mensaje de su fila
+/// (el último); antes la vista se quedaba donde estaba (en mensajes viejos) y no se veía cuál se
+/// había abierto.
+#[test]
+fn choosing_a_message_jumps_to_it_in_the_conversation() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app_on(sample_store(dir.path())), vec2(1440.0, 520.0));
+    h.state_mut().session.set_conversations(true);
+    settle(&mut h);
+    let ids: Vec<MessageId> = h.state().session.rows().iter().take(400).map(|r| r.id).collect();
+    let convs: Vec<_> = ids.into_iter().map(|id| (id, h.state_mut().session.conversation(id))).collect();
+    let (row, conv) =
+        convs.iter().max_by_key(|c| c.1.len()).filter(|c| c.1.len() >= 3).expect("una conversación de tres o más");
+    let (single_row, single) = convs.iter().find(|c| c.1.len() == 1).expect("un mensaje suelto");
+    // La cabecera en pantalla del mensaje `k` de `conv` (entre las de quien lo firma, por orden).
+    let top_of = |h: &Harness<'_, DeskApp>, conv: &[iuredesk_model::MessageEnvelope], k: usize| {
+        let from = &conv[k].from[0];
+        let name = from.name.clone().filter(|n| !n.is_empty()).unwrap_or(from.addr.clone());
+        let label = format!("Mensaje de {name}");
+        let same_before = conv[..k].iter().filter(|e| e.from[0].addr == from.addr).count();
+        let mut tops: Vec<f32> = h.query_all_by_label(&label).map(|n| n.rect().top()).collect();
+        tops.sort_by(f32::total_cmp);
+        tops[same_before]
+    };
+    // Un mensaje solo: dónde empieza la lectura.
+    focus(&mut h, *single_row);
+    let start = top_of(&h, single, 0);
+    // La conversación: la cabecera de su último mensaje queda arriba y los anteriores, por encima.
+    let last = conv.iter().position(|e| e.id == *row).expect("el mensaje de la fila");
+    assert!(last >= 2, "la fila es de los últimos");
+    focus(&mut h, *row);
+    let at = top_of(&h, conv, last);
+    // (La conversación lleva un renglón más en su cabecera: «N mensajes en esta conversación».)
+    assert!((at - start).abs() < 40.0, "el mensaje elegido queda arriba: {at} (el principio: {start})");
+    assert!(top_of(&h, conv, 0) < start - 40.0, "los anteriores se van hacia arriba");
+    // De vuelta al mensaje solo: otra vez desde arriba (la vista no hereda el desplazamiento).
+    focus(&mut h, *single_row);
+    let again = top_of(&h, single, 0);
+    assert!((again - start).abs() < 2.0, "{again} / {start}");
+}

@@ -33,6 +33,8 @@ pub(crate) struct ReaderWindow {
     conv: Option<(u64, MessageId, Vec<MessageEnvelope>)>,
     /// Mensajes anteriores que el usuario desplegó en esta ventana.
     expanded: std::collections::HashSet<MessageId>,
+    /// UX-40: cuadros que quedan de llevar la vista al mensaje de la ventana.
+    jump: u8,
 }
 
 /// Abre `msg` en una ventana (o trae al frente la que ya lo muestra).
@@ -61,6 +63,7 @@ pub(crate) fn open(app: &mut DeskApp, msg: MessageId) {
         raise: false,
         conv: None,
         expanded: Default::default(),
+        jump: crate::mail::JUMP_FRAMES,
     });
     app.session.request_body(msg);
 }
@@ -221,6 +224,7 @@ fn act(app: &mut DeskApp, ctx: &Context, id: u64, a: Act) {
                     w.msg = m;
                     w.conv = None;
                     w.expanded.clear();
+                    w.jump = crate::mail::JUMP_FRAMES;
                     app.session.request_body(m);
                 }
                 None => w.close = true,
@@ -374,9 +378,18 @@ fn body(app: &mut DeskApp, ui: &mut Ui, id: u64) {
     ui.add_space(6.0);
     let last = conv.last().map(|e| e.id);
     let n = conv.len();
+    let jump = app.mail.readers.iter_mut().find(|w| w.id == id).is_some_and(|w| {
+        let on = w.jump > 0;
+        w.jump = w.jump.saturating_sub(1);
+        on
+    });
     egui::ScrollArea::both().auto_shrink([false, false]).id_salt(("reader-scroll", id)).show(ui, |ui| {
         ui.set_max_width(ui.available_width());
         for (k, env) in conv.iter().enumerate() {
+            // UX-40: la ventana se abre en su mensaje, no al principio de la conversación.
+            if jump && k > 0 && env.id == msg {
+                crate::mail::jump_to_message(ui, ui.cursor().min);
+            }
             // Regresión (dueño 2026-11-13): la ventana no miraba los clics y un mensaje anterior de
             // la conversación no se abría.
             let open = |app: &DeskApp| {
