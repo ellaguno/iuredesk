@@ -4093,8 +4093,8 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "iure-doc"
-version = "0.35.3"
-source = "git+https://github.com/ellaguno/iure-doc?tag=v0.35.3#965b8dc5b625e9888eacd031da1524f32d2e0953"
+version = "0.36.0"
+source = "git+https://github.com/ellaguno/iure-doc?tag=v0.36.0#6de7488a6883d3f7bce6ad611b9b772788eef8f6"
 dependencies = [
  "html5ever",
  "pulldown-cmark",
@@ -4103,8 +4103,8 @@ dependencies = [
 
 [[package]]
 name = "iure-doc-export"
-version = "0.35.3"
-source = "git+https://github.com/ellaguno/iure-doc?tag=v0.35.3#965b8dc5b625e9888eacd031da1524f32d2e0953"
+version = "0.36.0"
+source = "git+https://github.com/ellaguno/iure-doc?tag=v0.36.0#6de7488a6883d3f7bce6ad611b9b772788eef8f6"
 dependencies = [
  "image",
  "iure-doc",
@@ -4118,8 +4118,8 @@ dependencies = [
 
 [[package]]
 name = "iure-doc-ui"
-version = "0.35.3"
-source = "git+https://github.com/ellaguno/iure-doc?tag=v0.35.3#965b8dc5b625e9888eacd031da1524f32d2e0953"
+version = "0.36.0"
+source = "git+https://github.com/ellaguno/iure-doc?tag=v0.36.0#6de7488a6883d3f7bce6ad611b9b772788eef8f6"
 dependencies = [
  "arboard",
  "egui",

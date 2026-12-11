@@ -8,6 +8,9 @@
 //!  [--reader] [--focus] [--context-collapsed] [--strip] [--attachments [--attachments-menu]] [--emoji]
 //!  [--note] [--contact-editor[=new]] [--meeting[=email]] [--google-description] [--today-bg color|gradient|image|commons-demo|commons]`
 //!
+//! UX-37: `--click X,Y` hace clic en ese punto antes de la captura y `--keys N` pulsa después N
+//! veces la flecha derecha (para ver el cursor del redactor sobre un texto con formato).
+//!
 //! S1.20: con `--note`, `--diagram-menu` abre el menú del primer diagrama Mermaid,
 //! `--diagram-editor` su editor de código (con un error a la vista) y `--diagram-viewer` el visor.
 //!
@@ -1029,6 +1032,29 @@ fn main() -> Result<(), String> {
         if found.is_some() {
             later(&mut harness);
         }
+    }
+    // UX-37: `--click X,Y` hace clic ahí antes de la captura (p. ej. para dejar el cursor del
+    // redactor sobre un texto con formato) y `--keys N` pulsa N veces la flecha derecha.
+    if let Some((x, y)) = flag("--click").and_then(|v| {
+        let (x, y) = v.split_once(',')?;
+        Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
+    }) {
+        let p = egui::pos2(x, y);
+        harness.event(egui::Event::PointerMoved(p));
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        later(&mut harness);
+        for _ in 0..flag("--keys").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(200) {
+            harness.key_press(egui::Key::ArrowRight);
+            harness.run_steps(2);
+        }
+        later(&mut harness);
     }
     let mut image = harness.render()?;
     if let Some(ch) = flag("--crop-height").and_then(|v| v.parse::<u32>().ok()) {
