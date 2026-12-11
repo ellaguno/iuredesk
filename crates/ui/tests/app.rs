@@ -437,6 +437,39 @@ fn saved_draft_reopens_in_the_composer() {
     assert!(h.query_all_by_label_contains("Editar borrador").next().is_some(), "botón en la barra");
 }
 
+/// UX-38: en Para / CC / CCO la etiqueta comparte línea base con lo que tiene a la derecha, sea
+/// el campo vacío (con su texto de ayuda) o una burbuja. Antes el campo quedaba 5 px más arriba y
+/// las burbujas 3 px más abajo que la etiqueta.
+#[test]
+fn recipient_rows_share_a_baseline_with_their_label() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = sample_app(dir.path(), false);
+    app.demo_compose();
+    let mut h = harness(app, vec2(1440.0, 900.0));
+    settle(&mut h);
+    let label_rect = |text: &str| {
+        let found: Vec<egui::Rect> = h.query_all_by_value(text).map(|n| n.rect()).collect();
+        // La etiqueta sale dos veces (su caja de ancho fijo y el texto): vale el texto.
+        assert!(!found.is_empty(), "etiqueta «{text}»");
+        found.last().copied().unwrap_or(egui::Rect::NOTHING)
+    };
+    // El campo de cada fila (lleva el nombre de su etiqueta) a la altura de la etiqueta; en CCO,
+    // vacío, es todo lo que hay.
+    for name in ["Para", "CC", "CCO"] {
+        let label = label_rect(name);
+        let field = h.get_by_label(name).rect();
+        assert!(field.left() >= label.right(), "{name}: el campo a la derecha de la etiqueta");
+        assert!((field.center().y - label.center().y).abs() < 0.6, "{name}: etiqueta {label:?}, campo {field:?}");
+    }
+    // Las burbujas, igual: su nombre a la altura de la etiqueta de su fila.
+    for (name, person) in [("Para", "Carmen Brown"), ("CC", "Pablo Ruiz")] {
+        let label = label_rect(name).center().y;
+        let chips: Vec<f32> = h.query_all_by_value(person).map(|n| n.rect().center().y).collect();
+        assert!(chips.iter().any(|y| (y - label).abs() < 0.6), "{name}: burbuja en {chips:?}, etiqueta en {label}");
+    }
+}
+
 /// F7.1 → UX-12: «Nueva nota» crea la nota y la abre en IureEditor (aquí no hay editor ligero).
 #[test]
 fn new_note_goes_to_iureditor() {

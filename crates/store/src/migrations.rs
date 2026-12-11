@@ -221,6 +221,11 @@ pub(crate) fn v5_to_v6(tx: &WriteTransaction) -> Result<()> {
     Ok(())
 }
 
+/// 6 → 7 (UX-39): nace el índice de personas por uso; se llena con los mensajes que ya había.
+pub(crate) fn v6_to_v7(tx: &WriteTransaction) -> Result<()> {
+    crate::people::rebuild(tx).map(|_| ())
+}
+
 /// `Event` del esquema 4 (antes de F2.4).
 #[derive(Serialize, Deserialize)]
 pub(crate) struct EventV4 {

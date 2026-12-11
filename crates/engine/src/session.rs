@@ -25,6 +25,7 @@ mod outbox;
 mod people;
 mod pim;
 mod quick;
+mod recipients;
 mod rules_glue;
 mod shared;
 mod tasks;
@@ -265,6 +266,8 @@ pub enum EngineJob {
         query: String,
         result: Vec<iuredesk_model::Mailbox>,
     },
+    /// Índice de personas por uso, leído del almacén (UX-39).
+    Recipients(Arc<recipients::RecipientIndex>),
     /// Exchange de la organización por Autodiscover (F8.3): la cuenta con el servidor que
     /// funcionó, o el fallo y si conviene pasar a «Configurar manualmente».
     ExchangeProbe(std::result::Result<Box<Account>, (Text, bool)>),
@@ -481,6 +484,8 @@ pub struct Session {
     pim: pim::Pim,
     /// Libreta global de la organización (F8.4).
     directory: directory::Directory,
+    /// Índice de personas por uso para las sugerencias de destinatarios (UX-39).
+    recipients: recipients::Recipients,
     /// Último error de calendario/contactos avisado (no se repite en cada pasada).
     pim_last_error: Option<Text>,
     /// Iurefficient (F3.1).
@@ -569,6 +574,7 @@ impl Session {
             notices: Vec::new(),
             pim: pim::Pim::default(),
             directory: directory::Directory::default(),
+            recipients: recipients::Recipients::default(),
             pim_last_error: None,
             iure: iure::Iure::default(),
             cal: cal::CalState::default(),
@@ -2131,6 +2137,10 @@ impl Session {
             EngineJob::Probe(r) => self.wizard_on_probe(id, r, false),
             EngineJob::Directory { query, result } => {
                 self.on_directory(query, result);
+                None
+            }
+            EngineJob::Recipients(index) => {
+                self.on_recipients(index);
                 None
             }
             EngineJob::ExchangeProbe(r) => self.wizard_on_exchange(id, r),

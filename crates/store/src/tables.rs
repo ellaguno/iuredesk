@@ -95,11 +95,14 @@ pub(crate) const PROVIDER_INDEX: TableDefinition<(u64, &str), u64> = TableDefini
 pub(crate) const MSG_PROVIDER: TableDefinition<u64, &[u8]> = TableDefinition::new("msg_provider");
 /// Pista de hilo del proveedor (`X-GM-THRID`, `conversationId`): (cuenta, pista) → hilo.
 pub(crate) const THREAD_HINTS: TableDefinition<(u64, &str), u64> = TableDefinition::new("thread_hints");
+/// Personas por uso (UX-39): dirección en minúsculas → cuentas de envíos y recibidos (postcard).
+pub(crate) const PEOPLE: TableDefinition<&str, &[u8]> = TableDefinition::new("people");
 
 /// Crea todas las tablas (las transacciones de lectura fallan si una tabla no existe).
 pub(crate) fn create_all(tx: &redb::WriteTransaction) -> Result<(), redb::TableError> {
     tx.open_table(META)?;
     tx.open_table(ACCOUNTS)?;
+    tx.open_table(PEOPLE)?;
     tx.open_table(FOLDERS)?;
     tx.open_table(ACCOUNT_FOLDERS)?;
     tx.open_table(FOLDER_COUNTS)?;

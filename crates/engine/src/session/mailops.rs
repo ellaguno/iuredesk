@@ -10,7 +10,7 @@ use iuredesk_compose::{
     BuildOptions, Draft, ForwardMode, ReplyMode, ReplyOptions, RichBody, Signature, SignaturePlacement,
 };
 use iuredesk_model::account::Identity;
-use iuredesk_model::{AccountId, Flags, FolderRole, Mailbox, MessageId};
+use iuredesk_model::{AccountId, Flags, FolderRole, MessageId};
 use iuredesk_store::NewMessage;
 
 use super::{Notice, Outcome, Session, store_err};
@@ -231,44 +231,6 @@ impl Session {
         let sig = self.signature_for(&identity, reply);
         cd.draft.switch_identity(identity, sig.as_ref(), self.signature_placement());
         cd.account = Some(account);
-    }
-
-    /// Direcciones sugeridas para lo que se está escribiendo: contactos y, después, lo que ya
-    /// haya dado la libreta global de la organización ([`Session::directory_lookup`]).
-    pub fn suggest_addresses(&self, text: &str, limit: usize) -> Vec<Mailbox> {
-        let needle = text.trim().to_lowercase();
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        let mut out: Vec<Mailbox> = Vec::new();
-        for c in self.store.find_contacts(&needle, limit.saturating_mul(2).min(200)).unwrap_or_default() {
-            let name_hit = c.full_name.to_lowercase().contains(&needle);
-            for e in &c.emails {
-                if name_hit || e.value.to_lowercase().contains(&needle) {
-                    let m = if c.full_name.trim().is_empty() {
-                        Mailbox::addr(e.value.clone())
-                    } else {
-                        Mailbox::new(c.full_name.clone(), e.value.clone())
-                    };
-                    if !out.iter().any(|x| x.addr.eq_ignore_ascii_case(&m.addr)) {
-                        out.push(m);
-                    }
-                }
-            }
-            if out.len() >= limit {
-                break;
-            }
-        }
-        for m in self.directory_matches(&needle) {
-            if out.len() >= limit {
-                break;
-            }
-            if !out.iter().any(|x| x.addr.eq_ignore_ascii_case(&m.addr)) {
-                out.push(m);
-            }
-        }
-        out.truncate(limit);
-        out
     }
 
     // ------------------------------------------------------------------ borradores

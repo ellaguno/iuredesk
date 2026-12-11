@@ -94,6 +94,8 @@ struct MailTx<'t> {
     provider: Table<'t, (u64, &'static str), u64>,
     msg_provider: Table<'t, u64, &'static [u8]>,
     hints: Table<'t, (u64, &'static str), u64>,
+    accounts: Table<'t, u64, &'static [u8]>,
+    people: Table<'t, &'static str, &'static [u8]>,
 }
 
 impl<'t> MailTx<'t> {
@@ -114,7 +116,17 @@ impl<'t> MailTx<'t> {
             provider: tx.open_table(PROVIDER_INDEX)?,
             msg_provider: tx.open_table(MSG_PROVIDER)?,
             hints: tx.open_table(THREAD_HINTS)?,
+            accounts: tx.open_table(ACCOUNTS)?,
+            people: tx.open_table(PEOPLE)?,
         })
+    }
+
+    /// Suma (`add`) o resta lo que el mensaje aporta al índice de personas (UX-39), según su
+    /// carpeta principal. Se llama cuando el mensaje aparece, desaparece o cambia de carpeta.
+    fn people(&mut self, env: &MessageEnvelope, add: bool) -> Result<()> {
+        let Some(folder) = get_rec::<Folder>(&self.folders, env.folder.get())? else { return Ok(()) };
+        let own = crate::people::own_address(&self.accounts, folder.account)?;
+        crate::people::apply(&mut self.people, env, &folder.role, &own, add)
     }
 
     fn bump_counts(&mut self, folder: u64, dtotal: i64, dunread: i64) -> Result<()> {
@@ -241,6 +253,7 @@ impl<'t> MailTx<'t> {
 
     /// Borra un mensaje por completo (índices, sobre, extras).
     fn remove_full(&mut self, env: &MessageEnvelope, pending: &mut Pending) -> Result<()> {
+        self.people(env, false)?;
         self.detach(env, pending)?;
         if let Some(own) = env.message_id.as_deref().and_then(clean_msgid)
             && self.msgids.get((env.account.get(), own))?.map(|g| g.value()) == Some(env.id.get())
@@ -273,11 +286,13 @@ impl<'t> MailTx<'t> {
             self.remove_full(&env, pending)?;
             return Ok(true);
         };
+        self.people(&env, false)?;
         self.detach(&env, pending)?;
         self.also.remove((id, next))?;
         env.folder = FolderId(next);
         env.remote_id = if remote.is_empty() { None } else { Some(remote) };
         self.attach(&env, pending)?;
+        self.people(&env, true)?;
         put_rec(&mut self.envelopes, id, &env)?;
         Ok(false)
     }
@@ -350,6 +365,7 @@ impl<'t> MailTx<'t> {
         }
         let old: Option<MessageEnvelope> = get_rec(&self.envelopes, env.id.get())?;
         if let Some(old) = &old {
+            self.people(old, false)?;
             self.detach(old, pending)?;
             if env.thread.is_none() {
                 env.thread = old.thread.filter(|_| old.account == env.account);
@@ -362,6 +378,7 @@ impl<'t> MailTx<'t> {
             env.thread = Some(self.assign_thread(&env)?);
         }
         self.attach(&env, pending)?;
+        self.people(&env, true)?;
         self.record_ids(&env)?;
         put_rec(&mut self.envelopes, env.id.get(), &env)?;
         pending.index.push(index_doc(&env, body));
@@ -871,11 +888,13 @@ impl Store {
             if env.folder == to {
                 return Ok(());
             }
+            m.people(&env, false)?;
             m.detach(&env, pending)?;
             m.also.remove((id.get(), to.get()))?;
             env.folder = to;
             env.remote_id = None;
             m.attach(&env, pending)?;
+            m.people(&env, true)?;
             put_rec(&mut m.envelopes, id.get(), &env)
         })
     }

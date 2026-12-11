@@ -86,6 +86,11 @@ impl Session {
         self.directory.generation
     }
 
+    /// Las sugerencias cambiaron por otra vía (llegó el índice de personas, UX-39).
+    pub(crate) fn bump_directory_generation(&mut self) {
+        self.directory.generation = self.directory.generation.wrapping_add(1);
+    }
+
     pub(crate) fn on_directory(&mut self, query: String, result: Vec<Mailbox>) {
         self.directory.insert(query, result);
     }

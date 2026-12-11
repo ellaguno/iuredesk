@@ -375,7 +375,7 @@ pub fn show_all(app: &mut DeskApp, ctx: &Context) {
     // Sugerencias pedidas en este cuadro (se ven en el siguiente).
     for w in &mut app.composers {
         if let Some((f, q)) = w.want_suggest.take() {
-            app.session.directory_lookup(&q);
+            app.session.suggest_prepare(&q);
             w.suggest = Suggest {
                 field: Some(f),
                 groups: app.session.suggest_groups(&q, 3),
@@ -654,8 +654,27 @@ pub fn on_picked(app: &mut DeskApp, picked: PickedFiles) {
 }
 
 fn field_label(ui: &mut Ui, text: &str) -> egui::Response {
+    field_label_h(ui, text, FIELD_H)
+}
+
+/// Etiqueta de un campo con el alto de su fila: el texto queda centrado en ese alto, igual que lo
+/// que va a su derecha (UX-38).
+fn field_label_h(ui: &mut Ui, text: &str, height: f32) -> egui::Response {
     let c = theme::colors(ui);
-    ui.add_sized(vec2(52.0, 22.0), egui::Label::new(RichText::new(text).color(c.text_muted)))
+    ui.add_sized(vec2(52.0, height), egui::Label::new(RichText::new(text).color(c.text_muted)))
+}
+
+/// Alto de una fila de campo sin burbujas.
+const FIELD_H: f32 = 22.0;
+
+/// Alto de una burbuja de destinatario, medido en el cuadro anterior (depende de la densidad: la
+/// X es un icono). Mientras no se ha dibujado ninguna, un valor razonable.
+fn chip_height(ui: &Ui) -> f32 {
+    ui.data(|d| d.get_temp::<f32>(chip_height_id())).unwrap_or(28.0).clamp(FIELD_H, 64.0)
+}
+
+fn chip_height_id() -> egui::Id {
+    egui::Id::unique("compose-chip-height")
 }
 
 /// Una burbuja: si se pidió quitarla (su X) y el rectángulo del nombre (lo que se arrastra; la X
@@ -665,7 +684,7 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Rect) {
     let ok = is_valid(m);
     let mut remove = false;
     let mut name_rect = egui::Rect::NOTHING;
-    egui::Frame::new()
+    let frame = egui::Frame::new()
         .fill(if ok { c.surface_alt } else { iurefficient_ui::theme::colors(ui).danger.gamma_multiply(0.12) })
         .stroke(Stroke::new(1.0, if ok { c.separator } else { c.danger }))
         .corner_radius(10)
@@ -689,6 +708,12 @@ fn chip(ui: &mut Ui, m: &Mailbox) -> (bool, egui::Rect) {
                 }
             });
         });
+    // UX-38: la fila toma este alto para que etiqueta, burbujas y campo compartan línea base.
+    let h = frame.response.rect.height();
+    if h.is_finite() && (chip_height(ui) - h).abs() > 0.25 {
+        ui.data_mut(|d| d.insert_temp(chip_height_id(), h));
+        ui.ctx().request_repaint();
+    }
     (remove, name_rect)
 }
 
@@ -722,8 +747,16 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
     }
     let backspace_on_empty = has_focus && w.input(f).is_empty() && ui.input(|i| i.key_pressed(Key::Backspace));
     let mut text_rect = None;
-    let row = ui.horizontal(|ui| {
-        let lr = field_label(ui, label);
+    // UX-38: todo en la fila mide lo mismo (lo que una burbuja, o un campo si no hay ninguna) y
+    // centra su texto: la etiqueta, las burbujas y lo que se escribe comparten línea base. Antes
+    // el campo quedaba pegado arriba y la etiqueta a media altura.
+    let field_h = ui.spacing().interact_size.y.max(FIELD_H);
+    let row_h = if w.list(f).is_empty() { field_h } else { chip_height(ui).max(field_h) };
+    // Alineado arriba y no al centro: `horizontal` centra en el alto *inicial* de la fila, así que
+    // lo más alto que ese alto se salía hacia arriba y lo demás no.
+    let row_size = vec2(ui.available_width(), row_h);
+    let row = ui.allocate_ui_with_layout(row_size, Layout::left_to_right(Align::Min), |ui| {
+        let lr = field_label_h(ui, label, row_h);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             let mut remove = None;
@@ -752,7 +785,13 @@ fn address_row(ui: &mut Ui, w: &mut ComposeWindow, f: Field, label: &str) {
             let pasted = has_focus && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
             let input = w.input(f);
             let r = ui.add(
-                egui::TextEdit::singleline(input).id(id).hint_text(hint).frame(egui::Frame::NONE).desired_width(width),
+                egui::TextEdit::singleline(input)
+                    .id(id)
+                    .hint_text(hint)
+                    .frame(egui::Frame::NONE)
+                    .desired_width(width)
+                    .min_size(vec2(0.0, row_h))
+                    .align(egui::Align2::LEFT_CENTER),
             );
             let r = r.labelled_by(lr.id);
             text_rect = Some(r.rect);

@@ -310,6 +310,8 @@ impl Session {
                     self.notices.push(Notice::success("Message sent", "Mensaje enviado"));
                     self.counts.clear();
                     self.live.dirty = true;
+                    // UX-39: los destinatarios de lo enviado suben en las sugerencias.
+                    self.recipients.stale = true;
                     // La copia en Enviados y la marca del original van por la cola de `sync`.
                     let accounts: Vec<AccountId> = self.account_ids.values().copied().collect();
                     for a in accounts {
