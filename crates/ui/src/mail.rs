@@ -2103,9 +2103,10 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
     }
 }
 
-/// Cuadros durante los que la lectura lleva la vista al mensaje elegido (lo de arriba puede
-/// cambiar de alto un cuadro después).
-pub(crate) const JUMP_FRAMES: u8 = 3;
+/// Cuadros durante los que la lectura lleva la vista al mensaje elegido. Uno solo: cada cuadro de
+/// más pide otro repintado y la interfaz tarda en asentarse (lo notó
+/// `list_scrolling_over_100k_rows_stays_cheap`); lo de arriba del mensaje va plegado y no cambia.
+pub(crate) const JUMP_FRAMES: u8 = 1;
 
 /// UX-40: deja la parte de arriba de la lectura en `at` (el principio del mensaje elegido), sin
 /// animación.
