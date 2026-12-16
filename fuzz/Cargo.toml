@@ -1,0 +1,111 @@
+# Fuzzing de los analizadores de datos externos (PLAN.md §9). Paquete aparte, fuera del
+# workspace: no entra en el producto ni en la comprobación de pureza.
+#
+# - Reproducir las semillas y los casos que ya fallaron (Rust estable, también en `cargo xtask
+#   fuzz`): `cargo test --manifest-path fuzz/Cargo.toml`.
+# - Fuzzing de verdad (herramienta de desarrollo: Rust nightly y cargo-fuzz, que compila
+#   libFuzzer en C++): `cargo +nightly fuzz run <objetivo> --features fuzz`. Ver `fuzz/README.md`.
+[package]
+name = "iuredesk-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+fuzz = ["dep:libfuzzer-sys"]
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", optional = true }
+chrono-tz = "0.10"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+iuredesk-model = { path = "../crates/model" }
+iuredesk-imap = { path = "../crates/imap" }
+iuredesk-dav = { path = "../crates/dav" }
+iuredesk-sync = { path = "../crates/sync" }
+iuredesk-store = { path = "../crates/store" }
+iuredesk-rules = { path = "../crates/rules" }
+iuredesk-html-view = { path = "../crates/html-view" }
+iuredesk-import = { path = "../crates/import" }
+
+# Paquete propio: no pertenece al workspace de la raíz.
+[workspace]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "imap_response"
+path = "fuzz_targets/imap_response.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ical"
+path = "fuzz_targets/ical.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vcard"
+path = "fuzz_targets/vcard.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "itip"
+path = "fuzz_targets/itip.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mime"
+path = "fuzz_targets/mime.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sieve"
+path = "fuzz_targets/sieve.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "search_query"
+path = "fuzz_targets/search_query.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html"
+path = "fuzz_targets/html.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mbox"
+path = "fuzz_targets/mbox.rs"
+required-features = ["fuzz"]
+test = false
+doc = false
+bench = false
+

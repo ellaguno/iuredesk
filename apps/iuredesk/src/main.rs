@@ -344,7 +344,7 @@ fn main() -> ExitCode {
     let chrome = (!native).then(|| iuredesk_ui::WindowChrome::for_this_os(button_layout().as_deref()));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("IureDesk")
-        .with_app_id("iuredesk")
+        .with_app_id(iuredesk_desktop::launch::window_app_id())
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([880.0, 560.0]);
     if let Some(icon) = window_icon() {

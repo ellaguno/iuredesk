@@ -1,0 +1,43 @@
+Return-Path: <ana@example.com>
+From: =?UTF-8?Q?Ana_L=C3=B3pez?= <ana@example.com>
+To: "Juan" <juan@example.com>, otra@example.org
+Cc: =?ISO-8859-1?B?Sm9z6Q==?= <jose@example.net>
+Reply-To: ana+respuestas@example.com
+Subject: =?UTF-8?B?UHJvcHVlc3RhIGRlIGhvbm9yYXJpb3M=?=
+Date: Tue, 01 Dec 2026 10:00:00 -0600
+Message-ID: <m1@example.com>
+In-Reply-To: <m0@example.com>
+References: <a@x> <m0@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: multipart/alternative; boundary="b2"
+
+--b2
+Content-Type: text/plain; charset=utf-8; format=flowed
+Content-Transfer-Encoding: quoted-printable
+
+Hola Juan,=0A=0Ate env=C3=ADo la propuesta. =
+Saludos.
+
+> Lo que escribiste antes
+--b2
+Content-Type: text/html; charset=utf-8
+
+<p>Hola <b>Juan</b></p><img src="cid:logo@x">
+--b2--
+--b1
+Content-Type: application/pdf; name*=UTF-8''propuesta%20final.pdf
+Content-Disposition: attachment; filename*=UTF-8''propuesta%20final.pdf
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJcfsj6IKMSAwIG9iago8PC9UeXBlL0NhdGFsb2c+PgplbmRvYmoK
+--b1
+Content-Type: message/rfc822
+
+From: x@y.z
+Subject: reenviado
+
+cuerpo
+--b1--

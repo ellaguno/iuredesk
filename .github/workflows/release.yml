@@ -190,6 +190,25 @@ jobs:
           else
             cargo xtask package ${{ matrix.os }} --target ${{ matrix.target }}
           fi
+      # P.6: el .flatpak con el mismo binario del .tar.gz (sin compilar de nuevo ni el SDK: el
+      # runtime de Flathub hace de SDK). La orden `flatpak` solo se usa para empaquetar.
+      - name: Paquete Flatpak
+        if: matrix.os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends flatpak
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//26.08
+          tgz="$(ls dist/iuredesk-*-x86_64-linux.tar.gz | head -n1)"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            cargo xtask flatpak --from "$tgz" --tag "$GITHUB_REF_NAME"
+          else
+            cargo xtask flatpak --from "$tgz"
+          fi
+          # Se instala y se le pregunta la versión, dentro del sandbox.
+          flatpak install --user -y --noninteractive dist/*.flatpak
+          flatpak run --user --command=iuredesk com.iurefficient.IureDesk --version
       # El .msi de verdad: se instala en la máquina, se revisan los archivos, los accesos directos, el
       # protocolo, «Aplicaciones predeterminadas» y la clave de la suite; luego se desinstala y no debe
       # quedar nada.
@@ -427,7 +446,7 @@ jobs:
             exit 0
           fi
           shopt -s nullglob
-          cargo xtask sign dist/*.tar.gz dist/*.deb dist/*.AppImage dist/*.exe dist/*.msi dist/*.dmg
+          cargo xtask sign dist/*.tar.gz dist/*.deb dist/*.AppImage dist/*.flatpak dist/*.exe dist/*.msi dist/*.dmg
       - uses: actions/upload-artifact@v7
         with:
           name: iuredesk-${{ matrix.target }}
@@ -436,6 +455,7 @@ jobs:
             dist/*.tar.gz
             dist/*.deb
             dist/*.AppImage
+            dist/*.flatpak
             dist/*.exe
             dist/*.msi
             dist/*.dmg

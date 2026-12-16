@@ -1,0 +1,3 @@
+# Las semillas son bytes tal cual (IMAP y correo llevan CRLF): sin conversión de fin de línea.
+seeds/** -text
+regressions/** -text

@@ -15,7 +15,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -130,13 +130,10 @@ impl std::fmt::Debug for McpClient {
 impl McpClient {
     /// Lanza el servidor y negocia. Falla si no arranca o no responde a tiempo.
     pub fn spawn(program: &Path, args: &[&str], opts: &McpOptions) -> Result<Self> {
-        let mut cmd = Command::new(program);
-        cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        // Las apps hermanas no deben creerse dentro del AppImage de IureDesk.
-        iuredesk_desktop::launch::clean_env(&mut cmd);
-        for (k, v) in &opts.env {
-            cmd.env(k, v);
-        }
+        // Sin el entorno del AppImage de IureDesk y, en Flatpak, en el anfitrión (P.6).
+        let args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+        let mut cmd = iuredesk_desktop::launch::host_command(program, &args, &opts.env);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

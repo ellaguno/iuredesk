@@ -431,7 +431,7 @@ fn run_packager(config: &Path, target: &str) -> Res {
 }
 
 /// Extensiones de los archivos publicables de `dist/`.
-const ARTIFACTS: &[&str] = &[".tar.gz", ".deb", ".AppImage", ".exe", ".msi", ".dmg", ".sig"];
+const ARTIFACTS: &[&str] = &[".tar.gz", ".deb", ".AppImage", ".flatpak", ".exe", ".msi", ".dmg", ".sig"];
 
 /// `SHA256SUMS` con todos los paquetes de `dist/` (formato de `sha256sum -c`).
 fn write_sums(dist: &Path) -> Res {

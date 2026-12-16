@@ -21,6 +21,12 @@ const KINDS: &[(&str, &str, &str, &str)] = &[
     ("macos-x64.dmg", "macOS", "Intel", "Intel"),
     ("linux-x64.AppImage", "Linux", "AppImage (cualquier distribución)", "AppImage (any distribution)"),
     ("linux-x64.deb", "Linux", "Debian, Ubuntu y derivadas (.deb)", "Debian, Ubuntu and derivatives (.deb)"),
+    (
+        "linux-x64.flatpak",
+        "Linux",
+        "Flatpak (cualquier distribución; flatpak install --user …)",
+        "Flatpak (any distribution; flatpak install --user …)",
+    ),
 ];
 
 /// Un instalador encontrado en la carpeta.

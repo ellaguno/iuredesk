@@ -1,0 +1,21 @@
+BEGIN:VCARD
+VERSION:4.0
+FN:Ana López
+N:López;Ana;;Lic.;
+ORG:Despacho López;Litigio
+TITLE:Socia
+EMAIL;TYPE=work:ana@example.com
+TEL;TYPE=cell;VALUE=uri:tel:+52-55-1234-5678
+ADR;TYPE=work:;;Av. Reforma 1;CDMX;;06600;México
+BDAY:19800214
+NOTE:Primera línea\nSegunda\, con coma
+PHOTO:data:image/png;base64,iVBORw0KGgo=
+UID:urn:uuid:4fbe8971-0bc3-424c-9c26-36c3e1eff6b1
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Equipo
+KIND:group
+MEMBER:urn:uuid:4fbe8971-0bc3-424c-9c26-36c3e1eff6b1
+X-ADDRESSBOOKSERVER-KIND:group
+END:VCARD

@@ -1,0 +1,1 @@
+de:ana@example.com para:"Juan Pérez" asunto:"plan anual" tiene:adjunto antes:2026-12-31 después:2026-01-01 en:Enviados es:no-leído informe -spam

@@ -34,6 +34,7 @@
     clippy::unreachable
 )]
 
+mod flatpak;
 mod icons;
 mod msi;
 mod package;
@@ -78,6 +79,10 @@ fn main() -> ExitCode {
         // R4.3: página de descargas del release (GitHub Pages).
         "site" => site::site(std::env::args().skip(2).collect()),
         "sweep" => sweep::sweep(std::env::args().skip(2).collect()),
+        // PLAN.md §9: fuzzing de los analizadores (`fuzz/README.md`).
+        "fuzz" => fuzz(std::env::args().skip(2).collect()),
+        // P.6: paquete Flatpak (`xtask/src/flatpak.rs`).
+        "flatpak" => flatpak::flatpak(std::env::args().skip(2).collect()),
         other => Err(format!("tarea desconocida: {other}")),
     };
     match r {
@@ -125,7 +130,65 @@ fn ci_steps() -> Res {
     purity_all()?;
     licenses(&m)?;
     notices_file(&root().join("target/THIRD-PARTY-NOTICES.txt"))?;
-    assets()
+    assets()?;
+    fuzz(Vec::new())
+}
+
+/// Objetivos de `fuzz/` (los mismos que `iuredesk_fuzz::TARGETS`).
+const FUZZ_TARGETS: [&str; 9] =
+    ["imap_response", "ical", "vcard", "itip", "mime", "sieve", "search_query", "html", "mbox"];
+
+/// `cargo xtask fuzz`: reproduce las semillas y los casos que ya fallaron, en Rust estable (va en
+/// `ci`). `cargo xtask fuzz --run SEGUNDOS [objetivo…]`: fuzzing de verdad con libFuzzer, ese
+/// tiempo por objetivo (herramienta de desarrollo: Rust nightly y cargo-fuzz).
+fn fuzz(args: Vec<String>) -> Res {
+    let manifest = root().join("fuzz/Cargo.toml");
+    let manifest = manifest.to_str().ok_or("ruta no UTF-8")?;
+    let target_dir = root().join("target/fuzz");
+    let target_dir = target_dir.to_str().ok_or("ruta no UTF-8")?;
+    let Some(pos) = args.iter().position(|a| a == "--run") else {
+        return cargo(&["test", "--manifest-path", manifest, "--target-dir", target_dir, "-q"]);
+    };
+    let secs: u64 = args
+        .get(pos.saturating_add(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or("uso: cargo xtask fuzz --run SEGUNDOS [objetivo…]")?;
+    let chosen: Vec<&str> = args.iter().skip(pos.saturating_add(2)).map(String::as_str).collect();
+    for t in &chosen {
+        if !FUZZ_TARGETS.contains(t) {
+            return Err(format!("objetivo desconocido: {t} (hay: {})", FUZZ_TARGETS.join(", ")));
+        }
+    }
+    let targets: Vec<&str> = if chosen.is_empty() { FUZZ_TARGETS.to_vec() } else { chosen };
+    let max_time = format!("-max_total_time={secs}");
+    for t in targets {
+        let seeds = format!("seeds/{t}");
+        let corpus = format!("corpus/{t}");
+        std::fs::create_dir_all(root().join("fuzz").join(&corpus)).map_err(|e| e.to_string())?;
+        let args = [
+            "+nightly",
+            "fuzz",
+            "run",
+            t,
+            "--features",
+            "fuzz",
+            &corpus,
+            &seeds,
+            "--",
+            &max_time,
+            "-rss_limit_mb=2048",
+        ];
+        println!("$ cargo {}", args.join(" "));
+        let status = Command::new("cargo").args(args).current_dir(root().join("fuzz")).status().map_err(|e| {
+            format!("no se pudo correr cargo-fuzz ({e}); instala `rustup toolchain install nightly` y `cargo install cargo-fuzz`")
+        })?;
+        if !status.success() {
+            return Err(format!(
+                "el objetivo {t} encontró un fallo: está en fuzz/artifacts/{t}/ (cópialo a fuzz/regressions/{t}/ al corregirlo)"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Bancos de rendimiento (R2.1, ver `docs/rendimiento.md`), siempre en release:

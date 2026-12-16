@@ -65,7 +65,13 @@ fn exec_quote(s: &str) -> String {
 
 /// Entrada XDG Autostart.
 pub fn desktop_entry(program: &Path, minimized: bool) -> String {
-    let mut exec = exec_quote(&program.to_string_lossy());
+    // P.6: dentro de Flatpak el binario vive en `/app/bin`, que solo existe en el sandbox: la
+    // sesión lo arranca con `flatpak run`.
+    let mut exec = if program.starts_with("/app/bin") {
+        format!("flatpak run {}", crate::launch::APP_ID)
+    } else {
+        exec_quote(&program.to_string_lossy())
+    };
     if minimized {
         exec.push(' ');
         exec.push_str(MINIMIZED_ARG);
@@ -174,6 +180,10 @@ fn write_file(path: &Path, content: Option<&str>) -> Result<(), DesktopError> {
 pub fn file_path() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         dirs::home_dir().map(|h| h.join("Library/LaunchAgents").join(format!("{APP_ID}.plist")))
+    } else if crate::launch::in_flatpak() {
+        // En Flatpak `XDG_CONFIG_HOME` es la del sandbox; la sesión lee la de la carpeta personal
+        // (permiso `xdg-config/autostart`).
+        dirs::home_dir().map(|h| h.join(".config/autostart").join(DESKTOP_FILE))
     } else if cfg!(unix) {
         dirs::config_dir().map(|c| c.join("autostart").join(DESKTOP_FILE))
     } else {
@@ -335,6 +345,8 @@ mod tests {
         assert!(e.contains("Exec=\"/opt/Iure Desk/iuredesk\" --minimized\n"), "{e}");
         assert!(e.starts_with("[Desktop Entry]\nType=Application\n"));
         let e = desktop_entry(Path::new("/x/$HOME`a\"b\\c%d"), false);
+        let f = desktop_entry(Path::new("/app/bin/iuredesk"), true);
+        assert!(f.contains("Exec=flatpak run com.iurefficient.IureDesk --minimized\n"), "{f}");
         assert!(e.contains("Exec=\"/x/\\$HOME\\`a\\\"b\\\\c%%d\"\n"), "{e}");
         assert!(!e.contains(MINIMIZED_ARG));
     }

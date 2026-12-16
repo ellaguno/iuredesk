@@ -515,7 +515,8 @@ fn locate(app: SisterApp) -> Option<PathBuf> {
         }
         candidates.push(PathBuf::from("/opt").join(b.product).join(b.linux));
     }
-    candidates.into_iter().find(|p| p.exists())
+    // En Flatpak, `/usr` del anfitrión se mira en `/run/host/usr` (P.6).
+    candidates.into_iter().find(|p| iuredesk_desktop::launch::host_exists(p))
 }
 
 /// Socket de control de IureVoz: `$XDG_RUNTIME_DIR/iurevoz.sock` (o el temporal del usuario).

@@ -323,7 +323,7 @@ pub fn show_all(app: &mut DeskApp, ctx: &Context) {
             // borrador).
             let builder = egui::ViewportBuilder::default()
                 .with_title(format!("{} — IureDesk", w.title()))
-                .with_app_id("iuredesk")
+                .with_app_id(iuredesk_desktop::launch::window_app_id())
                 .with_inner_size([1000.0, 760.0])
                 .with_min_inner_size([520.0, 420.0])
                 .with_maximized(true)

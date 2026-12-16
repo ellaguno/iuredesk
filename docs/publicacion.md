@@ -232,6 +232,24 @@ Una de dos:
   sirven en la CI alojada.
 Sin firma, SmartScreen avisará al instalar.
 
+## Flatpak (P.6)
+`cargo xtask flatpak [--from <carpeta|.tar.gz>] [--tag vX.Y.Z]` arma
+`dist/IureDesk_<versión>-linux-x64.flatpak` con el mismo binario del `.tar.gz` (runtime
+`org.freedesktop.Platform//26.08`, que hace también de SDK: no se compila nada adentro). Necesita la
+orden `flatpak` y ese runtime instalado. `release.yml` lo arma en el job de Linux, lo instala, le
+pregunta la versión dentro del sandbox, lo firma y lo sube. El usuario lo instala con:
+
+```bash
+flatpak install --user IureDesk_<versión>-linux-x64.flatpak
+```
+
+Permisos y por qué: ver `xtask/src/flatpak.rs`. Dentro del sandbox:
+- las apps hermanas se buscan también en el `/usr` del anfitrión (`/run/host/usr`) y en `/opt`, y se
+  lanzan en el anfitrión con `flatpak-spawn --host` (incluidos sus servidores MCP);
+- el arranque con la sesión escribe `~/.config/autostart` con `flatpak run com.iurefficient.IureDesk`;
+- los datos de IureDesk viven en `~/.var/app/com.iurefficient.IureDesk/` (no se comparten con una
+  instalación `.deb`/AppImage).
+
 ## Página de descargas (R4.3)
 `cargo xtask site dist --tag vX.Y.Z` escribe `dist/site/index.html` (o `--out <carpeta>`): una página
 estática, sin JavaScript, con el instalador de cada sistema, su SHA-256, su firma minisign, las notas
@@ -244,6 +262,9 @@ dominio propio se configura en la misma pantalla de Pages.
 - macOS: hacer la prueba manual de los Apple Events (ver «Integración con el escritorio»).
 - Probar los instaladores de Windows y macOS en equipos reales (avisos, «Aplicaciones
   predeterminadas», desinstalación).
-- Flatpak; binario universal de macOS.
+- Binario universal de macOS.
+- Flatpak: que `iurefficient-connect` lea `~/.config` del anfitrión (la cuenta de Iurefficient de la
+  suite, las unidades de IureDav); dentro del sandbox `XDG_CONFIG_HOME` es la de la app. Publicarlo
+  en Flathub (manifiesto que compile desde el código, con las fuentes de cargo).
 - Autoactualización dentro de la app vía el módulo `releases` de connect (hoy la actualiza iureapps).
 - `.rpm` (cargo-packager no lo genera; haría falta otra herramienta).

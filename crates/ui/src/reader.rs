@@ -111,7 +111,7 @@ fn show_one(app: &mut DeskApp, ctx: &Context, id: u64) {
         .unwrap_or_default();
     let builder = ViewportBuilder::default()
         .with_title(format!("{title} — IureDesk"))
-        .with_app_id("iuredesk")
+        .with_app_id(iuredesk_desktop::launch::window_app_id())
         .with_inner_size(init)
         .with_min_inner_size([420.0, 320.0])
         .with_resizable(true);

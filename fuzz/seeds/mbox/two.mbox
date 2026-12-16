@@ -1,0 +1,14 @@
+From ana@example.com Tue Dec  1 10:00:00 2026
+From: Ana <ana@example.com>
+Subject: uno
+
+>From aqui escapado
+cuerpo uno
+
+From MAILER-DAEMON Wed Dec  2 11:00:00 2026
+From: Juan <juan@example.com>
+Subject: dos
+Content-Length: 12
+
+cuerpo dos
+
