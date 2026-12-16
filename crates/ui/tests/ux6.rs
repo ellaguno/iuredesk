@@ -306,4 +306,19 @@ fn transcript_note_gets_minutes_from_iurefficient() {
     assert!(m.body.contains("[Abrir en Iurefficient](https://"));
     assert!(m.body.contains("**Asistentes:** Ana, Luis"));
     assert!(!s.iure_minutes_busy(id));
+    assert!(m.body.contains("[Convertir compromisos en tareas](iuredesk://iure-commitments/d-minuta)"));
+    // Los compromisos de la minuta como tareas: sin proyecto en la minuta hay que elegir uno.
+    h.get_by_label_contains("Minuta (Iurefficient) — Junta").click();
+    settle(&mut h);
+    h.get_by_label("Compromisos a tareas").click();
+    settle(&mut h);
+    assert!(h.query_by_label_contains("Para Ana").is_some(), "a quién le toca");
+    h.get_by_label("Las tareas van en un proyecto").click();
+    h.event(egui::Event::Text("altamira".into()));
+    h.run_steps(3);
+    h.get_by_label_contains("Proyecto · 241/2026").click();
+    h.run_steps(2);
+    h.get_by_label("Crear tareas (2)").click();
+    settle(&mut h);
+    assert!(h.query_all_by_label_contains("2 tareas creadas en Iurefficient").next().is_some(), "el aviso");
 }

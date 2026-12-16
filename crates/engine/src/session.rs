@@ -37,7 +37,9 @@ pub use accounts::{ConnectionTest, kind_label, servers_editable, validate_accoun
 pub use cal::{CalState, PimBackend, occurrence_start};
 pub use contacts::{contact_display_name, contact_is_empty};
 pub use invites::{InviteDelivery, InviteSummary};
-pub use iure::{IURE_CALENDAR_PATH, IURE_TASKS_PATH, IurePanel, IureSetup, LeadSuggestions, LoginState};
+pub use iure::{
+    CommitmentsState, IURE_CALENDAR_PATH, IURE_TASKS_PATH, IurePanel, IureSetup, LeadSuggestions, LoginState,
+};
 pub use iuredesk_pim_sync::CalendarCaps;
 pub use live::{AccountSync, SyncStatus};
 pub use mailops::AccountRow;

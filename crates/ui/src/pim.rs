@@ -767,6 +767,7 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
     let can_upload = app.session.iure_can_write();
     let mut upload: Option<NoteId> = None;
     let mut minutes: Option<NoteId> = None;
+    let mut commitments: Option<String> = None;
     split::center(ui, PaneKind::Detail, |ui| {
         let c = theme::colors(ui);
         let Some(edit) = app.pim.note_edit.as_mut() else {
@@ -800,6 +801,14 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
                     .clicked()
                 {
                     upload = Some(edit.id);
+                }
+                // La minuta de Iurefficient: sus compromisos como tareas.
+                if can_upload
+                    && let Some(doc) = iuredesk_engine::iure::commitments_doc_in(&edit.body)
+                    && icons::icon_button(ui, Icon::Check, pick("Commitments to tasks", "Compromisos a tareas"), true)
+                        .clicked()
+                {
+                    commitments = Some(doc);
                 }
                 // La minuta de una transcripción con el motor de Iurefficient.
                 if can_upload && edit.body.contains(iuredesk_engine::transcript::PLAY_LINK) {
@@ -1111,6 +1120,10 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
         flush_note(app);
         app.iure.dialog = Some(crate::iure::Dialog::Note { note, query: String::new(), picked: None });
     }
+    if let Some(doc) = commitments {
+        flush_note(app);
+        crate::iure::open_commitments(app, &doc);
+    }
     if let Some(note) = minutes {
         flush_note(app);
         app.iure.dialog = Some(crate::iure::Dialog::Minutes { note, query: String::new(), picked: None });
@@ -1137,6 +1150,9 @@ pub(crate) fn follow_note_link(app: &mut DeskApp, ctx: &egui::Context, link: &st
                     app.notice(n);
                 }
             }
+        } else if let Some(doc) = iuredesk_engine::iure::commitments_doc(link) {
+            // La minuta de Iurefficient: sus compromisos como tareas.
+            crate::iure::open_commitments(app, &doc);
         } else if lower.starts_with("iuredesk:") {
             // UX-31: la cita de la reunión (`iuredesk://event/<UID>`) y demás enlaces propios.
             crate::opened::handle(app, ctx, &[link.to_string()]);

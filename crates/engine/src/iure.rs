@@ -21,6 +21,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use iuredesk_store::EmailLink;
+/// Un compromiso detectado en una minuta (lo que la interfaz edita antes de crear la tarea).
+pub use iurefficient_connect::api::Commitment;
 use iurefficient_connect::api::{self, CrmKind, UploadOptions};
 use iurefficient_connect::pim;
 use iurefficient_connect::rest::{ApiError, Session};
@@ -1078,6 +1080,8 @@ const MINUTES_TEXT_TRIES: usize = 20;
 const MINUTES_COMPOSE_TRIES: usize = 600;
 /// Tamaño máximo de la minuta que se descarga para mostrarla como nota.
 const MAX_MINUTES_BYTES: usize = 4 * 1024 * 1024;
+/// Compromisos como mucho por minuta.
+const MAX_COMMITMENTS: usize = 100;
 /// Texto máximo de la transcripción que se sube (unas 10 h de reunión).
 pub const MAX_TRANSCRIPT_UPLOAD: usize = 2_000_000;
 
@@ -1092,6 +1096,69 @@ pub struct MinutesDoc {
     pub link: Option<String>,
     /// Nombre del archivo en la instancia.
     pub file_name: String,
+    /// Id del documento en la instancia (para sus compromisos).
+    pub document_id: Option<String>,
+}
+
+/// Enlace de la nota de la minuta que abre sus compromisos (`iuredesk://iure-commitments/<id>`).
+pub const COMMITMENTS_LINK: &str = "iuredesk://iure-commitments/";
+
+/// ¿Es un id de documento que se puede poner en una ruta de la API? (viene de una nota: hostil).
+pub fn valid_doc_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// El id del documento de un enlace de compromisos, si es válido.
+pub fn commitments_doc(link: &str) -> Option<String> {
+    let id = link.trim().strip_prefix(COMMITMENTS_LINK)?.trim_end_matches('/');
+    valid_doc_id(id).then(|| id.to_string())
+}
+
+/// El primer enlace de compromisos de una nota (la de la minuta).
+pub fn commitments_doc_in(md: &str) -> Option<String> {
+    let start = md.find(COMMITMENTS_LINK)?;
+    let rest = md.get(start..)?;
+    let end = rest.find([')', ' ', '\n']).unwrap_or(rest.len());
+    commitments_doc(rest.get(..end)?)
+}
+
+/// Compromisos que la instancia detectó en una minuta y el proyecto de la minuta, si lo tiene.
+pub async fn commitments(sess: &Session, doc_id: &str) -> Result<(Vec<api::Commitment>, Option<String>), IureError> {
+    if !valid_doc_id(doc_id) {
+        return Err(IureError::Server(Text::new("Unknown document.", "Documento desconocido.")));
+    }
+    let (mut list, case) = call(api::commitments(sess, doc_id)).await?;
+    list.truncate(MAX_COMMITMENTS);
+    let list = list
+        .into_iter()
+        .map(|c| api::Commitment {
+            title: clip(&c.title, 300),
+            description: c.description.map(|d| clip(&d, 2_000)),
+            assignee_name: c.assignee_name.map(|n| clip(&n, 120)),
+            assigned_to_id: c.assigned_to_id.map(|n| clip(&n, 80)),
+            due_date: c.due_date.map(|d| clip(&d, 30)),
+            due_hint: c.due_hint.map(|d| clip(&d, 120)),
+        })
+        .collect();
+    Ok((list, case.map(|c| clip(&c, 80))))
+}
+
+/// Convierte compromisos en tareas del proyecto `case_id`. Devuelve cuántas se crearon.
+pub async fn apply_commitments(
+    sess: &Session,
+    doc_id: &str,
+    items: Vec<api::Commitment>,
+    case_id: Option<String>,
+) -> Result<u64, IureError> {
+    if !valid_doc_id(doc_id) {
+        return Err(IureError::Server(Text::new("Unknown document.", "Documento desconocido.")));
+    }
+    let items: Vec<api::Commitment> =
+        items.into_iter().filter(|c| !c.title.trim().is_empty()).take(MAX_COMMITMENTS).collect();
+    if items.is_empty() {
+        return Ok(0);
+    }
+    call(api::apply_commitments(sess, doc_id, &items, case_id.as_deref())).await
 }
 
 /// El formato de minuta que se usa: el sugerido que sea minuta o acta, si no cualquier minuta o
@@ -1227,7 +1294,13 @@ pub async fn compose_minutes(
     let base = sess.account().web_url();
     let link = st.link.as_deref().and_then(|l| absolute_link(&base, l));
     let Some(doc_id) = st.document_id else {
-        return Ok(MinutesDoc { blueprint: clip(&bp.name, 120), content: None, link, file_name: String::new() });
+        return Ok(MinutesDoc {
+            blueprint: clip(&bp.name, 120),
+            content: None,
+            link,
+            file_name: String::new(),
+            document_id: None,
+        });
     };
     let info = call(api::document(sess, &doc_id)).await?;
     let file_name = clip(&info.file_name, 200);
@@ -1237,7 +1310,8 @@ pub async fn compose_minutes(
         || lower.ends_with(".txt")
         || matches!(info.mime_type.as_deref(), Some("text/markdown" | "text/plain"));
     let content = if textual { Some(download_text(sess, &doc_id).await?) } else { None };
-    Ok(MinutesDoc { blueprint: clip(&bp.name, 120), content, link, file_name })
+    let document_id = valid_doc_id(&doc_id).then_some(doc_id);
+    Ok(MinutesDoc { blueprint: clip(&bp.name, 120), content, link, file_name, document_id })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1458,7 +1532,27 @@ pub mod sample {
             )),
             link: Some("https://demo.iurefficient.com/documents/d-minuta".into()),
             file_name: "minuta.md".into(),
+            document_id: Some("d-minuta".into()),
         }
+    }
+
+    /// Compromisos de ejemplo de una minuta (sin proyecto: hay que elegirlo).
+    pub fn commitments() -> (Vec<api::Commitment>, Option<String>) {
+        let c = |title: &str, who: Option<&str>, due: Option<&str>| api::Commitment {
+            title: title.into(),
+            description: None,
+            assignee_name: who.map(str::to_string),
+            assigned_to_id: None,
+            due_date: due.map(str::to_string),
+            due_hint: None,
+        };
+        (
+            vec![
+                c("Enviar la propuesta revisada", Some("Ana"), Some("2026-10-24")),
+                c("Revisar la cláusula 4 del contrato", Some("Luis"), None),
+            ],
+            None,
+        )
     }
 }
 
@@ -1488,6 +1582,22 @@ mod tests {
         let v = vec![bp("Escrito", "x", false), bp("Resumen", "summary", true)];
         assert_eq!(pick_minutes_blueprint(&v).map(|b| b.id.as_str()), Some("Resumen"));
         assert!(pick_minutes_blueprint(&[bp("Escrito", "x", false)]).is_none());
+    }
+
+    /// El id del documento sale de una nota (hostil): solo ids que caben en una ruta.
+    #[test]
+    fn commitments_link_only_takes_safe_ids() {
+        assert_eq!(commitments_doc("iuredesk://iure-commitments/d-12_ab").as_deref(), Some("d-12_ab"));
+        assert_eq!(commitments_doc("iuredesk://iure-commitments/d-12/").as_deref(), Some("d-12"));
+        assert_eq!(commitments_doc("iuredesk://iure-commitments/../../api/x"), None);
+        assert_eq!(commitments_doc("iuredesk://iure-commitments/a?b=1"), None);
+        assert_eq!(commitments_doc("iuredesk://iure-commitments/"), None);
+        assert_eq!(commitments_doc(&format!("{COMMITMENTS_LINK}{}", "a".repeat(81))), None);
+        assert_eq!(commitments_doc("https://x/d-1"), None);
+        let note =
+            "**Grabación:** `/a.wav`\n\n[Abrir](https://x) · [Convertir](iuredesk://iure-commitments/d-9)\n\n# Minuta";
+        assert_eq!(commitments_doc_in(note).as_deref(), Some("d-9"));
+        assert_eq!(commitments_doc_in("sin enlace"), None);
     }
 
     /// Solo enlaces propios de la instancia o `https://`.

@@ -190,6 +190,16 @@ enum Msg {
     Plain(Result<Text, IureError>),
     /// UX-32: cómo llama la instancia a los casos («proyecto», «expediente»…).
     Terms(Result<(String, String), IureError>),
+    /// Compromisos de una minuta.
+    Commitments {
+        doc: String,
+        result: Result<(Vec<iurefficient_connect::api::Commitment>, Option<String>), IureError>,
+    },
+    /// Tareas creadas con los compromisos.
+    CommitmentsApplied {
+        doc: String,
+        result: Result<u64, IureError>,
+    },
     /// La minuta de una transcripción, redactada por la instancia.
     Minutes {
         note: iuredesk_model::NoteId,
@@ -244,6 +254,23 @@ pub(crate) struct Iure {
     terms: Option<(String, String)>,
     /// Notas de transcripción cuya minuta está redactando la instancia.
     minutes_busy: HashSet<iuredesk_model::NoteId>,
+    /// Compromisos de la minuta que se están revisando (id del documento, estado).
+    commitments: Option<(String, CommitmentsState)>,
+}
+
+/// Los compromisos de una minuta, para convertirlos en tareas.
+#[derive(Clone, Debug)]
+pub enum CommitmentsState {
+    Loading,
+    /// Lo que detectó la instancia y el proyecto de la minuta (sin él hay que elegir uno).
+    Ready {
+        items: Vec<iurefficient_connect::api::Commitment>,
+        case_id: Option<String>,
+    },
+    Failed(Text),
+    Applying,
+    /// Tareas creadas.
+    Applied(u64),
 }
 
 /// F7.1: ritmo de la consulta previa de contexto (sin red; probado aparte).
@@ -323,6 +350,7 @@ impl Default for Iure {
             task_refs: None,
             terms: None,
             minutes_busy: HashSet::new(),
+            commitments: None,
         }
     }
 }
@@ -646,6 +674,80 @@ impl Session {
         Ok(())
     }
 
+    /// Pide a la instancia los compromisos de la minuta `doc` (se ven en el diálogo de
+    /// compromisos con [`Session::iure_commitments`]).
+    pub fn iure_load_commitments(&mut self, doc: &str) -> Result<(), Text> {
+        if !iure::valid_doc_id(doc) {
+            return Err(Text::new("Unknown document.", "Documento desconocido."));
+        }
+        let doc = doc.to_string();
+        match self.iure.backend.clone() {
+            Backend::Sample => {
+                self.iure.commitments = Some((doc.clone(), CommitmentsState::Loading));
+                self.iure_spawn(async move { Msg::Commitments { doc, result: Ok(iure::sample::commitments()) } });
+            }
+            Backend::Live(s) => {
+                self.iure.commitments = Some((doc.clone(), CommitmentsState::Loading));
+                self.iure_spawn(async move {
+                    let result = iure::commitments(&s, &doc).await;
+                    Msg::Commitments { doc, result }
+                });
+            }
+            Backend::None => return Err(self.iure.status.label()),
+        }
+        Ok(())
+    }
+
+    /// Los compromisos que se revisan, si hay.
+    pub fn iure_commitments(&self) -> Option<(&str, &CommitmentsState)> {
+        self.iure.commitments.as_ref().map(|(d, s)| (d.as_str(), s))
+    }
+
+    /// Cierra la revisión de compromisos.
+    pub fn iure_close_commitments(&mut self) {
+        self.iure.commitments = None;
+    }
+
+    /// Crea en el proyecto `case_id` una tarea por compromiso elegido.
+    pub fn iure_apply_commitments(
+        &mut self,
+        doc: &str,
+        items: Vec<iurefficient_connect::api::Commitment>,
+        case_id: Option<String>,
+    ) -> Result<(), Text> {
+        if !iure::valid_doc_id(doc) {
+            return Err(Text::new("Unknown document.", "Documento desconocido."));
+        }
+        let items: Vec<_> = items.into_iter().filter(|c| !c.title.trim().is_empty()).collect();
+        if items.is_empty() {
+            return Err(Text::new("Choose at least one commitment.", "Elige al menos un compromiso."));
+        }
+        if case_id.as_deref().is_none_or(|c| c.trim().is_empty()) {
+            let (one, _) = self.case_terms();
+            return Err(Text::new(
+                format!("Tasks go in a {}: choose one.", one.to_lowercase()),
+                format!("Las tareas van en un {}: elige uno.", one.to_lowercase()),
+            ));
+        }
+        let doc = doc.to_string();
+        match self.iure.backend.clone() {
+            Backend::Sample => {
+                let n = items.len() as u64;
+                self.iure.commitments = Some((doc.clone(), CommitmentsState::Applying));
+                self.iure_spawn(async move { Msg::CommitmentsApplied { doc, result: Ok(n) } });
+            }
+            Backend::Live(s) => {
+                self.iure.commitments = Some((doc.clone(), CommitmentsState::Applying));
+                self.iure_spawn(async move {
+                    let result = iure::apply_commitments(&s, &doc, items, case_id).await;
+                    Msg::CommitmentsApplied { doc, result }
+                });
+            }
+            Backend::None => return Err(self.iure.status.label()),
+        }
+        Ok(())
+    }
+
     /// ¿La instancia está redactando la minuta de esta nota?
     pub fn iure_minutes_busy(&self, id: iuredesk_model::NoteId) -> bool {
         self.iure.minutes_busy.contains(&id)
@@ -657,8 +759,19 @@ impl Session {
         if let Some(h) = &job.header {
             parts.push(h.clone());
         }
+        let mut links = Vec::new();
         if let Some(l) = &doc.link {
-            parts.push(format!("[{}]({l})", crate::lang::pick("Open in Iurefficient", "Abrir en Iurefficient")));
+            links.push(format!("[{}]({l})", crate::lang::pick("Open in Iurefficient", "Abrir en Iurefficient")));
+        }
+        if let Some(d) = doc.document_id.as_deref().filter(|d| iure::valid_doc_id(d)) {
+            links.push(format!(
+                "[{}]({}{d})",
+                crate::lang::pick("Turn commitments into tasks", "Convertir compromisos en tareas"),
+                iure::COMMITMENTS_LINK
+            ));
+        }
+        if !links.is_empty() {
+            parts.push(links.join(" · "));
         }
         match doc.content.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
             Some(c) => parts.push(c.to_string()),
@@ -1578,6 +1691,46 @@ impl Session {
                     self.data_gen = self.data_gen.wrapping_add(1);
                 }
             }
+            Msg::Commitments { doc, result } => {
+                if self.iure.commitments.as_ref().is_some_and(|(d, _)| *d == doc) {
+                    let st = match result {
+                        Ok((items, case_id)) => {
+                            self.iure_on_success();
+                            CommitmentsState::Ready { items, case_id }
+                        }
+                        Err(e) => {
+                            self.iure_on_error(&e);
+                            CommitmentsState::Failed(e.text())
+                        }
+                    };
+                    self.iure.commitments = Some((doc, st));
+                }
+            }
+            Msg::CommitmentsApplied { doc, result } => match result {
+                Ok(n) => {
+                    self.iure_on_success();
+                    if self.iure.commitments.as_ref().is_some_and(|(d, _)| *d == doc) {
+                        self.iure.commitments = Some((doc, CommitmentsState::Applied(n)));
+                    }
+                    // Las tareas nuevas llegan con la agenda.
+                    self.iure.agenda_next = Some(Instant::now());
+                    self.notices.push(Notice::success(
+                        format!("{n} tasks created in Iurefficient from the minutes."),
+                        format!("{n} tareas creadas en Iurefficient con la minuta."),
+                    ));
+                }
+                Err(e) => {
+                    self.iure_on_error(&e);
+                    let t = e.text();
+                    if self.iure.commitments.as_ref().is_some_and(|(d, _)| *d == doc) {
+                        self.iure.commitments = Some((doc, CommitmentsState::Failed(t.clone())));
+                    }
+                    self.notices.push(Notice::error(Text::new(
+                        format!("No tasks were created: {}", t.en),
+                        format!("No se crearon las tareas: {}", t.es),
+                    )));
+                }
+            },
             Msg::Minutes { note, job, result } => {
                 self.iure.minutes_busy.remove(&note);
                 match result {

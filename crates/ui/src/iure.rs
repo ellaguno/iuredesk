@@ -6,9 +6,9 @@
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use egui::{Context, RichText, Stroke, Ui, vec2};
 use iuredesk_engine::iure::{
-    DealCard, IureStatus, LeadForm, LinkOptions, LinkTarget, PersonKind, TargetKind, TaskForm, TicketForm,
+    Commitment, DealCard, IureStatus, LeadForm, LinkOptions, LinkTarget, PersonKind, TargetKind, TaskForm, TicketForm,
 };
-use iuredesk_engine::{IurePanel, LeadSuggestions, Notice};
+use iuredesk_engine::{CommitmentsState, IurePanel, LeadSuggestions, Notice};
 use iuredesk_model::MessageId;
 use iurefficient_ui::{BadgeKind, Banner, Icon, Severity, avatar, badge, pick, section_label, theme};
 
@@ -48,6 +48,35 @@ pub enum Dialog {
         query: String,
         picked: Option<LinkTarget>,
     },
+    /// Los compromisos de una minuta de Iurefficient, para convertirlos en tareas.
+    Commitments {
+        /// Id del documento de la minuta en la instancia.
+        doc: String,
+        /// Lo que se edita (se llena al llegar los compromisos).
+        rows: Option<Vec<CommitRow>>,
+        /// Proyecto elegido si la minuta no tiene.
+        query: String,
+        picked: Option<LinkTarget>,
+    },
+}
+
+/// Un compromiso en el diálogo: se incluye o no, y su fecha como texto.
+#[derive(Clone, Debug)]
+pub struct CommitRow {
+    include: bool,
+    item: Commitment,
+    due_text: String,
+}
+
+/// Abre los compromisos de la minuta `doc` (desde su nota).
+pub fn open_commitments(app: &mut DeskApp, doc: &str) {
+    match app.session.iure_load_commitments(doc) {
+        Ok(()) => {
+            app.iure.dialog =
+                Some(Dialog::Commitments { doc: doc.to_string(), rows: None, query: String::new(), picked: None })
+        }
+        Err(e) => app.notice(Notice::error(e)),
+    }
 }
 
 /// Estado de la interfaz de Iurefficient.
@@ -409,6 +438,7 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
         Dialog::Task { .. } => pick("Create task", "Crear tarea"),
         Dialog::Note { .. } => pick("Upload to Iurefficient", "Subir a Iurefficient"),
         Dialog::Minutes { .. } => pick("Minutes with Iurefficient", "Minuta con Iurefficient"),
+        Dialog::Commitments { .. } => pick("Commitments to tasks", "Compromisos a tareas"),
     };
     egui::Window::new(title)
         .id(egui::Id::unique("iure-dialog"))
@@ -705,6 +735,171 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                         }
                     });
                 }
+                Dialog::Commitments { doc, rows, query, picked } => {
+                    let (one, _) = app.session.case_terms();
+                    let state = app.session.iure_commitments().filter(|(d, _)| *d == doc.as_str()).map(|(_, s)| s.clone());
+                    match state {
+                        None | Some(CommitmentsState::Loading) => {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new());
+                                ui.label(pick("Reading the minutes…", "Leyendo la minuta…"));
+                            });
+                        }
+                        Some(CommitmentsState::Failed(t)) => {
+                            ui.label(RichText::new(t.get()).color(c.danger));
+                            if ui.button(pick("Close", "Cerrar")).clicked() {
+                                close = true;
+                            }
+                        }
+                        Some(CommitmentsState::Applying) => {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Spinner::new());
+                                ui.label(pick("Creating the tasks…", "Creando las tareas…"));
+                            });
+                        }
+                        Some(CommitmentsState::Applied(n)) => {
+                            ui.label(RichText::new(format!(
+                                "{n} {}",
+                                pick("tasks created in Iurefficient.", "tareas creadas en Iurefficient.")
+                            )).color(c.text));
+                            if ui.button(pick("Close", "Cerrar")).clicked() {
+                                close = true;
+                            }
+                        }
+                        Some(CommitmentsState::Ready { items, case_id }) => {
+                            let rows = rows.get_or_insert_with(|| {
+                                items
+                                    .iter()
+                                    .map(|i| CommitRow {
+                                        include: true,
+                                        due_text: i.due_date.as_deref().and_then(|d| d.get(..10)).unwrap_or("").to_string(),
+                                        item: i.clone(),
+                                    })
+                                    .collect()
+                            });
+                            if rows.is_empty() {
+                                ui.label(pick(
+                                    "Iurefficient found no commitments in these minutes.",
+                                    "Iurefficient no encontró compromisos en esta minuta.",
+                                ));
+                                if ui.button(pick("Close", "Cerrar")).clicked() {
+                                    close = true;
+                                }
+                            } else {
+                                ui.label(RichText::new(pick(
+                                    "Commitments found in the minutes. Check the ones to turn into tasks and fix the title or date if needed.",
+                                    "Compromisos encontrados en la minuta. Marca los que se vuelven tareas y corrige el título o la fecha si hace falta.",
+                                )).color(c.text));
+                                let mut bad_date = false;
+                                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                    for (i, r) in rows.iter_mut().enumerate() {
+                                        ui.push_id(i, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.checkbox(&mut r.include, "")
+                                                    .on_hover_text(pick("Create this task", "Crear esta tarea"));
+                                                ui.add_enabled(
+                                                    r.include,
+                                                    egui::TextEdit::singleline(&mut r.item.title)
+                                                        .desired_width(260.0)
+                                                        .hint_text(pick("Task title", "Título de la tarea")),
+                                                );
+                                                ui.add_enabled(
+                                                    r.include,
+                                                    egui::TextEdit::singleline(&mut r.due_text)
+                                                        .desired_width(96.0)
+                                                        .hint_text(pick("YYYY-MM-DD", "AAAA-MM-DD")),
+                                                )
+                                                .on_hover_text(r.item.due_hint.clone().unwrap_or_else(|| {
+                                                    pick("Due date (optional)", "Fecha límite (opcional)").to_string()
+                                                }));
+                                            });
+                                            if let Some(who) = r.item.assignee_name.as_deref().filter(|w| !w.is_empty()) {
+                                                let note = if r.item.assigned_to_id.is_some() {
+                                                    pick("assigned in Iurefficient", "asignada en Iurefficient")
+                                                } else {
+                                                    pick("not a user of the instance: unassigned", "no es usuario de la instancia: sin asignar")
+                                                };
+                                                ui.label(small(ui, format!("{} {who} · {note}", pick("For", "Para"))));
+                                            }
+                                            let d = r.due_text.trim();
+                                            if r.include && !d.is_empty() && NaiveDate::parse_from_str(d, "%Y-%m-%d").is_err() {
+                                                bad_date = true;
+                                                ui.label(small(ui, pick("That date is not valid.", "Esa fecha no es válida.")).color(c.danger));
+                                            }
+                                        });
+                                    }
+                                });
+                                let mut case = case_id.clone();
+                                if case.is_none() {
+                                    ui.separator();
+                                    let l = ui.label(
+                                        RichText::new(format!(
+                                            "{} {}",
+                                            pick("The tasks go in a", "Las tareas van en un"),
+                                            one.to_lowercase()
+                                        ))
+                                        .color(c.text_muted),
+                                    );
+                                    let r = ui
+                                        .add(egui::TextEdit::singleline(query).desired_width(f32::INFINITY).hint_text("241/2026, Acme…"))
+                                        .labelled_by(l.id);
+                                    if r.changed() {
+                                        app.session.iure_search_targets(query);
+                                    }
+                                    let (_, found, busy) = app.session.iure_targets();
+                                    let found: Vec<LinkTarget> =
+                                        found.iter().filter(|t| t.kind == TargetKind::Case).cloned().collect();
+                                    if busy {
+                                        ui.add(egui::Spinner::new());
+                                    }
+                                    egui::ScrollArea::vertical().id_salt("commit-cases").max_height(140.0).show(ui, |ui| {
+                                        for t in &found {
+                                            let sel = picked.as_ref().is_some_and(|p| p.id == t.id);
+                                            if ui.selectable_label(sel, format!("{one} · {}", t.label)).clicked() {
+                                                *picked = Some(t.clone());
+                                            }
+                                        }
+                                    });
+                                    case = picked.as_ref().map(|p| p.id.clone());
+                                }
+                                let chosen: Vec<Commitment> = rows
+                                    .iter()
+                                    .filter(|r| r.include && !r.item.title.trim().is_empty())
+                                    .map(|r| {
+                                        let d = r.due_text.trim();
+                                        Commitment {
+                                            title: r.item.title.trim().to_string(),
+                                            due_date: NaiveDate::parse_from_str(d, "%Y-%m-%d").ok().map(|x| x.to_string()),
+                                            ..r.item.clone()
+                                        }
+                                    })
+                                    .collect();
+                                ui.label(small(
+                                    ui,
+                                    pick(
+                                        "Sent to your Iurefficient instance: the chosen commitments.",
+                                        "Se envía a tu instancia de Iurefficient: los compromisos elegidos.",
+                                    ),
+                                ));
+                                ui.horizontal(|ui| {
+                                    let label = format!("{} ({})", pick("Create tasks", "Crear tareas"), chosen.len());
+                                    let can = !chosen.is_empty() && case.is_some() && !bad_date;
+                                    let clicked =
+                                        ui.add_enabled_ui(can, |ui| iurefficient_ui::primary_button(ui, &label)).inner.clicked();
+                                    if clicked {
+                                        match app.session.iure_apply_commitments(doc, chosen.clone(), case.clone()) {
+                                            Ok(()) => {}
+                                            Err(e) => err = Some(e),
+                                        }
+                                    }
+                                    if ui.button(pick("Cancel", "Cancelar")).clicked() {
+                                        close = true;
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
                 Dialog::Task { msg, form, due_text } => {
                     field(ui, pick("Title", "Título"), &mut form.title);
                     let l = ui.label(RichText::new(pick("Notes", "Notas")).color(c.text_muted));
@@ -760,6 +955,8 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
     }
     if open && !close {
         app.iure.dialog = Some(d);
+    } else if matches!(d, Dialog::Commitments { .. }) {
+        app.session.iure_close_commitments();
     }
 }
 
