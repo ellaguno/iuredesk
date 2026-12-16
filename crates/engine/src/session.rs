@@ -18,6 +18,7 @@ mod invites;
 mod iure;
 mod keys;
 mod live;
+mod mail_notes;
 mod mailops;
 mod notes;
 mod notes_files;
@@ -44,6 +45,7 @@ pub use iure::{
 };
 pub use iuredesk_pim_sync::CalendarCaps;
 pub use live::{AccountSync, SyncStatus};
+pub use mail_notes::{MailNote, MailNotesFolder, is_notes_folder, mail_note_text};
 pub use mailops::AccountRow;
 pub use notes::{note_matches, note_title};
 pub use notes_files::NoteSaved;

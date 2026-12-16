@@ -47,6 +47,9 @@ pub struct PimState {
     pub(crate) reveal_contact: Option<ContactId>,
     /// S1.37: caso al que «Por caso» debe llevar la vista (desde la tarjeta «Proyectos»).
     pub(crate) reveal_case: Option<String>,
+    /// P.3: carpeta de notas de una cuenta de correo (iCloud) abierta en Notas, y su nota elegida.
+    pub(crate) mail_notes: Option<iuredesk_model::FolderId>,
+    pub(crate) mail_note: Option<iuredesk_model::MessageId>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -660,6 +663,10 @@ pub(crate) fn open_note_in_editor(app: &mut DeskApp) {
 }
 
 pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
+    if let Some(folder) = app.pim.mail_notes {
+        mail_notes_view(app, ui, folder);
+        return;
+    }
     let ctx = ui.ctx().clone();
     // UX-30: sin buscar se ven las notas de la carpeta abierta; buscando, las de todas.
     let view = app.session.notes_folder_view().to_string();
@@ -706,6 +713,9 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
         ui.add_space(8.0);
         if !searching && let Some(f) = folder_nav(app, ui, &view, &folders) {
             app.session.set_notes_folder_view(&f);
+        }
+        if !searching && view.is_empty() {
+            mail_notes_rows(app, ui);
         }
         if notes.is_empty() && !searching && !view.is_empty() {
             crate::today::muted(ui, pick("This folder has no notes yet.", "Esta carpeta aún no tiene notas."));
@@ -1223,6 +1233,219 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
     if let Some(note) = minutes {
         flush_note(app);
         app.iure.dialog = Some(crate::iure::Dialog::Minutes { note, query: String::new(), picked: None });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// P.3: notas de las cuentas de correo (Apple Notas en iCloud), solo lectura
+
+/// Una fila por cuenta con carpeta de notas, debajo de las carpetas propias.
+fn mail_notes_rows(app: &mut DeskApp, ui: &mut Ui) {
+    let folders = app.session.mail_notes_folders();
+    if folders.is_empty() {
+        return;
+    }
+    let c = theme::colors(ui);
+    for f in folders {
+        let name = format!("{} · {}", f.account_name, pick("Notes", "Notas"));
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 8.0, c.hover);
+        }
+        let icon = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(16.0, 16.0));
+        icons::paint(ui.painter(), icon, Icon::Cloud, c.text_muted, c.text_muted);
+        let g =
+            iurefficient_ui::widgets::text::elided(ui, &name, theme::body_font(ui.ctx()), c.text, rect.width() - 80.0);
+        ui.painter().galley(pos2(rect.left() + 36.0, rect.center().y - g.size().y / 2.0), g, c.text);
+        ui.painter().text(
+            pos2(rect.right() - 10.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            f.count.to_string(),
+            theme::small_font(ui.ctx()),
+            c.text_muted,
+        );
+        iurefficient_ui::a11y::button(&resp, &name);
+        let resp = resp.on_hover_text(pick(
+            "Notes kept in this mail account (Apple Notes). Read only here; copy one to edit it.",
+            "Notas guardadas en esta cuenta de correo (Apple Notas). Aquí solo se leen; copia una para editarla.",
+        ));
+        if resp.clicked() {
+            flush_note(app);
+            app.pim.mail_notes = Some(f.folder);
+            app.pim.mail_note = None;
+        }
+    }
+    ui.add_space(6.0);
+    hairline(ui);
+    ui.add_space(6.0);
+}
+
+/// La carpeta de notas de una cuenta: la lista a la izquierda y la nota elegida, para leer.
+fn mail_notes_view(app: &mut DeskApp, ui: &mut Ui, folder: iuredesk_model::FolderId) {
+    let Some(place) = app.session.mail_notes_folders().into_iter().find(|f| f.folder == folder) else {
+        // La cuenta o la carpeta ya no está: de vuelta a las notas propias.
+        app.pim.mail_notes = None;
+        app.pim.mail_note = None;
+        return;
+    };
+    let query = app.pim.note_search.clone();
+    let notes: Vec<iuredesk_engine::session::MailNote> = app
+        .session
+        .mail_notes(folder)
+        .into_iter()
+        .filter(|n| {
+            let probe = iuredesk_model::Note { title: n.title.clone(), body: n.preview.clone(), ..Default::default() };
+            iuredesk_engine::session::note_matches(&probe, &query)
+        })
+        .collect();
+    let zone = app.session.zone();
+    let now = app.session.now();
+    let focus = app.pim.mail_note.filter(|id| notes.iter().any(|n| n.id == *id)).or(notes.first().map(|n| n.id));
+    app.pim.mail_note = focus;
+    let title = format!("{} · {}", place.account_name, pick("Notes", "Notas"));
+    let mut back = false;
+    let tint = app.session.prefs.sidebar_color;
+    crate::widgets::side_left(ui, "notes-list", PaneKind::Sidebar, 300.0, 220.0..=460.0, tint, |ui| {
+        let c = theme::colors(ui);
+        ui.add_space(4.0);
+        if ui
+            .add(
+                egui::Button::new(RichText::new(format!("‹ {}", pick("My notes", "Mis notas"))).color(c.accent))
+                    .frame(false),
+            )
+            .clicked()
+        {
+            back = true;
+        }
+        ui.horizontal(|ui| pane_title(ui, &title, &place.count.to_string()));
+        ui.add_space(6.0);
+        let r = ui.add(
+            egui::TextEdit::singleline(&mut app.pim.note_search)
+                .hint_text(pick("Search notes", "Buscar en las notas"))
+                .desired_width(f32::INFINITY),
+        );
+        crate::widgets::text_label(&r, pick("Search notes", "Buscar en las notas"));
+        ui.add_space(8.0);
+        if notes.is_empty() {
+            let (t, b) = if query.trim().is_empty() {
+                (
+                    pick("No notes in this account", "Esta cuenta no tiene notas"),
+                    pick(
+                        "Notes appear here after the account syncs.",
+                        "Las notas aparecen aquí cuando la cuenta se sincroniza.",
+                    ),
+                )
+            } else {
+                (pick("Nothing found", "Sin resultados"), pick("Try other words.", "Prueba con otras palabras."))
+            };
+            EmptyState::new(Icon::Notes, t).body(b).show(ui);
+            return;
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for n in &notes {
+                let selected = focus == Some(n.id);
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+                if selected {
+                    ui.painter().rect_filled(rect, 8.0, c.selection);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, 8.0, c.hover);
+                }
+                let inner = rect.shrink2(vec2(10.0, 8.0));
+                let date = iuredesk_engine::time::list_date(n.updated, now, zone);
+                let gd = ui.painter().layout_no_wrap(date, theme::small_font(ui.ctx()), c.text_muted);
+                let dw = gd.size().x;
+                ui.painter().galley(pos2(inner.right() - dw, inner.top() + 1.0), gd, c.text_muted);
+                let font = theme::bold_font(ui.ctx(), theme::density(ui.ctx()).body_size());
+                let gt = iurefficient_ui::widgets::text::elided(ui, &n.title, font, c.text, inner.width() - dw - 8.0);
+                ui.painter().galley(inner.min, gt, c.text);
+                let gs = iurefficient_ui::widgets::text::elided(
+                    ui,
+                    &n.preview,
+                    theme::body_font(ui.ctx()),
+                    c.text_muted,
+                    inner.width(),
+                );
+                ui.painter().galley(pos2(inner.left(), inner.top() + 24.0), gs, c.text_muted);
+                iurefficient_ui::a11y::toggle(&resp, &n.title, selected);
+                if resp.clicked() {
+                    app.pim.mail_note = Some(n.id);
+                }
+            }
+        });
+    });
+    if back {
+        app.pim.mail_notes = None;
+        app.pim.mail_note = None;
+        return;
+    }
+    let mut copy = None;
+    split::center(ui, PaneKind::Detail, |ui| {
+        let c = theme::colors(ui);
+        let Some(note) = focus.and_then(|id| notes.iter().find(|n| n.id == id)) else {
+            EmptyState::new(Icon::Notes, pick("Select a note", "Selecciona una nota")).show(ui);
+            return;
+        };
+        ui.set_max_width(ui.available_width().min(820.0));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let state = format!(
+                "{} · {}",
+                pick("Read only", "Solo lectura"),
+                iuredesk_engine::time::list_date(note.updated, now, zone)
+            );
+            ui.label(RichText::new(state).color(c.text_muted).size(theme::density(ui.ctx()).small_size()));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let r = iurefficient_ui::primary_button(ui, pick("Copy to my notes", "Copiar a mis notas"))
+                    .on_hover_text(pick(
+                        "Makes an editable copy in your notes. The original stays in the account.",
+                        "Crea una copia editable en tus notas. La original se queda en la cuenta.",
+                    ));
+                if r.clicked() {
+                    copy = Some(note.id);
+                }
+            });
+        });
+        ui.add_space(4.0);
+        match app.session.mail_note_body(note.id) {
+            Some(md) => {
+                // Como en las notas propias: el título es el encabezado del documento.
+                let mut body = format!("# {}\n\n{md}", note.title);
+                let hooks = iure_doc_ui::Hooks { read_only: true, ..Default::default() };
+                // Del ancho de lectura de una nota, pegado a la izquierda como el título.
+                let size = vec2(ui.available_width().min(820.0), ui.available_height());
+                ui.allocate_ui_with_layout(size, egui::Layout::top_down(Align::Min), |ui| {
+                    let id = egui::Id::unique(("mail-note-view", note.id));
+                    let out = iure_doc_ui::show_blocks_hooks(ui, id, &mut body, "", hooks);
+                    crate::widgets::named(&out.response, egui::Role::Document, pick("Note", "Nota"));
+                    if let Some(l) = out.link
+                        && (l.starts_with("https://") || l.starts_with("http://"))
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(l));
+                    }
+                });
+            }
+            None => {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                crate::today::muted(ui, pick("Downloading the note…", "Descargando la nota…"));
+            }
+        }
+    });
+    if let Some(id) = copy {
+        match app.session.copy_mail_note(id) {
+            Ok(iuredesk_engine::Outcome::Notice(n)) => {
+                let done = n.undo;
+                app.notice(n);
+                // Copiada: se abre la copia en las notas propias (el motor ya la enfocó).
+                if done {
+                    app.pim.mail_notes = None;
+                    app.pim.mail_note = None;
+                    app.pim.note_edit = None;
+                    app.session.set_notes_folder_view("");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => app.notice(iuredesk_engine::Notice::error(e.text())),
+        }
     }
 }
 
