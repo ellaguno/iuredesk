@@ -571,3 +571,54 @@ fn choosing_a_message_jumps_to_it_in_the_conversation() {
     let again = top_of(&h, single, 0);
     assert!((again - start).abs() < 2.0, "{again} / {start}");
 }
+
+/// PLAN.md §9: un correo de un dominio que imita al de alguien a quien el usuario le escribe se
+/// lee con un aviso arriba; uno de esa persona, sin él.
+#[test]
+fn a_sender_imitating_a_known_one_shows_a_warning() {
+    use iuredesk_model::{FolderRole, Mailbox, MessageEnvelope};
+
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let store = sample_store(dir.path());
+    // Alguien del buzón de ejemplo a quien se le escribió, con un dominio de nombre largo.
+    let known = store
+        .people_usage()
+        .unwrap()
+        .into_iter()
+        .filter(|p| p.sent > 0)
+        .find(|p| p.addr.rsplit_once('@').is_some_and(|(_, d)| d.split('.').next().is_some_and(|b| b.len() >= 5)))
+        .expect("el buzón de ejemplo tiene a quién se le escribe");
+    let (local, domain) = known.addr.rsplit_once('@').unwrap();
+    let (base, rest) = domain.split_once('.').unwrap();
+    let fake_domain = format!("{base}s.{rest}");
+    let inbox = store.all_folders().unwrap().into_iter().find(|f| f.role == FolderRole::Inbox).unwrap();
+    let fake = MessageEnvelope {
+        account: inbox.account,
+        folder: inbox.id,
+        message_id: Some("falso@phish.example".into()),
+        from: vec![Mailbox::new(known.name.clone(), format!("{local}@{fake_domain}"))],
+        to: vec![Mailbox::addr("yo@example.com")],
+        subject: "Urgente: actualiza tus datos de pago".into(),
+        date: now(),
+        preview: "Tu cuenta será suspendida si no confirmas hoy.".into(),
+        ..Default::default()
+    };
+    let fake_id = store.put_message(fake, b"Subject: x\r\n\r\nTu cuenta sera suspendida.\r\n").unwrap();
+
+    let mut h = harness(app_on(store), vec2(1440.0, 900.0));
+    settle(&mut h);
+    focus(&mut h, fake_id);
+    // El índice de personas llega en segundo plano.
+    let start = Instant::now();
+    while h.query_all_by_label_contains("Cuidado:").next().is_none() && start.elapsed() < Duration::from_secs(20) {
+        settle(&mut h);
+    }
+    // Con el nombre de esa persona, el aviso dice desde dónde suele escribir.
+    let labels: Vec<String> = h.query_all_by_label_contains("Cuidado:").map(|n| format!("{n:?}")).collect();
+    let text = labels.join(" | ");
+    assert!(text.contains("normalmente te escribe desde") && text.contains(&fake_domain), "{text}");
+    if let Ok(dir) = std::env::var("IUREDESK_SHOT_DIR") {
+        h.render().unwrap().save(std::path::Path::new(&dir).join("sender-warning.png")).unwrap();
+    }
+}

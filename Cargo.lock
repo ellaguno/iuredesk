@@ -4332,6 +4332,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "dirs",
+ "idna",
  "iuredesk-accounts",
  "iuredesk-assistant",
  "iuredesk-autoconfig",

@@ -12,6 +12,7 @@ mod cal;
 mod contacts;
 mod directory;
 mod folders;
+mod history;
 mod images;
 mod invites;
 mod iure;
@@ -36,6 +37,7 @@ mod wks;
 pub use accounts::{ConnectionTest, kind_label, servers_editable, validate_account};
 pub use cal::{CalState, PimBackend, occurrence_start};
 pub use contacts::{contact_display_name, contact_is_empty};
+pub use history::{ContactHistory, HISTORY_MESSAGES, HistoryMessage};
 pub use invites::{InviteDelivery, InviteSummary};
 pub use iure::{
     CommitmentsState, IURE_CALENDAR_PATH, IURE_TASKS_PATH, IurePanel, IureSetup, LeadSuggestions, LoginState,
@@ -270,6 +272,12 @@ pub enum EngineJob {
     },
     /// Índice de personas por uso, leído del almacén (UX-39).
     Recipients(Arc<recipients::RecipientIndex>),
+    /// Correos entre el usuario y un contacto (historial de su ficha).
+    ContactHistory {
+        contact: iuredesk_model::ContactId,
+        addrs: Vec<String>,
+        found: Arc<Vec<history::HistoryMessage>>,
+    },
     /// Exchange de la organización por Autodiscover (F8.3): la cuenta con el servidor que
     /// funcionó, o el fallo y si conviene pasar a «Configurar manualmente».
     ExchangeProbe(std::result::Result<Box<Account>, (Text, bool)>),
@@ -488,6 +496,7 @@ pub struct Session {
     directory: directory::Directory,
     /// Índice de personas por uso para las sugerencias de destinatarios (UX-39).
     recipients: recipients::Recipients,
+    histories: history::Histories,
     /// Último error de calendario/contactos avisado (no se repite en cada pasada).
     pim_last_error: Option<Text>,
     /// Iurefficient (F3.1).
@@ -577,6 +586,7 @@ impl Session {
             pim: pim::Pim::default(),
             directory: directory::Directory::default(),
             recipients: recipients::Recipients::default(),
+            histories: history::Histories::default(),
             pim_last_error: None,
             iure: iure::Iure::default(),
             cal: cal::CalState::default(),
@@ -2143,6 +2153,10 @@ impl Session {
             }
             EngineJob::Recipients(index) => {
                 self.on_recipients(index);
+                None
+            }
+            EngineJob::ContactHistory { contact, addrs, found } => {
+                self.on_contact_history(contact, addrs, found);
                 None
             }
             EngineJob::ExchangeProbe(r) => self.wizard_on_exchange(id, r),

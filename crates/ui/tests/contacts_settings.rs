@@ -212,3 +212,47 @@ fn settings_open_on_accounts_with_status_actions_and_editor() {
     settle(&mut h);
     assert!(h.state().session.account("imap-laura").is_none(), "cuenta quitada");
 }
+
+/// PLAN.md §6: la ficha de un contacto dice cuánto se han escrito y lista los correos recientes
+/// entre los dos; un clic abre el correo en Correo.
+#[test]
+fn a_contact_shows_its_history_and_opens_a_message() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app(dir.path(), None));
+    settle(&mut h);
+    // Un contacto del ejemplo con correo de ida y vuelta.
+    let usage = h.state().session.store().people_usage().unwrap();
+    let contact = h
+        .state_mut()
+        .session
+        .contacts()
+        .iter()
+        .find(|c| {
+            !c.full_name.is_empty()
+                && c.emails.iter().any(|e| {
+                    usage.iter().any(|u| u.addr.eq_ignore_ascii_case(&e.value) && u.sent > 0 && u.received_from > 0)
+                })
+        })
+        .cloned()
+        .expect("un contacto con correo en los dos sentidos");
+    h.state_mut().session.module = Module::Contacts;
+    settle(&mut h);
+    h.query_all_by_label_contains(&contact.full_name).next().expect("fila del contacto").click();
+    // Las cuentas y los correos llegan en segundo plano.
+    let start = Instant::now();
+    while h.query_all_by_label_contains("Te escribió:").next().is_none() && start.elapsed() < Duration::from_secs(20) {
+        settle(&mut h);
+    }
+    assert!(h.query_all_by_label_contains("Historial").next().is_some());
+    assert!(h.query_all_by_label_contains("Le escribiste").next().is_some(), "cuenta de lo enviado");
+    if let Ok(dir) = std::env::var("IUREDESK_SHOT_DIR") {
+        h.render().unwrap().save(std::path::Path::new(&dir).join("contact-history.png")).unwrap();
+    }
+    h.query_all_by_label_contains("Te escribió:").next().expect("un correo recibido en el historial").click();
+    settle(&mut h);
+    assert_eq!(h.state().session.module, Module::Mail, "el correo se abre en Correo");
+    let focused = h.state().session.focused().expect("con el correo elegido");
+    let env = h.state().session.store().get_envelope(focused).unwrap().unwrap();
+    assert!(contact.emails.iter().any(|e| env.from.iter().any(|m| m.addr.eq_ignore_ascii_case(&e.value))));
+}

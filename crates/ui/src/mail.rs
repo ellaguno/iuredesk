@@ -2273,6 +2273,13 @@ fn message_body(app: &mut DeskApp, ui: &mut Ui, env: &MessageEnvelope) {
         }
         ui.add_space(8.0);
     }
+    // PLAN.md §9: remitente que imita a alguien con quien ya te escribes (aviso, no bloqueo).
+    if let Some(from) = env.from.first()
+        && let Some(risk) = app.session.sender_warning(env.id, from)
+    {
+        Banner::new(Severity::Warning, risk.text().get()).show(ui);
+        ui.add_space(8.0);
+    }
     crate::security_ui::badge(ui, env.id, body.security.as_deref());
     crate::invitation::card(app, ui, env.id);
     let full = app.mail.show_quoted.contains(&env.id);

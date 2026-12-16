@@ -31,6 +31,7 @@ pub mod prefs;
 pub mod quick_steps;
 pub mod remote_images;
 pub mod security;
+pub mod sender_check;
 pub mod session;
 pub mod suite;
 pub mod tasks_view;

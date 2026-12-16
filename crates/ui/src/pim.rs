@@ -374,8 +374,104 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
             if !ct.notes.is_empty() {
                 info_row(ui, Icon::Notes, pick("Notes", "Notas"), &ct.notes);
             }
+            if !ct.emails.is_empty() {
+                history_section(app, ui, ct);
+            }
         });
     });
+}
+
+/// PLAN.md §6: historial de interacción en la ficha: cuánto y cuándo se han escrito y los
+/// correos más recientes entre los dos (un clic los abre en Correo).
+fn history_section(app: &mut DeskApp, ui: &mut Ui, ct: &iuredesk_model::Contact) {
+    use iuredesk_engine::time::list_date;
+    let h = app.session.contact_history(ct);
+    let (now, zone) = (app.session.now(), app.session.zone());
+    let c = theme::colors(ui);
+    ui.add_space(10.0);
+    hairline(ui);
+    ui.add_space(10.0);
+    ui.label(RichText::new(pick("History", "Historial")).strong().color(c.text));
+    ui.add_space(4.0);
+    let times =
+        |n: u32| if n == 1 { pick("once", "una vez").to_string() } else { format!("{n} {}", pick("times", "veces")) };
+    // «la última: hoy, 09:33» / «la última: ayer» / «la última: 10 oct».
+    let last = |d: Option<chrono::DateTime<chrono::Utc>>| {
+        d.map(|d| {
+            let when = list_date(d, now, zone);
+            let today = zone.local(d).date() == zone.local(now).date();
+            let when = if today { format!("{}, {when}", pick("today", "hoy")) } else { when.to_lowercase() };
+            format!(" · {}: {when}", pick("last", "la última"))
+        })
+        .unwrap_or_default()
+    };
+    let mut lines: Vec<String> = Vec::new();
+    if h.sent > 0 {
+        lines.push(format!("{} {}{}", pick("You wrote to them", "Le escribiste"), times(h.sent), last(h.sent_last)));
+    }
+    if h.received > 0 {
+        lines.push(format!(
+            "{} {}{}",
+            pick("They wrote to you", "Te escribió"),
+            times(h.received),
+            last(h.received_last)
+        ));
+    }
+    for l in &lines {
+        ui.label(RichText::new(l).color(c.text_muted));
+    }
+    if h.recent.is_empty() {
+        let note = if h.loading {
+            pick("Looking for messages…", "Buscando correos…")
+        } else if lines.is_empty() {
+            pick("You haven't exchanged messages yet.", "Aún no se han escrito.")
+        } else {
+            ""
+        };
+        if !note.is_empty() {
+            ui.label(RichText::new(note).italics().color(c.text_muted));
+        }
+        return;
+    }
+    ui.add_space(6.0);
+    let mut open = None;
+    for m in &h.recent {
+        let (icon, tip) = if m.from_them {
+            (Icon::Inbox, pick("They wrote to you", "Te escribió"))
+        } else {
+            (Icon::Send, pick("You wrote to them", "Le escribiste"))
+        };
+        let subject = if m.subject.trim().is_empty() { pick("(no subject)", "(sin asunto)") } else { m.subject.trim() };
+        let r = ui
+            .horizontal(|ui| {
+                ui.set_width(ui.available_width());
+                let (ir, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                icons::paint(ui.painter(), ir.shrink(1.0), icon, c.text_muted, c.text_muted);
+                // Asunto a la izquierda (recortado) y la fecha en una columna fija a la derecha.
+                let date_w = 72.0;
+                let subject_w = (ui.available_width() - date_w).max(40.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(subject_w, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(RichText::new(subject).color(c.text)).truncate());
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(list_date(m.date, now, zone)).small().color(c.text_muted));
+                });
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{tip}: {subject}")));
+        if r.clicked() {
+            open = Some(m.id);
+        }
+    }
+    if let Some(id) = open {
+        app.session.reveal_message(id);
+    }
 }
 
 /// «Grupo · N miembros».

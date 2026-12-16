@@ -31,8 +31,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iuredesk_model::Mailbox;
+use iuredesk_model::MessageId;
 use iuredesk_rules::category;
 use iuredesk_store::PersonUse;
+
+use crate::sender_check::{KnownPerson, KnownSenders, SenderRisk};
 
 use super::{EngineJob, JobOutput, Session};
 
@@ -95,12 +98,29 @@ pub(crate) struct Entry {
 pub struct RecipientIndex {
     entries: Vec<Entry>,
     by_addr: HashMap<String, usize>,
+    /// Lo mismo, preparado para reconocer remitentes que imitan a otro (PLAN.md §9).
+    senders: KnownSenders,
 }
 
 impl RecipientIndex {
     /// Prepara lo leído del almacén (en segundo plano: clasifica cada dirección).
+    #[cfg(test)]
     pub(crate) fn build(people: Vec<PersonUse>) -> Self {
-        let mut out = Self::default();
+        Self::build_with_own(people, &[])
+    }
+
+    /// Como [`RecipientIndex::build`], sabiendo cuáles direcciones son del usuario.
+    pub(crate) fn build_with_own(people: Vec<PersonUse>, own: &[String]) -> Self {
+        let senders = KnownSenders::build(
+            people.iter().map(|u| KnownPerson {
+                addr: u.addr.clone(),
+                name: u.name.clone(),
+                sent: u.sent,
+                received_from: u.received_from,
+            }),
+            own,
+        );
+        let mut out = Self { senders, ..Default::default() };
         for usage in people {
             let i = out.entries.len();
             out.by_addr.insert(usage.addr.clone(), i);
@@ -132,6 +152,8 @@ pub(crate) struct Recipients {
     pending: bool,
     /// Algo cambió (se envió un mensaje): se relee en la siguiente tecla.
     pub(crate) stale: bool,
+    /// Último remitente revisado: mensaje, índice con que se revisó y resultado.
+    sender_cache: Option<(MessageId, usize, Option<SenderRisk>)>,
 }
 
 /// Peso de un uso según su antigüedad: 1 hoy, la mitad (hacia [`FLOOR`]) cada 90 días.
@@ -265,11 +287,35 @@ impl Session {
         self.recipients.pending = true;
         self.recipients.stale = false;
         let store = Arc::clone(&self.store);
+        let own = self.my_addresses();
         self.bg.spawn_blocking(move || {
             // Si el almacén falla, se sugiere sin uso (contactos y directorio).
-            let index = RecipientIndex::build(store.people_usage().unwrap_or_default());
+            let index = RecipientIndex::build_with_own(store.people_usage().unwrap_or_default(), &own);
             JobOutput::Engine(EngineJob::Recipients(Arc::new(index)))
         });
+    }
+
+    /// PLAN.md §9: aviso si el remitente de este mensaje imita a alguien con quien el usuario ya
+    /// se escribe. Lee el índice en memoria (lo pide en segundo plano la primera vez; mientras
+    /// llega, no avisa) y recuerda la respuesta del último mensaje mirado.
+    pub fn sender_warning(&mut self, id: MessageId, from: &Mailbox) -> Option<SenderRisk> {
+        self.refresh_recipients();
+        let index = Arc::clone(&self.recipients.index);
+        let generation = Arc::as_ptr(&index) as usize;
+        if let Some((cid, cgen, risk)) = &self.recipients.sender_cache
+            && *cid == id
+            && *cgen == generation
+        {
+            return risk.clone();
+        }
+        let risk = index.senders.check(from);
+        self.recipients.sender_cache = Some((id, generation, risk.clone()));
+        risk
+    }
+
+    /// Uso de esta dirección (en minúsculas) según el índice en memoria.
+    pub(crate) fn recipients_usage(&self, addr_lower: &str) -> Option<PersonUse> {
+        self.recipients.index.get(addr_lower).map(|e| e.usage.clone())
     }
 
     pub(crate) fn on_recipients(&mut self, index: Arc<RecipientIndex>) {

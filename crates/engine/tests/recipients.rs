@@ -115,3 +115,46 @@ fn suggestions_follow_what_the_user_sends_and_receives() {
     }
     assert_eq!(s.directory_generation(), generation);
 }
+
+/// PLAN.md §9: con el índice de personas, la sesión reconoce al remitente que imita a alguien con
+/// quien el usuario ya se escribe, y no molesta con los demás.
+#[test]
+fn senders_imitating_known_people_are_flagged() {
+    use iuredesk_engine::sender_check::SenderRisk;
+    use iuredesk_model::MessageId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    let st = s.store().clone();
+    st.put_account_label(&AccountLabel { id: AccountId(1), name: "Yo".into(), email: "yo@example.org".into() })
+        .unwrap();
+    let inbox = folder(&st, "INBOX", FolderRole::Inbox);
+    let sent = folder(&st, "Sent", FolderRole::Sent);
+    let me = || Mailbox::new("Yo", "yo@example.org");
+    for n in 0..3 {
+        mail(&st, sent, n, me(), Mailbox::new("Ana López", "ana@despacho-lopez.mx"));
+        mail(&st, inbox, n, Mailbox::new("Banco", "avisos@banorte.com.mx"), me());
+    }
+    // El índice llega en segundo plano: mientras tanto no se avisa (nunca se espera al disco).
+    let fake = Mailbox::new("", "avisos@banort3.com.mx");
+    let first = s.sender_warning(MessageId(1), &fake);
+    let start = Instant::now();
+    let mut risk = first;
+    while risk.is_none() && start.elapsed() < Duration::from_secs(10) {
+        let _ = s.poll();
+        std::thread::sleep(Duration::from_millis(5));
+        risk = s.sender_warning(MessageId(2), &fake);
+    }
+    assert_eq!(
+        risk,
+        Some(SenderRisk::LookalikeDomain { real: "banort3.com.mx".into(), resembles: "banorte.com.mx".into() })
+    );
+    assert!(matches!(
+        s.sender_warning(MessageId(3), &Mailbox::new("Ana López", "ana.lopez@gmail.com")),
+        Some(SenderRisk::KnownNameOtherAddress { .. })
+    ));
+    // Los conocidos, lo propio y los desconocidos sin parecido pasan sin aviso.
+    assert_eq!(s.sender_warning(MessageId(4), &Mailbox::new("Ana López", "ana@despacho-lopez.mx")), None);
+    assert_eq!(s.sender_warning(MessageId(5), &me()), None);
+    assert_eq!(s.sender_warning(MessageId(6), &Mailbox::new("Nueva Clienta", "clienta@otra.example.com")), None);
+}
