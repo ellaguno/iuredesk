@@ -13,7 +13,7 @@ use redb::{ReadableTable, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::tables::{CONTACTS, EVENTS, NOTES, SYNC_STATE, TASKS};
+use crate::tables::{CONTACTS, EMAIL_LINKS, EVENTS, NOTES, SYNC_STATE, TASKS};
 use crate::{codec, put_rec};
 
 /// `Task` del esquema 1 (antes de UX-6).
@@ -224,6 +224,46 @@ pub(crate) fn v5_to_v6(tx: &WriteTransaction) -> Result<()> {
 /// 6 → 7 (UX-39): nace el índice de personas por uso; se llena con los mensajes que ya había.
 pub(crate) fn v6_to_v7(tx: &WriteTransaction) -> Result<()> {
     crate::people::rebuild(tx).map(|_| ())
+}
+
+/// `EmailLink` del esquema 7 (antes de F9.4, sin instancia).
+#[derive(Serialize, Deserialize)]
+struct EmailLinkV7 {
+    kind: String,
+    id: String,
+    label: String,
+    how: String,
+    remote_ref: Option<String>,
+    created: DateTime<Utc>,
+}
+
+/// 7 → 8 (F9.4): cada vínculo de correo dice de qué instancia de Iurefficient es. Los que había
+/// quedan sin instancia (`None`): el motor los asigna a la instancia conectada la primera vez
+/// ([`crate::Store::claim_email_links`]). Un registro ilegible se deja como está.
+pub(crate) fn v7_to_v8(tx: &WriteTransaction) -> Result<()> {
+    let mut t = tx.open_table(EMAIL_LINKS)?;
+    let mut rewrite = Vec::new();
+    for row in t.iter()? {
+        let (k, v) = row?;
+        let Ok(old) = codec::decode::<Vec<EmailLinkV7>>(v.value()) else { continue };
+        let new: Vec<crate::EmailLink> = old
+            .into_iter()
+            .map(|l| crate::EmailLink {
+                kind: l.kind,
+                id: l.id,
+                label: l.label,
+                how: l.how,
+                remote_ref: l.remote_ref,
+                created: l.created,
+                instance: None,
+            })
+            .collect();
+        rewrite.push((k.value().to_string(), codec::encode(&new)?));
+    }
+    for (k, bytes) in &rewrite {
+        t.insert(k.as_str(), bytes.as_slice())?;
+    }
+    Ok(())
 }
 
 /// `Event` del esquema 4 (antes de F2.4).
@@ -589,6 +629,52 @@ mod tests {
         assert_eq!(s.get_event(EventId(1)).unwrap().unwrap().class, Classification::Private);
         let j = s.get_event(EventId(2)).unwrap().unwrap();
         assert_eq!((j.class, j.summary.as_str()), (Classification::Public, "Cita"));
+    }
+
+    /// F9.4: un almacén del esquema 7 se abre con sus vínculos de correo intactos y sin instancia.
+    #[test]
+    fn migrates_email_links_to_v8() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let old = vec![
+            EmailLinkV7 {
+                kind: "case".into(),
+                id: "241".into(),
+                label: "241/2026 · Arrendamiento".into(),
+                how: "document".into(),
+                remote_ref: Some("d9".into()),
+                created,
+            },
+            EmailLinkV7 {
+                kind: "lead".into(),
+                id: "7".into(),
+                label: "Acme".into(),
+                how: "activity".into(),
+                remote_ref: None,
+                created,
+            },
+        ];
+        {
+            let s = Store::open(dir.path()).unwrap();
+            let tx = s.db.begin_write().unwrap();
+            {
+                let mut t = tx.open_table(EMAIL_LINKS).unwrap();
+                t.insert("m@x", codec::encode(&old).unwrap().as_slice()).unwrap();
+                t.insert("roto@x", [1u8, 0xff, 0xff].as_slice()).unwrap();
+                let mut meta = tx.open_table(crate::tables::META).unwrap();
+                meta.insert(crate::META_SCHEMA, 7u32.to_le_bytes().as_slice()).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let s = Store::open(dir.path()).unwrap();
+        let l = s.email_links("m@x").unwrap();
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].id.as_str(), l[0].label.as_str()), ("241", "241/2026 · Arrendamiento"));
+        assert_eq!(l[0].remote_ref.as_deref(), Some("d9"));
+        assert_eq!(l[0].created, created);
+        assert!(l.iter().all(|l| l.instance.is_none()));
+        // El registro ilegible sigue ahí, sin tocar (una migración nunca borra).
+        assert!(s.email_links("roto@x").is_err());
     }
 
     /// F5.1: un almacén del esquema 5 se abre con los contactos como personas, sin perder nada.

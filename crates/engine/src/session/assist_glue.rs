@@ -8,7 +8,7 @@ use iuredesk_assistant::{Addr, EmailInput, ProviderContext};
 use iuredesk_model::account::{AuthMethod, OAuthProvider};
 use iuredesk_model::{EventTime, FolderRole, Mailbox, MessageEnvelope, MessageId, Note, Task, TaskList, TaskListId};
 
-use super::{IURE_TASKS_PATH, Notice, Outcome, Session, store_err};
+use super::{Notice, Outcome, Session, store_err};
 use crate::background::Waker;
 use crate::{EngineError, Result};
 
@@ -138,7 +138,7 @@ impl Session {
             return Err(EngineError::Invalid("título vacío".into()));
         }
         let lists = self.task_lists();
-        let list = match lists.iter().find(|l| l.remote_path != IURE_TASKS_PATH) {
+        let list = match lists.iter().find(|l| !crate::iure::is_tasks_path(&l.remote_path)) {
             Some(l) => l.id,
             None => self
                 .store

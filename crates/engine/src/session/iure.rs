@@ -58,12 +58,18 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30 * 60);
 /// Ventana de la agenda que se copia (días antes y después de hoy).
 const AGENDA_PAST_DAYS: i64 = 30;
 const AGENDA_FUTURE_DAYS: i64 = 180;
-/// Ruta remota del calendario y de la lista de tareas de la instancia (fuente propia, distinta de
-/// las de `pim-sync`).
-pub const IURE_CALENDAR_PATH: &str = "iurefficient:calendar-events";
-pub const IURE_TASKS_PATH: &str = "iurefficient:tasks";
-/// Clave del almacén con el id de cuenta reservado para la fuente «Iurefficient».
+/// Ruta remota del calendario y de la lista de tareas de la instancia de antes de F9.4 (fuente
+/// propia, distinta de las de `pim-sync`). Desde F9.4 cada instancia tiene las suyas
+/// ([`iure::calendar_path`], [`iure::tasks_path`]); para reconocer cualquiera se usan
+/// [`iure::is_calendar_path`] e [`iure::is_tasks_path`].
+pub const IURE_CALENDAR_PATH: &str = iure::LEGACY_CALENDAR_PATH;
+pub const IURE_TASKS_PATH: &str = iure::LEGACY_TASKS_PATH;
+/// Clave del almacén con el id de cuenta reservado para la fuente «Iurefficient» de antes de F9.4;
+/// desde F9.4, una por instancia ([`account_key`]).
 const ACCOUNT_KEY: &str = "iurefficient:account";
+/// F9.4: instancia que adoptó lo de antes de F9.4 (vínculos, calendario, lista y cuenta). Sin esta
+/// marca, la primera instancia que se conecta lo adopta.
+const LEGACY_OWNER_KEY: &str = "iurefficient:legacy-owner";
 /// Prefijo del id remoto de lo copiado de la instancia.
 const REMOTE_PREFIX: &str = "iure:";
 /// Color del calendario «Iurefficient».
@@ -89,6 +95,11 @@ impl std::fmt::Debug for IureSetup {
             IureSetup::Sample => f.write_str("Sample"),
         }
     }
+}
+
+/// Clave del almacén con el id de cuenta de la fuente «Iurefficient» de una instancia.
+fn account_key(host: &str) -> String {
+    format!("{ACCOUNT_KEY}:{host}")
 }
 
 #[derive(Clone)]
@@ -564,6 +575,8 @@ impl Session {
     fn iure_set_ready(&mut self, s: Arc<Remote>, email: String, name: Option<String>) {
         let host = s.account().host();
         self.iure.who = Some((host.clone(), email.clone(), name.clone()));
+        self.iure_adopt_legacy(&host);
+        self.iure.links_gen = self.iure.links_gen.wrapping_add(1);
         self.iure.status = IureStatus::Ready { host, email, name };
         self.iure.backend = Backend::Live(s);
         self.iure.feed_next = Some(Instant::now());
@@ -847,7 +860,10 @@ impl Session {
         {
             return v.clone();
         }
-        let v = self.store.email_links(&key).unwrap_or_default();
+        // Solo los de la instancia conectada (y los de antes de F9.4, aún sin asignar).
+        let instance = self.iure_instance();
+        let mut v = self.store.email_links(&key).unwrap_or_default();
+        v.retain(|l| l.is_from(instance.as_deref()));
         self.iure.links_cache = Some((key, self.iure.links_gen, v.clone()));
         v
     }
@@ -886,7 +902,7 @@ impl Session {
         if self.iure.task_refs.as_ref().is_none_or(|(g, _)| *g != gen_now) {
             let mut refs = Vec::new();
             if let Ok(lists) = self.store.task_lists() {
-                for l in lists.into_iter().filter(|l| l.remote_path == IURE_TASKS_PATH) {
+                for l in lists.into_iter().filter(|l| iure::is_tasks_path(&l.remote_path)) {
                     for t in self.store.tasks(l.id).unwrap_or_default().into_iter().filter(|t| !t.is_done()).take(2_000)
                     {
                         let text: String = format!("{}\n{}", t.summary, t.description)
@@ -1155,8 +1171,13 @@ impl Session {
     }
 
     fn iure_remember(&mut self, message_id: &str, links: &[EmailLink]) {
+        let instance = self.iure_instance();
         for l in links.iter().take(10) {
-            if let Err(e) = self.store.add_email_link(message_id, l) {
+            let mut l = l.clone();
+            if l.instance.is_none() {
+                l.instance.clone_from(&instance);
+            }
+            if let Err(e) = self.store.add_email_link(message_id, &l) {
                 self.notices.push(Notice::error(Text::new(
                     format!("The link could not be saved on this computer ({e})."),
                     format!("No se pudo guardar el vínculo en este equipo ({e})."),
@@ -1190,6 +1211,7 @@ impl Session {
                     .into(),
                     remote_ref: None,
                     created: now,
+                    instance: None,
                 }]
             },
         )
@@ -1198,7 +1220,8 @@ impl Session {
     /// Olvida un vínculo local (no borra nada en la instancia).
     pub fn iure_unlink(&mut self, id: MessageId, kind: &str, target: &str) {
         let Some(mid) = self.envelope(id).and_then(|e| e.message_id.clone()) else { return };
-        let _ = self.store.remove_email_link(&mid, kind, target);
+        let instance = self.iure_instance();
+        let _ = self.store.remove_email_link(&mid, instance.as_deref(), kind, target);
         self.iure.links_gen = self.iure.links_gen.wrapping_add(1);
     }
 
@@ -1258,6 +1281,7 @@ impl Session {
                     how: "created".into(),
                     remote_ref: None,
                     created: now,
+                    instance: None,
                 }]
             },
         )
@@ -1296,6 +1320,7 @@ impl Session {
                     how: "created".into(),
                     remote_ref: None,
                     created: now,
+                    instance: None,
                 }]
             },
         )
@@ -1338,6 +1363,7 @@ impl Session {
                     how: "created".into(),
                     remote_ref: None,
                     created: now,
+                    instance: None,
                 }]
             },
         )
@@ -1775,8 +1801,62 @@ impl Session {
 
     // ------------------------------------------------------------------ agenda en el almacén
 
-    fn iure_account(&self) -> Option<AccountId> {
-        if let Ok(Some(b)) = self.store.sync_state(ACCOUNT_KEY)
+    /// Instancia conectada (`host[:puerto]`): la de la sesión o, sin ella, la del estado.
+    pub(crate) fn iure_instance(&self) -> Option<String> {
+        match &self.iure.backend {
+            Backend::Live(s) => Some(s.account().host()),
+            _ => self.iure.status.host().map(str::to_string),
+        }
+    }
+
+    /// F9.4: lo de antes de F9.4, cuando había una sola instancia y nada decía cuál (vínculos de
+    /// correo, calendario y lista «Iurefficient», id de cuenta), pasa a `host` la primera vez que
+    /// una instancia se conecta. Una sola vez: después, cada instancia tiene lo suyo. Devuelve si
+    /// cambió algún calendario o lista. Si algo falla no se pone la marca y se reintenta.
+    fn iure_adopt_legacy(&mut self, host: &str) -> bool {
+        if host.trim().is_empty() || self.store.sync_state(LEGACY_OWNER_KEY).ok().flatten().is_some() {
+            return false;
+        }
+        let mut ok = self.store.claim_email_links(host).is_ok();
+        if let Ok(Some(id)) = self.store.sync_state(ACCOUNT_KEY)
+            && self.store.sync_state(&account_key(host)).ok().flatten().is_none()
+        {
+            ok &= self.store.put_sync_state(&account_key(host), &id).is_ok();
+        }
+        let mut changed = false;
+        match self.store.calendars() {
+            Ok(cals) if !cals.iter().any(|c| c.remote_path == iure::calendar_path(host)) => {
+                if let Some(mut c) = cals.into_iter().find(|c| c.remote_path == IURE_CALENDAR_PATH) {
+                    c.remote_path = iure::calendar_path(host);
+                    ok &= self.store.put_calendar(&c).is_ok();
+                    changed = true;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => ok = false,
+        }
+        match self.store.task_lists() {
+            Ok(lists) if !lists.iter().any(|l| l.remote_path == iure::tasks_path(host)) => {
+                if let Some(mut l) = lists.into_iter().find(|l| l.remote_path == IURE_TASKS_PATH) {
+                    l.remote_path = iure::tasks_path(host);
+                    ok &= self.store.put_task_list(&l).is_ok();
+                    changed = true;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => ok = false,
+        }
+        if ok {
+            let _ = self.store.put_sync_state(LEGACY_OWNER_KEY, host.as_bytes());
+        }
+        self.iure.links_gen = self.iure.links_gen.wrapping_add(1);
+        changed
+    }
+
+    /// Id de cuenta de la fuente «Iurefficient» de `host` (lo reserva si falta).
+    fn iure_account(&self, host: &str) -> Option<AccountId> {
+        let key = account_key(host);
+        if let Ok(Some(b)) = self.store.sync_state(&key)
             && let Ok(arr) = <[u8; 8]>::try_from(b.as_slice())
         {
             let id = u64::from_le_bytes(arr);
@@ -1785,27 +1865,34 @@ impl Session {
             }
         }
         let id = self.store.new_account_id().ok()?;
-        self.store.put_sync_state(ACCOUNT_KEY, &id.get().to_le_bytes()).ok()?;
+        self.store.put_sync_state(&key, &id.get().to_le_bytes()).ok()?;
         Some(id)
     }
 
-    /// Calendarios que copian la agenda de la instancia (para no repetir las citas del usuario).
+    /// Calendarios que copian la agenda de alguna instancia (para no repetir las citas del usuario).
     pub(crate) fn iure_calendars(&self) -> Vec<iuredesk_model::CalendarId> {
-        self.calendars.iter().filter(|c| c.remote_path == IURE_CALENDAR_PATH).map(|c| c.id).collect()
+        self.calendars.iter().filter(|c| iure::is_calendar_path(&c.remote_path)).map(|c| c.id).collect()
     }
 
-    /// Calendario «Iurefficient» del almacén (lo crea si falta).
-    fn iure_calendar(&self, account: AccountId) -> Option<Calendar> {
+    /// Nombre de la fuente de `host`: «Iurefficient» si es la única; con varias, con su instancia.
+    fn iure_source_name(&self, host: &str, others: bool) -> String {
+        if others { format!("Iurefficient · {host}") } else { "Iurefficient".into() }
+    }
+
+    /// Calendario «Iurefficient» de `host` en el almacén (lo crea si falta).
+    fn iure_calendar(&self, host: &str, account: AccountId) -> Option<Calendar> {
+        let path = iure::calendar_path(host);
         let cals = self.store.calendars().ok()?;
-        if let Some(c) = cals.into_iter().find(|c| c.remote_path == IURE_CALENDAR_PATH) {
-            return Some(c);
+        if let Some(c) = cals.iter().find(|c| c.remote_path == path) {
+            return Some(c.clone());
         }
+        let others = cals.iter().any(|c| iure::is_calendar_path(&c.remote_path));
         let mut c = Calendar {
             id: iuredesk_model::CalendarId::UNASSIGNED,
             account,
-            name: "Iurefficient".into(),
+            name: self.iure_source_name(host, others),
             color: Some(IURE_COLOR),
-            remote_path: IURE_CALENDAR_PATH.into(),
+            remote_path: path,
             read_only: true,
             sync_token: None,
         };
@@ -1813,16 +1900,19 @@ impl Session {
         Some(c)
     }
 
-    fn iure_task_list(&self, account: AccountId) -> Option<TaskList> {
+    /// Lista «Iurefficient» de `host` en el almacén (la crea si falta).
+    fn iure_task_list(&self, host: &str, account: AccountId) -> Option<TaskList> {
+        let path = iure::tasks_path(host);
         let lists = self.store.task_lists().ok()?;
-        if let Some(l) = lists.into_iter().find(|l| l.remote_path == IURE_TASKS_PATH) {
-            return Some(l);
+        if let Some(l) = lists.iter().find(|l| l.remote_path == path) {
+            return Some(l.clone());
         }
+        let others = lists.iter().any(|l| iure::is_tasks_path(&l.remote_path));
         let mut l = TaskList {
             id: TaskListId::UNASSIGNED,
             account: Some(account),
-            name: "Iurefficient".into(),
-            remote_path: IURE_TASKS_PATH.into(),
+            name: self.iure_source_name(host, others),
+            remote_path: path,
             sync_token: None,
         };
         l.id = self.store.put_task_list(&l).ok()?;
@@ -1832,13 +1922,14 @@ impl Session {
     /// Copia la agenda y las tareas abiertas de la instancia al almacén (fuente propia: no la
     /// toca `pim-sync`). Lo que ya no está en la instancia se quita.
     fn iure_apply_agenda(&mut self, a: &Agenda) {
-        let Some(account) = self.iure_account() else { return };
-        let mut changed = false;
+        let Some(host) = self.iure_instance() else { return };
+        let mut changed = self.iure_adopt_legacy(&host);
+        let Some(account) = self.iure_account(&host) else { return };
         // BUG-IURECAL (2026-11-25): antes se leía con `events_between(MIN_UTC, MAX_UTC)`, que pasa
         // del rango máximo y daba error; el error se tomaba como «calendario vacío» y cada vez se
         // volvía a insertar toda la agenda (13 copias de una cita). Ahora se lee el calendario
         // entero y, si no se puede leer, no se toca; las copias que ya hubiera se quitan.
-        if let Some(cal) = self.iure_calendar(account)
+        if let Some(cal) = self.iure_calendar(&host, account)
             && let Ok(old) = self.store.events_in_calendar(cal.id)
         {
             let mut by_remote: HashMap<String, CalEvent> = HashMap::new();
@@ -1878,7 +1969,7 @@ impl Session {
                 }
             }
         }
-        if let Some(list) = self.iure_task_list(account) {
+        if let Some(list) = self.iure_task_list(&host, account) {
             let old = self.store.tasks(list.id).unwrap_or_default();
             let by_remote: HashMap<String, Task> =
                 old.into_iter().filter_map(|t| t.remote_id.clone().map(|r| (r, t))).collect();
@@ -1929,7 +2020,7 @@ impl Session {
     pub(crate) fn iure_task_changed(&mut self, old: &Task, t: &Task) {
         let Some(rid) = t.remote_id.as_deref().and_then(|r| r.strip_prefix(REMOTE_PREFIX)) else { return };
         let Some(list) = self.store.get_task_list(t.list).ok().flatten() else { return };
-        if list.remote_path != IURE_TASKS_PATH {
+        if !iure::is_tasks_path(&list.remote_path) {
             return;
         }
         let input = iure_task_input(old, t);
@@ -1962,7 +2053,7 @@ impl Session {
 
     /// ¿La tarea es de la lista «Iurefficient»?
     pub fn is_iure_task(&self, list: TaskListId) -> bool {
-        self.store.get_task_list(list).ok().flatten().is_some_and(|l| l.remote_path == IURE_TASKS_PATH)
+        self.store.get_task_list(list).ok().flatten().is_some_and(|l| iure::is_tasks_path(&l.remote_path))
     }
 
     /// Mensaje de prueba: ¿hay consulta del panel esperando? (pruebas).
@@ -2143,6 +2234,106 @@ fn task_from_remote(t: &iurefficient_connect::pim::Task, list: TaskListId) -> Op
 mod tests {
     use super::*;
 
+    fn ready(host: &str) -> IureStatus {
+        IureStatus::Ready { host: host.into(), email: "ana@despacho.mx".into(), name: None }
+    }
+
+    fn test_session(dir: &std::path::Path, now: DateTime<Utc>) -> Session {
+        let store = Arc::new(iuredesk_store::Store::open(dir).unwrap_or_else(|e| panic!("{e}")));
+        Session::new(crate::SessionConfig {
+            store,
+            accounts: None,
+            secrets: Arc::new(iuredesk_accounts::MemoryStore::default()),
+            prefs_path: None,
+            now: Some(now),
+            zone: crate::Zone::utc(),
+            sample: false,
+            sync: None,
+            transport: None,
+        })
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    /// F9.4: lo de antes (una sola instancia, sin decir cuál) pasa entero a la primera que se
+    /// conecta: el calendario y la lista conservan su id y sus datos, los vínculos y el id de cuenta
+    /// quedan a su nombre. Otra instancia después tiene su propio calendario y lista.
+    #[test]
+    fn legacy_iurefficient_source_is_adopted_by_the_first_instance() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let now = chrono::Utc::now();
+        let mut s = test_session(dir.path(), now);
+        let (a, b) = ("2.ds.iurefficient.com", "7.ds.iurefficient.com");
+        // Estado de antes de F9.4.
+        let legacy_account = s.store.new_account_id().unwrap_or_else(|e| panic!("{e}"));
+        s.store.put_sync_state(ACCOUNT_KEY, &legacy_account.get().to_le_bytes()).unwrap_or_else(|e| panic!("{e}"));
+        let cal_id = s
+            .store
+            .put_calendar(&Calendar {
+                id: iuredesk_model::CalendarId::UNASSIGNED,
+                account: legacy_account,
+                name: "Iurefficient".into(),
+                color: Some(IURE_COLOR),
+                remote_path: IURE_CALENDAR_PATH.into(),
+                read_only: true,
+                sync_token: None,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let list_id = s
+            .store
+            .put_task_list(&TaskList {
+                id: TaskListId::UNASSIGNED,
+                account: Some(legacy_account),
+                name: "Iurefficient".into(),
+                remote_path: IURE_TASKS_PATH.into(),
+                sync_token: None,
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        let link = EmailLink {
+            kind: "case".into(),
+            id: "241".into(),
+            label: "241/2026".into(),
+            how: "document".into(),
+            remote_ref: None,
+            created: now,
+            instance: None,
+        };
+        s.store.add_email_link("m@x", &link).unwrap_or_else(|e| panic!("{e}"));
+        let agenda = iure::sample::agenda(now);
+
+        // Se conecta la primera instancia.
+        s.iure.status = ready(a);
+        s.iure_apply_agenda(&agenda);
+        let cals = s.store.calendars().unwrap_or_default();
+        let ca = cals.iter().find(|c| c.remote_path == iure::calendar_path(a)).unwrap_or_else(|| panic!("cal a"));
+        assert_eq!(ca.id, cal_id, "el calendario de antes se conserva, no se crea otro");
+        assert_eq!(ca.name, "Iurefficient");
+        assert!(!cals.iter().any(|c| c.remote_path == IURE_CALENDAR_PATH));
+        assert_eq!(s.store.events_in_calendar(cal_id).unwrap_or_default().len(), agenda.events.len());
+        let lists = s.store.task_lists().unwrap_or_default();
+        assert!(lists.iter().any(|l| l.id == list_id && l.remote_path == iure::tasks_path(a)));
+        assert_eq!(s.iure_account(a), Some(legacy_account));
+        let links = s.store.email_links("m@x").unwrap_or_default();
+        assert_eq!(links.first().and_then(|l| l.instance.as_deref()), Some(a));
+
+        // Otra instancia: lo suyo aparte, sin tocar lo de la primera.
+        s.iure.status = ready(b);
+        s.iure_apply_agenda(&agenda);
+        let cals = s.store.calendars().unwrap_or_default();
+        let cb = cals.iter().find(|c| c.remote_path == iure::calendar_path(b)).unwrap_or_else(|| panic!("cal b"));
+        assert_ne!(cb.id, cal_id);
+        assert_eq!(cb.name, format!("Iurefficient · {b}"));
+        assert_ne!(cb.account, legacy_account);
+        assert_eq!(s.store.events_in_calendar(cal_id).unwrap_or_default().len(), agenda.events.len());
+        assert_eq!(s.store.email_links("m@x").unwrap_or_default().first().and_then(|l| l.instance.as_deref()), Some(a));
+        // El panel de la instancia b no muestra el vínculo de la a.
+        assert!(s.iure_links("m@x").is_empty());
+        s.iure.status = ready(a);
+        s.iure.links_gen = s.iure.links_gen.wrapping_add(1);
+        assert_eq!(s.iure_links("m@x").len(), 1);
+        let ids = s.iure_calendars();
+        assert!(ids.contains(&cal_id) && ids.contains(&cb.id));
+    }
+
     /// BUG-IURECAL: aplicar la agenda de la instancia una y otra vez no repite citas, y las copias
     /// que ya hubiera (de versiones con el fallo) se quitan dejando una de cada una.
     #[test]
@@ -2163,11 +2354,13 @@ mod tests {
             transport: None,
         })
         .unwrap_or_else(|e| panic!("{e:?}"));
+        s.iure.status = ready("2.ds.iurefficient.com");
         let agenda = iure::sample::agenda(now);
         let want = agenda.events.len();
         assert!(want > 0);
         let count = |s: &Session| {
-            let cal = s.store.calendars().unwrap_or_default().into_iter().find(|c| c.remote_path == IURE_CALENDAR_PATH);
+            let cal =
+                s.store.calendars().unwrap_or_default().into_iter().find(|c| iure::is_calendar_path(&c.remote_path));
             cal.map_or(0, |c| s.store.events_in_calendar(c.id).unwrap_or_default().len())
         };
         for _ in 0..3 {
@@ -2175,7 +2368,7 @@ mod tests {
         }
         assert_eq!(count(&s), want, "tres veces la misma agenda: una copia de cada cita");
         // Copias viejas (como las que dejó el fallo): se quitan al aplicar otra vez.
-        let cal = s.store.calendars().unwrap_or_default().into_iter().find(|c| c.remote_path == IURE_CALENDAR_PATH);
+        let cal = s.store.calendars().unwrap_or_default().into_iter().find(|c| iure::is_calendar_path(&c.remote_path));
         let cal = cal.unwrap_or_else(|| panic!("calendario"));
         let first = s.store.events_in_calendar(cal.id).unwrap_or_default().remove(0);
         for _ in 0..5 {

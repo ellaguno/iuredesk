@@ -28,7 +28,6 @@ use iuredesk_store::{AccountLabel, Store};
 use crate::calendar::Occurrence;
 use crate::iure::FeedItem;
 use crate::lang::{Text, pick};
-use crate::session::{IURE_CALENDAR_PATH, IURE_TASKS_PATH};
 use crate::time::Zone;
 
 /// Un correo «espera respuesta» si lleva al menos esto sin contestar…
@@ -435,7 +434,7 @@ pub fn build(i: &DayInput) -> DaySummary {
         let list = i.lists.iter().find(|l| l.id == t.list);
         let list_name = list.map(|l| l.name.clone()).unwrap_or_default();
         let source = match list {
-            Some(l) if l.remote_path == IURE_TASKS_PATH => TaskSource::Iurefficient,
+            Some(l) if crate::iure::is_tasks_path(&l.remote_path) => TaskSource::Iurefficient,
             Some(l) => match l.account {
                 Some(a) => TaskSource::Account { email: labels.get(&a).map(|x| x.email.clone()).unwrap_or_default() },
                 None => TaskSource::Local,
@@ -485,7 +484,7 @@ pub fn build(i: &DayInput) -> DaySummary {
             occ: o.clone(),
             calendar: cal(o.calendar).map(|c| c.name.clone()).unwrap_or_default(),
             join: meeting_link(&[&o.location, text]),
-            iurefficient: cal(o.calendar).is_some_and(|c| c.remote_path == IURE_CALENDAR_PATH),
+            iurefficient: cal(o.calendar).is_some_and(|c| crate::iure::is_calendar_path(&c.remote_path)),
         }
     };
     let (day_start, day_end, next_end) = (
@@ -803,7 +802,7 @@ pub fn gather(store: &Store, a: GatherArgs) -> DayInput {
     events.retain(|o| !a.hidden.contains(&o.calendar.get()));
     // BUG-IURECAL: la copia que hace Iurefficient de una cita del usuario no se repite.
     let mirrors: Vec<iuredesk_model::CalendarId> =
-        a.calendars.iter().filter(|c| c.remote_path == IURE_CALENDAR_PATH).map(|c| c.id).collect();
+        a.calendars.iter().filter(|c| crate::iure::is_calendar_path(&c.remote_path)).map(|c| c.id).collect();
     crate::calendar::hide_mirrored(&mut events, &mirrors);
     events.truncate(500);
     let mut event_text = HashMap::new();
@@ -906,6 +905,7 @@ pub fn gather(store: &Store, a: GatherArgs) -> DayInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::{IURE_CALENDAR_PATH, IURE_TASKS_PATH};
     use chrono::TimeZone;
     use iuredesk_model::{CalendarId, Flags, Mailbox, TaskId, TaskStatus, ThreadId};
 

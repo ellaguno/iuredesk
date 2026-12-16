@@ -66,7 +66,7 @@ use crate::search::{IndexDoc, SearchIndex};
 pub const REDB_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Versión actual del esquema de redb.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Migración de un esquema `n` a `n + 1` (la posición `i` migra de `i + 1` a `i + 2`).
 type Migration = fn(&WriteTransaction) -> Result<()>;
@@ -79,6 +79,7 @@ const MIGRATIONS: &[Migration] = &[
     migrations::v4_to_v5,
     migrations::v5_to_v6,
     migrations::v6_to_v7,
+    migrations::v7_to_v8,
 ];
 
 /// Clave de la versión de esquema en `meta`.

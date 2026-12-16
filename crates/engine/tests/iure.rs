@@ -267,6 +267,7 @@ async fn unreachable_instance_is_offline_and_never_blocks() {
                     how: "document".into(),
                     remote_ref: None,
                     created: now(),
+                    instance: None,
                 },
             )
             .unwrap();

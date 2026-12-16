@@ -75,6 +75,49 @@ pub enum IureStatus {
     TermsRequired { host: String, email: String },
 }
 
+// ------------------------------------------------------------------ fuente «Iurefficient» por instancia
+
+/// F9.4: ruta remota del calendario que copia la agenda de una instancia, y de su lista de tareas.
+/// Antes de F9.4 había una sola instancia y las rutas no la nombraban ([`LEGACY_CALENDAR_PATH`],
+/// [`LEGACY_TASKS_PATH`]); la primera instancia que se conecta las adopta.
+pub fn calendar_path(host: &str) -> String {
+    format!("{PATH_PREFIX}{host}{CALENDAR_SUFFIX}")
+}
+
+/// Ver [`calendar_path`].
+pub fn tasks_path(host: &str) -> String {
+    format!("{PATH_PREFIX}{host}{TASKS_SUFFIX}")
+}
+
+/// Ruta del calendario «Iurefficient» de antes de F9.4.
+pub const LEGACY_CALENDAR_PATH: &str = "iurefficient:calendar-events";
+/// Ruta de la lista «Iurefficient» de antes de F9.4.
+pub const LEGACY_TASKS_PATH: &str = "iurefficient:tasks";
+const PATH_PREFIX: &str = "iurefficient:";
+const CALENDAR_SUFFIX: &str = ":calendar-events";
+const TASKS_SUFFIX: &str = ":tasks";
+
+/// ¿Es un calendario copiado de una instancia (de cualquiera, o el de antes de F9.4)?
+pub fn is_calendar_path(path: &str) -> bool {
+    path == LEGACY_CALENDAR_PATH || path_host(path, CALENDAR_SUFFIX).is_some()
+}
+
+/// ¿Es una lista de tareas copiada de una instancia (de cualquiera, o la de antes de F9.4)?
+pub fn is_tasks_path(path: &str) -> bool {
+    path == LEGACY_TASKS_PATH || path_host(path, TASKS_SUFFIX).is_some()
+}
+
+/// Instancia (`host[:puerto]`) de un calendario o lista copiados; `None` para los de antes de
+/// F9.4 (sin instancia) y para lo que no es de Iurefficient.
+pub fn path_instance(path: &str) -> Option<&str> {
+    path_host(path, CALENDAR_SUFFIX).or_else(|| path_host(path, TASKS_SUFFIX))
+}
+
+fn path_host<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
+    let host = path.strip_prefix(PATH_PREFIX)?.strip_suffix(suffix)?;
+    (!host.is_empty() && !host.contains(char::is_whitespace)).then_some(host)
+}
+
 impl IureStatus {
     /// `true` si se puede consultar la instancia.
     pub fn is_ready(&self) -> bool {
@@ -711,6 +754,7 @@ pub async fn link(
         how: how.into(),
         remote_ref: remote,
         created: now,
+        instance: Some(sess.account().host()),
     };
     let mut out = Vec::new();
     match target.kind {
@@ -831,6 +875,7 @@ pub async fn create_lead(
         how: "created".into(),
         remote_ref: None,
         created: now,
+        instance: Some(sess.account().host()),
     }];
     // La actividad es un extra: si falla, el lead ya existe.
     if let Ok(mut more) = link(sess, &target, e, LinkOptions::default(), now).await {
@@ -875,6 +920,7 @@ pub async fn create_ticket(sess: &Session, f: &TicketForm, now: DateTime<Utc>) -
         how: "created".into(),
         remote_ref: None,
         created: now,
+        instance: Some(sess.account().host()),
     }])
 }
 
@@ -908,6 +954,7 @@ pub async fn create_task(sess: &Session, f: &TaskForm, now: DateTime<Utc>) -> Re
         how: "created".into(),
         remote_ref: None,
         created: now,
+        instance: Some(sess.account().host()),
     }])
 }
 

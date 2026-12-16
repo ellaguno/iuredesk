@@ -3,8 +3,9 @@
 //! vínculos (`docs/iurefficient-api.md` §3.2), así que IureDesk recuerda lo que hizo para que el
 //! panel contextual muestre «Vinculado a …» al instante y sin conexión.
 //!
-//! Tabla aditiva `email_links`: `Message-ID` normalizado → lista de [`EmailLink`]. No cambia la
-//! versión de esquema.
+//! Tabla `email_links`: `Message-ID` normalizado → lista de [`EmailLink`]. Desde el esquema 8
+//! (F9.4) cada vínculo dice de qué instancia es; los de antes quedan sin instancia hasta que el
+//! motor los asigna a la que estaba conectada ([`Store::claim_email_links`]).
 
 use chrono::{DateTime, Utc};
 use redb::{ReadableDatabase, ReadableTable};
@@ -19,6 +20,10 @@ pub const MAX_LINKS_PER_MESSAGE: usize = 50;
 /// Longitud máxima de la clave (`Message-ID`) y de los textos guardados.
 const MAX_KEY: usize = 998;
 const MAX_TEXT: usize = 500;
+/// Longitud máxima de la instancia (`host[:puerto]`).
+const MAX_INSTANCE: usize = 260;
+/// Mensajes que se revisan como mucho al asignar los vínculos viejos a una instancia.
+const MAX_CLAIM: usize = 200_000;
 
 /// Un vínculo de un correo con una entidad de Iurefficient.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +40,17 @@ pub struct EmailLink {
     pub remote_ref: Option<String>,
     /// Cuándo.
     pub created: DateTime<Utc>,
+    /// Instancia de Iurefficient (`host[:puerto]`) donde vive la entidad. `None` = vínculo de antes
+    /// del esquema 8, de la única instancia que había; el motor lo asigna al conectar.
+    /// Va al final: postcard lee los campos por posición.
+    pub instance: Option<String>,
+}
+
+impl EmailLink {
+    /// ¿Es de la instancia `instance`? (uno sin instancia es de cualquiera: el de antes).
+    pub fn is_from(&self, instance: Option<&str>) -> bool {
+        self.instance.is_none() || self.instance.as_deref() == instance
+    }
 }
 
 /// Clave normalizada de un `Message-ID`: sin `<>` ni espacios, en minúsculas, acotada.
@@ -51,6 +67,7 @@ fn clip_link(l: &EmailLink) -> EmailLink {
         how: codec::clip(&l.how, 32).to_string(),
         remote_ref: l.remote_ref.as_deref().map(|r| codec::clip(r, 200).to_string()),
         created: l.created,
+        instance: l.instance.as_deref().map(|i| codec::clip(i, MAX_INSTANCE).to_string()),
     }
 }
 
@@ -82,7 +99,9 @@ impl Store {
                 Some(g) => codec::decode(g.value()).unwrap_or_default(),
                 None => Vec::new(),
             };
-            list.retain(|l| !(l.kind == link.kind && l.id == link.id && l.how == link.how));
+            list.retain(|l| {
+                !(l.kind == link.kind && l.id == link.id && l.how == link.how && l.instance == link.instance)
+            });
             list.push(link);
             let extra = list.len().saturating_sub(MAX_LINKS_PER_MESSAGE);
             list.drain(..extra);
@@ -92,8 +111,9 @@ impl Store {
         })
     }
 
-    /// Quita los vínculos de un mensaje con una entidad.
-    pub fn remove_email_link(&self, message_id: &str, kind: &str, id: &str) -> Result<()> {
+    /// Quita los vínculos de un mensaje con una entidad de `instance` (y los de antes, sin
+    /// instancia, con ese tipo e id).
+    pub fn remove_email_link(&self, message_id: &str, instance: Option<&str>, kind: &str, id: &str) -> Result<()> {
         let key = link_key(message_id);
         self.write(|tx, _| {
             let mut t = tx.open_table(EMAIL_LINKS)?;
@@ -101,7 +121,8 @@ impl Store {
                 Some(g) => codec::decode(g.value()).unwrap_or_default(),
                 None => return Ok(()),
             };
-            let list: Vec<EmailLink> = list.into_iter().filter(|l| !(l.kind == kind && l.id == id)).collect();
+            let list: Vec<EmailLink> =
+                list.into_iter().filter(|l| !(l.kind == kind && l.id == id && l.is_from(instance))).collect();
             if list.is_empty() {
                 t.remove(key.as_str())?;
             } else {
@@ -109,6 +130,39 @@ impl Store {
                 t.insert(key.as_str(), bytes.as_slice())?;
             }
             Ok(())
+        })
+    }
+}
+
+impl Store {
+    /// Asigna a `instance` los vínculos sin instancia (los de antes del esquema 8). Devuelve
+    /// cuántos mensajes cambiaron. Idempotente: los que ya tienen instancia no se tocan.
+    pub fn claim_email_links(&self, instance: &str) -> Result<usize> {
+        let instance = codec::clip(instance.trim(), MAX_INSTANCE).to_string();
+        if instance.is_empty() {
+            return Err(crate::StoreError::Invalid("instancia vacía".into()));
+        }
+        self.write(|tx, _| {
+            let mut t = tx.open_table(EMAIL_LINKS)?;
+            let mut changed = Vec::new();
+            for row in t.iter()?.take(MAX_CLAIM) {
+                let (k, v) = row?;
+                // Un registro ilegible se deja como está.
+                let Ok(mut list) = codec::decode::<Vec<EmailLink>>(v.value()) else { continue };
+                if list.iter().all(|l| l.instance.is_some()) {
+                    continue;
+                }
+                for l in &mut list {
+                    if l.instance.is_none() {
+                        l.instance = Some(instance.clone());
+                    }
+                }
+                changed.push((k.value().to_string(), codec::encode(&list)?));
+            }
+            for (k, bytes) in &changed {
+                t.insert(k.as_str(), bytes.as_slice())?;
+            }
+            Ok(changed.len())
         })
     }
 }
@@ -126,7 +180,49 @@ mod tests {
             how: how.into(),
             remote_ref: None,
             created: Utc.with_ymd_and_hms(2026, 10, 26, 10, 0, 0).single().unwrap(),
+            instance: Some("2.ds.iurefficient.com".into()),
         }
+    }
+
+    fn link_in(instance: Option<&str>, kind: &str, id: &str, how: &str) -> EmailLink {
+        EmailLink { instance: instance.map(str::to_string), ..link(kind, id, how) }
+    }
+
+    /// F9.4: el mismo caso «241» en dos instancias son dos vínculos; quitar uno no toca el otro.
+    #[test]
+    fn links_are_per_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        let (a, b) = (Some("2.ds.iurefficient.com"), Some("7.ds.iurefficient.com"));
+        s.add_email_link("m@x", &link_in(a, "case", "241", "document")).unwrap();
+        s.add_email_link("m@x", &link_in(b, "case", "241", "document")).unwrap();
+        assert_eq!(s.email_links("m@x").unwrap().len(), 2);
+        s.remove_email_link("m@x", b, "case", "241").unwrap();
+        let l = s.email_links("m@x").unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].instance.as_deref(), a);
+    }
+
+    /// F9.4: los vínculos de antes (sin instancia) pasan a la instancia conectada, una vez.
+    #[test]
+    fn legacy_links_are_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).unwrap();
+        s.add_email_link("a@x", &link_in(None, "lead", "7", "activity")).unwrap();
+        s.add_email_link("a@x", &link_in(Some("7.ds.iurefficient.com"), "case", "1", "document")).unwrap();
+        s.add_email_link("b@x", &link_in(None, "ticket", "9", "comment")).unwrap();
+        // Uno viejo se puede quitar desde cualquier instancia.
+        s.add_email_link("c@x", &link_in(None, "case", "3", "document")).unwrap();
+        s.remove_email_link("c@x", Some("5.ds.iurefficient.com"), "case", "3").unwrap();
+        assert!(s.email_links("c@x").unwrap().is_empty());
+
+        assert_eq!(s.claim_email_links("2.ds.iurefficient.com").unwrap(), 2);
+        assert_eq!(s.claim_email_links("5.ds.iurefficient.com").unwrap(), 0, "ya no hay sin instancia");
+        let a = s.email_links("a@x").unwrap();
+        assert_eq!(a[0].instance.as_deref(), Some("2.ds.iurefficient.com"));
+        assert_eq!(a[1].instance.as_deref(), Some("7.ds.iurefficient.com"));
+        assert_eq!(s.email_links("b@x").unwrap()[0].instance.as_deref(), Some("2.ds.iurefficient.com"));
+        assert!(s.claim_email_links("  ").is_err());
     }
 
     #[test]
@@ -143,9 +239,10 @@ mod tests {
         let s = Store::open(dir.path()).unwrap();
         let l = s.email_links("a@b").unwrap();
         assert_eq!(l.iter().map(|l| l.kind.as_str()).collect::<Vec<_>>(), ["lead", "case"]);
-        s.remove_email_link("a@b", "lead", "7").unwrap();
+        let i = Some("2.ds.iurefficient.com");
+        s.remove_email_link("a@b", i, "lead", "7").unwrap();
         assert_eq!(s.email_links("a@b").unwrap().len(), 1);
-        s.remove_email_link("a@b", "case", "c1").unwrap();
+        s.remove_email_link("a@b", i, "case", "c1").unwrap();
         assert!(s.email_links("a@b").unwrap().is_empty());
         assert!(s.add_email_link("  <> ", &link("case", "1", "document")).is_err());
     }
