@@ -766,6 +766,7 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
     let editing = app.pim.note_editing;
     let can_upload = app.session.iure_can_write();
     let mut upload: Option<NoteId> = None;
+    let mut minutes: Option<NoteId> = None;
     split::center(ui, PaneKind::Detail, |ui| {
         let c = theme::colors(ui);
         let Some(edit) = app.pim.note_edit.as_mut() else {
@@ -799,6 +800,24 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
                     .clicked()
                 {
                     upload = Some(edit.id);
+                }
+                // La minuta de una transcripción con el motor de Iurefficient.
+                if can_upload && edit.body.contains(iuredesk_engine::transcript::PLAY_LINK) {
+                    if app.session.iure_minutes_busy(edit.id) {
+                        ui.add(egui::Spinner::new()).on_hover_text(pick(
+                            "Iurefficient is writing the minutes…",
+                            "Iurefficient está redactando la minuta…",
+                        ));
+                    } else if icons::icon_button(
+                        ui,
+                        Icon::Sparkle,
+                        pick("Minutes with Iurefficient", "Minuta con Iurefficient"),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        minutes = Some(edit.id);
+                    }
                 }
                 // S1.12: escribir aquí (Markdown con estilo) o ver la nota.
                 let toggle = if editing { pick("View", "Ver") } else { pick("Edit here", "Editar aquí") };
@@ -1091,6 +1110,10 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
     if let Some(note) = upload {
         flush_note(app);
         app.iure.dialog = Some(crate::iure::Dialog::Note { note, query: String::new(), picked: None });
+    }
+    if let Some(note) = minutes {
+        flush_note(app);
+        app.iure.dialog = Some(crate::iure::Dialog::Minutes { note, query: String::new(), picked: None });
     }
 }
 

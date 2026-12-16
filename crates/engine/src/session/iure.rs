@@ -190,6 +190,23 @@ enum Msg {
     Plain(Result<Text, IureError>),
     /// UX-32: cómo llama la instancia a los casos («proyecto», «expediente»…).
     Terms(Result<(String, String), IureError>),
+    /// La minuta de una transcripción, redactada por la instancia.
+    Minutes {
+        note: iuredesk_model::NoteId,
+        job: MinutesJob,
+        result: Result<iure::MinutesDoc, IureError>,
+    },
+}
+
+/// Lo que hace falta para guardar la minuta junto a su transcripción.
+#[derive(Clone, Debug)]
+struct MinutesJob {
+    /// Carpeta de la transcripción (ahí va la minuta).
+    folder: String,
+    /// Título de la reunión.
+    title: String,
+    /// Encabezado de la transcripción (grabación, cita, participantes), si lo tiene.
+    header: Option<String>,
 }
 
 /// Parte Iurefficient de la sesión.
@@ -225,6 +242,8 @@ pub(crate) struct Iure {
     task_refs: Option<(u64, Vec<(String, String)>)>,
     /// UX-32: el nombre de los casos en la instancia (singular, plural), si ya se leyó.
     terms: Option<(String, String)>,
+    /// Notas de transcripción cuya minuta está redactando la instancia.
+    minutes_busy: HashSet<iuredesk_model::NoteId>,
 }
 
 /// F7.1: ritmo de la consulta previa de contexto (sin red; probado aparte).
@@ -303,6 +322,7 @@ impl Default for Iure {
             prefetch: Prefetch::default(),
             task_refs: None,
             terms: None,
+            minutes_busy: HashSet::new(),
         }
     }
 }
@@ -561,6 +581,104 @@ impl Session {
                 Ok(())
             }
             Backend::None => Err(self.iure.status.label()),
+        }
+    }
+
+    /// Redacta con el motor de Iurefficient la minuta de una nota de transcripción (en el proyecto
+    /// `case`, o sin proyecto), como el botón de IureTranscribe. Tarda minutos: al terminar, la
+    /// minuta queda como nota nueva en la carpeta de la transcripción y llega un aviso.
+    pub fn iure_compose_minutes(&mut self, id: iuredesk_model::NoteId, case: Option<LinkTarget>) -> Result<(), Text> {
+        if case.as_ref().is_some_and(|c| c.kind != iure::TargetKind::Case) {
+            return Err(Text::new("The minutes can only go to a project.", "La minuta solo puede ir a un proyecto."));
+        }
+        if self.iure.minutes_busy.contains(&id) {
+            return Err(Text::new(
+                "Iurefficient is already writing the minutes of this transcript.",
+                "Iurefficient ya está redactando la minuta de esta transcripción.",
+            ));
+        }
+        let Some(n) = self.store.get_note(id).ok().flatten() else {
+            return Err(Text::new("The note no longer exists.", "La nota ya no existe."));
+        };
+        let segments = crate::transcript::from_markdown(&n.body);
+        if segments.is_empty() {
+            return Err(Text::new(
+                "This note is not a meeting transcript.",
+                "Esta nota no es la transcripción de una reunión.",
+            ));
+        }
+        let transcript = crate::transcript::to_plain(&segments);
+        let attendees = crate::transcript::participants(&n.body);
+        let note_title = super::notes::note_title(&n);
+        let title = ["Transcripción — ", "Transcript — "]
+            .iter()
+            .find_map(|p| note_title.strip_prefix(p))
+            .unwrap_or(&note_title)
+            .trim()
+            .to_string();
+        let header = n
+            .body
+            .split("\n\n")
+            .next()
+            .filter(|p| p.contains("**Grabación:**") || p.contains("**Recording:**"))
+            .map(|p| p.trim().to_string());
+        let job = MinutesJob { folder: self.note_folder(&n), title: title.clone(), header };
+        let case_id = case.map(|c| c.id);
+        match self.iure.backend.clone() {
+            Backend::Sample => {
+                let doc = iure::sample::minutes(&title, &attendees);
+                self.iure.minutes_busy.insert(id);
+                self.iure_spawn(async move { Msg::Minutes { note: id, job, result: Ok(doc) } });
+            }
+            Backend::Live(s) => {
+                self.iure.minutes_busy.insert(id);
+                self.iure_spawn(async move {
+                    let result = iure::compose_minutes(&s, case_id, &title, transcript, attendees).await;
+                    Msg::Minutes { note: id, job, result }
+                });
+            }
+            Backend::None => return Err(self.iure.status.label()),
+        }
+        self.notices.push(Notice::info(
+            "Iurefficient is writing the minutes. It takes a few minutes; you'll get a notice.",
+            "Iurefficient está redactando la minuta. Tarda unos minutos; te avisaremos.",
+        ));
+        Ok(())
+    }
+
+    /// ¿La instancia está redactando la minuta de esta nota?
+    pub fn iure_minutes_busy(&self, id: iuredesk_model::NoteId) -> bool {
+        self.iure.minutes_busy.contains(&id)
+    }
+
+    /// Guarda la minuta como nota nueva junto a su transcripción, sin cambiar lo que se ve.
+    fn iure_save_minutes(&mut self, job: &MinutesJob, doc: &iure::MinutesDoc) -> Result<(), Text> {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(h) = &job.header {
+            parts.push(h.clone());
+        }
+        if let Some(l) = &doc.link {
+            parts.push(format!("[{}]({l})", crate::lang::pick("Open in Iurefficient", "Abrir en Iurefficient")));
+        }
+        match doc.content.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            Some(c) => parts.push(c.to_string()),
+            None => parts.push(format!(
+                "_{} {}_",
+                crate::lang::pick("The minutes are in Iurefficient as", "La minuta está en Iurefficient como"),
+                if doc.file_name.is_empty() { doc.blueprint.clone() } else { doc.file_name.clone() }
+            )),
+        }
+        let body = format!("{}\n", parts.join("\n\n"));
+        let title = format!("{} — {}", crate::lang::pick("Minutes (Iurefficient)", "Minuta (Iurefficient)"), job.title);
+        let (module, focus) = (self.module, self.note_focus());
+        let saved = self.new_note_in(&job.folder).is_ok()
+            && self.note_focus().is_some_and(|id| self.save_note(id, &title, &body).is_ok());
+        self.module = module;
+        self.set_note_focus(focus);
+        if saved {
+            Ok(())
+        } else {
+            Err(Text::new("The minutes could not be saved as a note.", "No se pudo guardar la minuta como nota."))
         }
     }
 
@@ -1458,6 +1576,33 @@ impl Session {
                 {
                     self.iure.terms = Some(t);
                     self.data_gen = self.data_gen.wrapping_add(1);
+                }
+            }
+            Msg::Minutes { note, job, result } => {
+                self.iure.minutes_busy.remove(&note);
+                match result {
+                    Ok(doc) => {
+                        self.iure_on_success();
+                        match self.iure_save_minutes(&job, &doc) {
+                            Ok(()) => {
+                                let where_ =
+                                    if job.folder.is_empty() { String::new() } else { format!(" ({})", job.folder) };
+                                self.notices.push(Notice::success(
+                                    format!("Minutes from Iurefficient saved next to the transcript{where_}."),
+                                    format!("Minuta de Iurefficient guardada junto a la transcripción{where_}."),
+                                ));
+                            }
+                            Err(t) => self.notices.push(Notice::error(t)),
+                        }
+                    }
+                    Err(e) => {
+                        self.iure_on_error(&e);
+                        let t = e.text();
+                        self.notices.push(Notice::error(Text::new(
+                            format!("No minutes: {}", t.en),
+                            format!("Sin minuta: {}", t.es),
+                        )));
+                    }
                 }
             }
             Msg::Plain(r) => match r {

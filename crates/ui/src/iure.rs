@@ -42,6 +42,12 @@ pub enum Dialog {
         query: String,
         picked: Option<LinkTarget>,
     },
+    /// Minuta de una transcripción con el motor de Iurefficient (en un proyecto o sin él).
+    Minutes {
+        note: iuredesk_model::NoteId,
+        query: String,
+        picked: Option<LinkTarget>,
+    },
 }
 
 /// Estado de la interfaz de Iurefficient.
@@ -402,6 +408,7 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
         Dialog::Ticket { .. } => pick("Create ticket", "Crear ticket"),
         Dialog::Task { .. } => pick("Create task", "Crear tarea"),
         Dialog::Note { .. } => pick("Upload to Iurefficient", "Subir a Iurefficient"),
+        Dialog::Minutes { .. } => pick("Minutes with Iurefficient", "Minuta con Iurefficient"),
     };
     egui::Window::new(title)
         .id(egui::Id::unique("iure-dialog"))
@@ -633,6 +640,70 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                             }
                         });
                     }
+                }
+                Dialog::Minutes { note, query, picked } => {
+                    let (one, _) = app.session.case_terms();
+                    ui.label(RichText::new(pick(
+                        "Iurefficient writes the minutes of this transcript with its minutes format, like IureTranscribe does. They come back as a new note in this folder.",
+                        "Iurefficient redacta la minuta de esta transcripción con su formato de minuta, como en IureTranscribe. Vuelve como nota nueva en esta carpeta.",
+                    )).color(c.text));
+                    let l = ui.label(
+                        RichText::new(format!(
+                            "{} {} {}",
+                            pick("Save it in a", "Guardarla en un"),
+                            one.to_lowercase(),
+                            pick("(optional)", "(opcional)")
+                        ))
+                        .color(c.text_muted),
+                    );
+                    let r = ui
+                        .add(egui::TextEdit::singleline(query).desired_width(f32::INFINITY).hint_text("241/2026, Acme…"))
+                        .labelled_by(l.id);
+                    if r.changed() {
+                        app.session.iure_search_targets(query);
+                    }
+                    let (_, found, busy) = app.session.iure_targets();
+                    let found: Vec<LinkTarget> = found.iter().filter(|t| t.kind == TargetKind::Case).cloned().collect();
+                    if busy {
+                        ui.add(egui::Spinner::new());
+                    }
+                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                        if ui.selectable_label(picked.is_none(), format!("{} {}", pick("No", "Sin"), one.to_lowercase())).clicked() {
+                            *picked = None;
+                        }
+                        for t in &found {
+                            let sel = picked.as_ref().is_some_and(|p| p.id == t.id);
+                            let r = ui.selectable_label(sel, format!("{one} · {}", t.label));
+                            if let Some(dt) = &t.detail {
+                                ui.label(small(ui, dt));
+                            }
+                            if r.clicked() {
+                                *picked = Some(t.clone());
+                            }
+                        }
+                        if found.is_empty() && query.trim().chars().count() >= 2 && !busy {
+                            ui.label(small(ui, pick("Nothing found.", "No se encontró nada.")));
+                        }
+                    });
+                    ui.separator();
+                    ui.label(small(
+                        ui,
+                        pick(
+                            "Sent to your Iurefficient instance: the sentences of the transcript and the participants (not the recording). It uses your plan's AI.",
+                            "Se envía a tu instancia de Iurefficient: las frases de la transcripción y los participantes (no la grabación). Usa la IA de tu plan.",
+                        ),
+                    ));
+                    ui.horizontal(|ui| {
+                        if iurefficient_ui::primary_button(ui, pick("Write minutes", "Redactar minuta")).clicked() {
+                            match app.session.iure_compose_minutes(*note, picked.clone()) {
+                                Ok(()) => close = true,
+                                Err(e) => err = Some(e),
+                            }
+                        }
+                        if ui.button(pick("Cancel", "Cancelar")).clicked() {
+                            close = true;
+                        }
+                    });
                 }
                 Dialog::Task { msg, form, due_text } => {
                     field(ui, pick("Title", "Título"), &mut form.title);

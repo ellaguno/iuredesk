@@ -173,6 +173,41 @@ pub fn play_secs(link: &str) -> Option<u32> {
     link.trim().strip_prefix(PLAY_LINK).and_then(|t| t.split(['&', '#']).next()).and_then(|t| t.parse().ok())
 }
 
+/// Las frases como las da IureTranscribe (`[HH:MM:SS] Hablante: texto`, una por línea): lo que se
+/// sube a Iurefficient para redactar la minuta (sin el encabezado de la nota, que lleva rutas
+/// locales).
+pub fn to_plain(segments: &[Segment]) -> String {
+    let mut out = String::new();
+    for s in segments.iter().take(MAX_SEGMENTS) {
+        out.push_str(&format!("[{}] ", clock(s.start)));
+        if let Some(w) = &s.speaker {
+            out.push_str(w);
+            out.push_str(": ");
+        }
+        out.push_str(s.text.trim());
+        out.push('\n');
+    }
+    out
+}
+
+/// Participantes del encabezado de la nota (`**Participantes:** Ana, Luis`), como mucho 50.
+pub fn participants(md: &str) -> Vec<String> {
+    md.lines()
+        .take(40)
+        .find_map(|l| {
+            let l = l.trim();
+            l.strip_prefix("**Participantes:**").or_else(|| l.strip_prefix("**Participants:**")).map(str::to_string)
+        })
+        .map(|rest| {
+            rest.split([',', ';'])
+                .map(|p| p.trim().chars().take(MAX_SPEAKER * 3).collect::<String>())
+                .filter(|p| !p.is_empty())
+                .take(50)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// La ruta de la grabación que lleva el encabezado de la nota (`**Grabación:** \`/ruta.wav\``).
 pub fn audio_path(md: &str) -> Option<PathBuf> {
     md.lines().take(40).find_map(|l| {
@@ -226,6 +261,24 @@ y también la 5.\n\
         assert_eq!(play_secs("iuredesk://play?t=83"), Some(83));
         assert_eq!(play_secs("https://x"), None);
         assert_eq!(clock(3727), "01:02:07");
+    }
+
+    /// Lo que se sube para la minuta: las frases sin el encabezado (rutas locales) y los
+    /// participantes del encabezado.
+    #[test]
+    fn plain_text_and_participants_for_minutes() {
+        let segs = parse_timestamped(FROM_IURETRANSCRIBE);
+        let note = format!(
+            "**Grabación:** `/home/ana/junta.wav`  \n**Participantes:** Ana, Luis Pérez;  , Eva\n\n{}\n",
+            to_markdown(&segs)
+        );
+        let plain = to_plain(&from_markdown(&note));
+        assert!(plain.starts_with("[00:00:03] Ana: Empecemos por el contrato.\n"));
+        assert!(plain.contains("[00:00:59] Sin hablante"));
+        assert!(!plain.contains("junta.wav"), "sin la ruta local");
+        assert_eq!(parse_timestamped(&plain), segs, "IureTranscribe y la instancia lo leen igual");
+        assert_eq!(participants(&note), vec!["Ana", "Luis Pérez", "Eva"]);
+        assert!(participants("sin encabezado").is_empty());
     }
 
     proptest::proptest! {

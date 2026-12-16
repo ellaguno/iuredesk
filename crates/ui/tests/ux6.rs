@@ -262,3 +262,48 @@ fn note_uploads_to_an_iurefficient_project() {
     settle(&mut h);
     assert!(h.query_all_by_label_contains("Nota subida a proyecto 241/2026").next().is_some(), "el aviso");
 }
+
+/// La minuta de una transcripción con el motor de Iurefficient (lo que ofrece IureTranscribe): el
+/// botón solo sale en notas de transcripción; sin proyecto, la minuta vuelve como nota nueva en la
+/// misma carpeta, con el encabezado de la reunión y la liga a Iurefficient, sin cambiar la nota
+/// que se ve.
+#[test]
+fn transcript_note_gets_minutes_from_iurefficient() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let notes = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path());
+    a.session.notes_fs_for_tests(notes.path().to_path_buf(), Duration::from_millis(30));
+    assert!(a.session.notes_fs_flush(Duration::from_secs(10)));
+    a.session.module = Module::Notes;
+    with_editor(&mut a);
+    let folder = "Reuniones/2026-10-21 Junta";
+    a.session.new_note_in(folder).unwrap();
+    let id = a.session.note_focus().unwrap();
+    let segs = iuredesk_engine::transcript::parse_timestamped("[00:00:03] Ana: Empecemos.\n[00:01:23] Luis: Va.\n");
+    let body = format!(
+        "**Grabación:** `/tmp/junta.wav`  \n**Participantes:** Ana, Luis\n\n{}\n",
+        iuredesk_engine::transcript::to_markdown(&segs)
+    );
+    a.session.save_note(id, "Transcripción — Junta", &body).unwrap();
+    a.session.set_notes_folder_view(folder);
+    let mut h = harness(a);
+    settle(&mut h);
+    h.get_by_label("Minuta con Iurefficient").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Sin proyecto").is_some(), "sin proyecto por omisión");
+    h.get_by_label("Redactar minuta").click();
+    settle(&mut h);
+    assert!(
+        h.query_all_by_label_contains("Minuta de Iurefficient guardada junto a la transcripción").next().is_some(),
+        "el aviso"
+    );
+    assert_eq!(h.state().session.note_focus(), Some(id), "la nota que se ve no cambia");
+    let s = &h.state().session;
+    let m = s.notes_matching("").into_iter().find(|n| n.title == "Minuta (Iurefficient) — Junta").expect("la minuta");
+    assert_eq!(s.note_folder(&m), folder);
+    assert!(m.body.starts_with("**Grabación:** `/tmp/junta.wav`"));
+    assert!(m.body.contains("[Abrir en Iurefficient](https://"));
+    assert!(m.body.contains("**Asistentes:** Ana, Luis"));
+    assert!(!s.iure_minutes_busy(id));
+}

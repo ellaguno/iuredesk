@@ -1068,6 +1068,179 @@ pub async fn user_id(sess: &Session) -> Result<String, IureError> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Minuta de una reunión con el motor de Iurefficient
+
+/// Espera entre consultas mientras la instancia extrae el texto o compone la minuta.
+pub const MINUTES_POLL: Duration = Duration::from_secs(3);
+/// Consultas como mucho a que la instancia tenga el texto de la transcripción (~1 min).
+const MINUTES_TEXT_TRIES: usize = 20;
+/// Consultas como mucho al estado de la composición (~30 min, como IureTranscribe).
+const MINUTES_COMPOSE_TRIES: usize = 600;
+/// Tamaño máximo de la minuta que se descarga para mostrarla como nota.
+const MAX_MINUTES_BYTES: usize = 4 * 1024 * 1024;
+/// Texto máximo de la transcripción que se sube (unas 10 h de reunión).
+pub const MAX_TRANSCRIPT_UPLOAD: usize = 2_000_000;
+
+/// La minuta que redactó la instancia.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MinutesDoc {
+    /// Formato con que se redactó («Minuta de reunión»…).
+    pub blueprint: String,
+    /// El texto, si la instancia la dio en Markdown o texto (no en .docx o .pdf).
+    pub content: Option<String>,
+    /// Dónde verla en la instancia (absoluta, `https://…`).
+    pub link: Option<String>,
+    /// Nombre del archivo en la instancia.
+    pub file_name: String,
+}
+
+/// El formato de minuta que se usa: el sugerido que sea minuta o acta, si no cualquier minuta o
+/// acta, si no el sugerido (lo mismo que IureTranscribe).
+pub fn pick_minutes_blueprint(options: &[api::BlueprintOption]) -> Option<&api::BlueprintOption> {
+    let is_minutes = |b: &&api::BlueprintOption| {
+        let t = format!("{} {}", b.genre, b.name).to_lowercase();
+        t.contains("minuta") || t.contains("minute") || t.contains("acta")
+    };
+    options
+        .iter()
+        .find(|b| b.suggested && is_minutes(b))
+        .or_else(|| options.iter().find(is_minutes))
+        .or_else(|| options.iter().find(|b| b.suggested))
+}
+
+/// Enlace de la instancia hecho absoluto (`/documents/…` → `https://host/documents/…`). Solo
+/// rutas propias o `https://`.
+fn absolute_link(base: &str, link: &str) -> Option<String> {
+    let l = link.trim();
+    if l.starts_with("https://") {
+        Some(clip(l, 2_000))
+    } else if l.starts_with('/') && !l.starts_with("//") {
+        Some(clip(&format!("{}{l}", base.trim_end_matches('/')), 2_000))
+    } else {
+        None
+    }
+}
+
+/// Descarga el documento como texto (acotado).
+async fn download_text(sess: &Session, doc_id: &str) -> Result<String, IureError> {
+    let path = format!("/api/documents/{doc_id}/download?download=true");
+    let fetch = async {
+        let resp = sess.request(reqwest::Method::GET, &path).await?.send().await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("{}", crate::lang::pick("Could not download the minutes", "No se pudo descargar la minuta"));
+        }
+        let mut resp = resp;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if bytes.len().saturating_add(chunk.len()) > MAX_MINUTES_BYTES {
+                anyhow::bail!("{}", crate::lang::pick("The minutes are too large", "La minuta es demasiado grande"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    call(fetch).await
+}
+
+/// Redacta la minuta de una reunión con el motor de la instancia, como el botón de IureTranscribe:
+/// sube la transcripción (texto `[HH:MM:SS] Hablante: …`) como documento de tipo transcripción
+/// (en el proyecto `case_id`, o sin proyecto), espera a que la instancia tenga su texto, elige el
+/// formato de minuta, la compone y la descarga si es texto. Puede tardar minutos; cada llamada
+/// tiene su tiempo máximo y las esperas tienen tope.
+pub async fn compose_minutes(
+    sess: &Session,
+    case_id: Option<String>,
+    title: &str,
+    transcript: String,
+    attendees: Vec<String>,
+) -> Result<MinutesDoc, IureError> {
+    if transcript.trim().is_empty() {
+        return Err(IureError::Server(Text::new(
+            "The note has no transcript to write the minutes from.",
+            "La nota no tiene transcripción de la cual redactar la minuta.",
+        )));
+    }
+    let title = clip(title, 160);
+    let mut bytes = transcript.into_bytes();
+    bytes.truncate(MAX_TRANSCRIPT_UPLOAD);
+    let file_name = format!("{}.txt", crate::notes_fs::file_stem(&title));
+    let opts = UploadOptions {
+        title: Some(clip(&format!("{} — {title}", crate::lang::pick("Transcript", "Transcripción")), 200)),
+        document_type: Some("transcript".into()),
+        tags: vec!["iuredesk".into(), "transcripcion".into()],
+        case_id: case_id.clone(),
+        ..Default::default()
+    };
+    let doc = call(api::upload_document_bytes(sess, bytes, &file_name, &opts)).await?;
+    // La instancia extrae el texto en segundo plano.
+    let mut options = None;
+    for i in 0..MINUTES_TEXT_TRIES {
+        let o = call(api::ai_options(sess, &doc.id)).await?;
+        if o.can_generate || o.reason.as_deref() != Some("no_text") || i + 1 == MINUTES_TEXT_TRIES {
+            options = Some(o);
+            break;
+        }
+        tokio::time::sleep(MINUTES_POLL).await;
+    }
+    let Some(options) = options.filter(|o| o.can_generate) else {
+        return Err(IureError::Server(Text::new(
+            "Iurefficient can't write documents from this transcript yet (no text or no AI in your plan). Try again in a moment.",
+            "Iurefficient todavía no puede redactar documentos con esta transcripción (sin texto o sin IA en tu plan). Inténtalo en un momento.",
+        )));
+    };
+    let Some(bp) = pick_minutes_blueprint(&options.blueprints).cloned() else {
+        return Err(IureError::Server(Text::new(
+            "Your Iurefficient instance has no minutes format. Add one in Iurefficient.",
+            "Tu instancia de Iurefficient no tiene un formato de minuta. Agrégalo en Iurefficient.",
+        )));
+    };
+    let req = api::ComposeRequest {
+        case_id,
+        source_document_ids: vec![doc.id.clone()],
+        title: Some(clip(&format!("{} · {title}", bp.name), 200)),
+        attendees: attendees.into_iter().take(50).collect(),
+        ..Default::default()
+    };
+    let task = call(api::compose(sess, &bp.id, &req)).await?;
+    let mut status = None;
+    for _ in 0..MINUTES_COMPOSE_TRIES {
+        tokio::time::sleep(MINUTES_POLL).await;
+        let st = call(api::compose_status(sess, &task)).await?;
+        if st.finished() {
+            status = Some(st);
+            break;
+        }
+    }
+    let Some(st) = status else {
+        return Err(IureError::Server(Text::new(
+            "Iurefficient took too long to write the minutes. Look for them later in Iurefficient.",
+            "Iurefficient tardó demasiado en redactar la minuta. Búscala más tarde en Iurefficient.",
+        )));
+    };
+    if st.state != "SUCCESS" {
+        let why = clip(st.error.as_deref().unwrap_or(""), 300);
+        return Err(IureError::Server(Text::new(
+            format!("Iurefficient could not write the minutes. {why}").trim().to_string(),
+            format!("Iurefficient no pudo redactar la minuta. {why}").trim().to_string(),
+        )));
+    }
+    let base = sess.account().web_url();
+    let link = st.link.as_deref().and_then(|l| absolute_link(&base, l));
+    let Some(doc_id) = st.document_id else {
+        return Ok(MinutesDoc { blueprint: clip(&bp.name, 120), content: None, link, file_name: String::new() });
+    };
+    let info = call(api::document(sess, &doc_id)).await?;
+    let file_name = clip(&info.file_name, 200);
+    let lower = file_name.to_lowercase();
+    let textual = lower.ends_with(".md")
+        || lower.ends_with(".markdown")
+        || lower.ends_with(".txt")
+        || matches!(info.mime_type.as_deref(), Some("text/markdown" | "text/plain"));
+    let content = if textual { Some(download_text(sess, &doc_id).await?) } else { None };
+    Ok(MinutesDoc { blueprint: clip(&bp.name, 120), content, link, file_name })
+}
+
+// ---------------------------------------------------------------------------------------------
 // Buzón de ejemplo
 
 /// Respuestas sin red para el buzón de ejemplo y las capturas (deterministas).
@@ -1274,11 +1447,59 @@ pub mod sample {
             ],
         }
     }
+
+    /// Minuta de ejemplo (sin red).
+    pub fn minutes(title: &str, attendees: &[String]) -> MinutesDoc {
+        let who = if attendees.is_empty() { "—".to_string() } else { attendees.join(", ") };
+        MinutesDoc {
+            blueprint: "Minuta de reunión".into(),
+            content: Some(format!(
+                "# Minuta · {title}\n\n**Asistentes:** {who}\n\n## Acuerdos\n\n- Revisar la cláusula 4 del contrato.\n\n## Compromisos\n\n- [ ] Enviar la propuesta revisada.\n"
+            )),
+            link: Some("https://demo.iurefficient.com/documents/d-minuta".into()),
+            file_name: "minuta.md".into(),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bp(name: &str, genre: &str, suggested: bool) -> api::BlueprintOption {
+        api::BlueprintOption {
+            id: name.into(),
+            name: name.into(),
+            description: String::new(),
+            genre: genre.into(),
+            section_count: 0,
+            has_design: false,
+            suggested,
+        }
+    }
+
+    /// La minuta se redacta con el formato de minuta (sugerido primero), como en IureTranscribe.
+    #[test]
+    fn picks_the_minutes_blueprint() {
+        let v = vec![bp("Resumen", "summary", true), bp("Acta de junta", "acta", false), bp("Minuta", "minutes", true)];
+        assert_eq!(pick_minutes_blueprint(&v).map(|b| b.id.as_str()), Some("Minuta"));
+        let v = vec![bp("Resumen", "summary", true), bp("Acta de junta", "otro", false)];
+        assert_eq!(pick_minutes_blueprint(&v).map(|b| b.id.as_str()), Some("Acta de junta"));
+        let v = vec![bp("Escrito", "x", false), bp("Resumen", "summary", true)];
+        assert_eq!(pick_minutes_blueprint(&v).map(|b| b.id.as_str()), Some("Resumen"));
+        assert!(pick_minutes_blueprint(&[bp("Escrito", "x", false)]).is_none());
+    }
+
+    /// Solo enlaces propios de la instancia o `https://`.
+    #[test]
+    fn minutes_link_is_absolute_and_safe() {
+        let base = "https://acme.iurefficient.com/";
+        assert_eq!(absolute_link(base, "/documents/7").as_deref(), Some("https://acme.iurefficient.com/documents/7"));
+        assert_eq!(absolute_link(base, "https://x.mx/d").as_deref(), Some("https://x.mx/d"));
+        assert_eq!(absolute_link(base, "//evil.com/x"), None);
+        assert_eq!(absolute_link(base, "javascript:alert(1)"), None);
+        assert_eq!(absolute_link(base, "file:///etc/passwd"), None);
+    }
 
     #[test]
     fn free_mail_is_not_an_organization() {
