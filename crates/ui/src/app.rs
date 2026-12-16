@@ -1202,6 +1202,15 @@ impl DeskApp {
             crate::pim::new_note_in_editor(self, ctx);
             return;
         }
+        // P.7: desde la paleta o un atajo, «Guardar búsqueda…» pregunta el nombre.
+        if id == "mail.save_search" && !self.session.search_query().trim().is_empty() {
+            self.mail.folder_dialog = Some(crate::mail::FolderDialog {
+                kind: crate::mail::FolderDialogKind::SaveSearch,
+                name: String::new(),
+                error: None,
+            });
+            return;
+        }
         match self.session.run(id) {
             Ok(out) => self.outcome(ctx, out),
             Err(e) => self.notice(Notice::error(e.text())),
@@ -1447,12 +1456,16 @@ impl DeskApp {
         let w = rail_width(ui.ctx());
         let current = self.session.module.key();
         let mut clicked: Option<String> = None;
+        let mut drop_rail: Option<&'static str> = None;
         let tint = self.session.prefs.sidebar_color;
         crate::widgets::side_left(ui, "rail", PaneKind::Rail, w, w..=w, tint, |ui| {
             let full = ui.max_rect();
             if let Some(id) = nav_rail(ui, &items, current) {
                 clicked = Some(id.to_string());
             }
+            // P.8: soltar correos sobre Calendario, Tareas o Notas.
+            let top: Vec<&str> = items.iter().filter(|i| !i.bottom).map(|i| i.id).collect();
+            drop_rail = crate::mail_drag::target(ui, &top, full, w - 12.0);
             // Estado sobre el botón de sincronización (el último del pie del riel).
             let side = w - 12.0;
             let center = egui::pos2(full.center().x, full.bottom() - 6.0 - side / 2.0);
@@ -1480,6 +1493,10 @@ impl DeskApp {
                 _ => {}
             }
         });
+        if let Some(cmd) = drop_rail {
+            let ctx = ui.ctx().clone();
+            self.run(&ctx, cmd);
+        }
         match clicked.as_deref() {
             Some("settings") => self.open_settings(crate::settings::Section::Accounts, None, None),
             Some("sync") => self.sync_clicked(&ui.ctx().clone()),

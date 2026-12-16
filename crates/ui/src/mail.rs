@@ -66,6 +66,8 @@ pub struct MailState {
     pub(crate) toggle_check: bool,
     /// UX-26: id de la lista (para que `u` le devuelva el foco del teclado).
     pub(crate) list_id: Option<egui::Id>,
+    /// P.8: pulsación (hora de inicio) que ya empezó un arrastre de correos (una por pulsación).
+    drag_press: Option<f64>,
     /// F7.1: «Nueva carpeta…» / «Renombrar…» abierto.
     pub(crate) folder_dialog: Option<FolderDialog>,
     /// UX-3: lectura enfocada (sin carpetas ni lista; Esc vuelve).
@@ -83,8 +85,19 @@ pub struct MailState {
 /// Qué pide el diálogo de carpeta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FolderDialogKind {
-    New { account: AccountId, parent: Option<iuredesk_model::FolderId> },
-    Rename { folder: iuredesk_model::FolderId },
+    New {
+        account: AccountId,
+        parent: Option<iuredesk_model::FolderId>,
+    },
+    Rename {
+        folder: iuredesk_model::FolderId,
+    },
+    /// P.7: guardar la búsqueda actual como carpeta inteligente.
+    SaveSearch,
+    /// P.7: renombrar una carpeta inteligente.
+    RenameSmart {
+        id: u32,
+    },
 }
 
 /// Diálogo de nombre de carpeta.
@@ -129,6 +142,7 @@ impl Default for MailState {
             row_snooze: None,
             toggle_check: false,
             list_id: None,
+            drag_press: None,
             focus: false,
             strip_open: false,
             readers: Vec::new(),
@@ -505,6 +519,7 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
                 app.mail.search.clear();
             }
         }
+        smart_section(app, ui, current, searching);
         ui.add_space(12.0);
         section_label(ui, pick("Accounts", "Cuentas"));
         ui.add_space(2.0);
@@ -537,6 +552,7 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
             let mut action: Option<bool> = None;
             let manage = app.session.can_manage_folders(l.id);
             let mut folder_act: Option<FolderAct> = None;
+            let mut drop_to: Option<iuredesk_model::FolderId> = None;
             let mut recolor: Option<Option<u32>> = None;
             egui::Popup::context_menu(&head).show(|ui| {
                 // UX-28: color de la cuenta.
@@ -617,6 +633,10 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
                             app.session.select_folder(FolderSel::Folder(fid));
                             app.mail.search.clear();
                         }
+                        // P.8: soltar correos aquí los mueve a esta carpeta.
+                        if crate::mail_drag::folder(ui, &r, &name) {
+                            drop_to = Some(fid);
+                        }
                         // F7.1: clic derecho → nueva (sub)carpeta, renombrar, eliminar.
                         if manage {
                             egui::Popup::context_menu(&r).show(|ui| {
@@ -658,6 +678,9 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
                     });
                 }
             }
+            if let Some(f) = drop_to.take() {
+                app.run(&ctx, &format!("mail.move:{}", f.get()));
+            }
             match folder_act {
                 Some(FolderAct::New(account, parent)) => {
                     app.mail.folder_dialog = Some(FolderDialog {
@@ -688,6 +711,52 @@ fn folders(app: &mut DeskApp, ui: &mut Ui) {
             app.run(&ctx, "app.add_account");
         }
     });
+}
+
+/// P.7: las carpetas inteligentes, con sus no leídos; clic derecho para renombrar o borrar.
+fn smart_section(app: &mut DeskApp, ui: &mut Ui, current: FolderSel, searching: bool) {
+    let smart: Vec<(u32, String)> = app.session.smart_folders().iter().map(|s| (s.id, s.name.clone())).collect();
+    if smart.is_empty() {
+        return;
+    }
+    ui.add_space(12.0);
+    section_label(ui, pick("Smart folders", "Carpetas inteligentes"));
+    ui.add_space(2.0);
+    let mut act: Option<(u32, String, bool)> = None;
+    for (id, name) in smart {
+        let unread = app.session.smart_unread(id);
+        let on = !searching && current == FolderSel::Smart(id);
+        let r = sidebar_item(ui, Some(Icon::Search), &name, u32::try_from(unread).unwrap_or(u32::MAX), on);
+        if r.clicked() {
+            app.session.select_folder(FolderSel::Smart(id));
+            app.mail.search.clear();
+        }
+        let query = app.session.smart_folder(id).map(|s| s.query.clone()).unwrap_or_default();
+        let r = r.on_hover_text(format!("{} {query}", pick("Search:", "Búsqueda:")));
+        egui::Popup::context_menu(&r).show(|ui| {
+            if icons::menu_item(ui, Some(Icon::Rename), pick("Rename…", "Renombrar…")).clicked() {
+                act = Some((id, name.clone(), false));
+                ui.close();
+            }
+            if icons::menu_item(ui, Some(Icon::Trash), pick("Delete smart folder", "Eliminar carpeta inteligente"))
+                .clicked()
+            {
+                act = Some((id, name.clone(), true));
+                ui.close();
+            }
+        });
+    }
+    match act {
+        Some((id, _, true)) => {
+            let ctx = ui.ctx().clone();
+            app.run(&ctx, &format!("mail.delete_smart:{id}"));
+        }
+        Some((id, name, false)) => {
+            app.mail.folder_dialog =
+                Some(FolderDialog { kind: FolderDialogKind::RenameSmart { id }, name, error: None });
+        }
+        None => {}
+    }
 }
 
 /// Encabezado plegable de una cuenta, con su ojo (UX-17). Devuelve el encabezado y si se pulsó el
@@ -1141,6 +1210,19 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
                     collapse_list = true;
                 }
                 crate::rules_ui::iure_filter_button(app, ui);
+                // P.7: la búsqueda en curso se guarda como carpeta inteligente.
+                if !app.session.search_query().trim().is_empty()
+                    && icons::icon_button(
+                        ui,
+                        Icon::Folder,
+                        pick("Save as smart folder", "Guardar como carpeta inteligente"),
+                        true,
+                    )
+                    .clicked()
+                {
+                    app.mail.folder_dialog =
+                        Some(FolderDialog { kind: FolderDialogKind::SaveSearch, name: String::new(), error: None });
+                }
                 let conv_on = app.session.prefs.conversations;
                 let r = icons::icon_button(
                     ui,
@@ -1242,6 +1324,9 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
         lv = lv.row_height(h).header(false);
     }
     let mut hovered_row: Option<MessageId> = None;
+    // P.8: dónde empezó la pulsación (para saber qué fila se arrastra).
+    let press = ui.input(|i| i.pointer.press_origin().filter(|_| i.pointer.primary_down()));
+    let mut press_row: Option<MessageId> = None;
     // UX-25: iconos de la fila bajo el ratón (en lugar de la fecha) y su estado.
     let mut row_tools: Option<(MessageId, Rect, bool)> = None;
     let out = lv.show(ui, &mut mail.list, key_of, |row| {
@@ -1250,6 +1335,9 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
         let row_hovered = hover.is_some_and(|p| p.y >= row.rect.top() && p.y < row.rect.bottom());
         if row_hovered {
             hovered_row = Some(id);
+        }
+        if press.is_some_and(|p| p.y >= row.rect.top() && p.y < row.rect.bottom()) {
+            press_row = Some(id);
         }
         let Some(env) = session.envelope(id).cloned() else { return };
         let unread = !env.flags.seen;
@@ -1472,6 +1560,42 @@ fn message_list(app: &mut DeskApp, ui: &mut Ui) {
     mail.hover_row = hovered_row.filter(|_| on_list).map(|id| (id, pass));
     let tool = row_tools.filter(|_| on_list).and_then(|(id, strip, seen)| row_tools_ui(ui, id, strip, seen));
     mail.list_id = Some(out.response.id);
+    // P.8: arrastrar correos (al riel o a una carpeta). Se lee del puntero, sin otro widget
+    // encima de la lista (taparla le quitaría el foco y el teclado): apretar en una fila y mover
+    // unos píxeles empieza el arrastre, uno por pulsación.
+    let started = ui.input(|i| {
+        let moved = match (i.pointer.press_origin(), i.pointer.latest_pos()) {
+            (Some(a), Some(b)) => a.distance(b) > 6.0,
+            _ => false,
+        };
+        i.pointer.primary_down().then(|| i.pointer.press_start_time()).flatten().filter(|_| moved)
+    });
+    let on_body = press.is_some_and(|p| {
+        out.response.rect.with_max_x(out.response.rect.right() - 14.0).contains(p)
+            && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
+    });
+    if let (Some(t), Some(id), true) = (started, press_row, on_body)
+        && mail.drag_press != Some(t)
+        && !crate::mail_drag::active(ui.ctx())
+    {
+        mail.drag_press = Some(t);
+        let selected: Vec<MessageId> = mail.list.selection.keys().map(MessageId).collect();
+        // Como en Outlook: arrastrar una fila sin seleccionar arrastra solo esa (y la selecciona).
+        let ids = if selected.contains(&id) {
+            selected
+        } else {
+            if let Some(i) = rows.iter().position(|r| r.id == id) {
+                mail.list.selection.select_only(i, id.get());
+            }
+            vec![id]
+        };
+        session.set_selection(ids.clone(), Some(id));
+        let subject = session.envelope(id).map(|e| e.subject.clone()).unwrap_or_default();
+        egui::DragAndDrop::set_payload(ui.ctx(), crate::mail_drag::MailDrag { ids, subject });
+        // La lista no se desplaza mientras se arrastran correos.
+        ui.ctx().stop_dragging();
+    }
+    crate::mail_drag::chip(ui.ctx());
     // R4.1: la lista es un panel de F6.
     if !panes.contains(&out.response.id) {
         panes.push(out.response.id);
@@ -1648,12 +1772,31 @@ pub(crate) fn folder_dialog(app: &mut DeskApp, ctx: &egui::Context) {
         }
         FolderDialogKind::New { .. } => (pick("New folder", "Nueva carpeta"), pick("Create", "Crear")),
         FolderDialogKind::Rename { .. } => (pick("Rename folder", "Renombrar carpeta"), pick("Rename", "Renombrar")),
+        FolderDialogKind::SaveSearch => {
+            (pick("Save as smart folder", "Guardar como carpeta inteligente"), pick("Save", "Guardar"))
+        }
+        FolderDialogKind::RenameSmart { .. } => {
+            (pick("Rename smart folder", "Renombrar carpeta inteligente"), pick("Rename", "Renombrar"))
+        }
+    };
+    let query = match d.kind {
+        FolderDialogKind::SaveSearch => Some(app.session.effective_search()),
+        FolderDialogKind::RenameSmart { id } => app.session.smart_folder(id).map(|s| s.query.clone()),
+        _ => None,
     };
     let mut answer: Option<bool> = None;
     let modal = egui::Modal::new(egui::Id::unique("folder-dialog")).show(ctx, |ui| {
         ui.set_width(340.0);
         let c = theme::colors(ui);
         ui.label(RichText::new(title).font(theme::bold_font(ui.ctx(), 16.0)).color(c.text));
+        // P.7: qué busca la carpeta inteligente (siempre al día: se vuelve a buscar al abrirla).
+        if let Some(q) = &query {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(RichText::new(format!("{} {q}", pick("Search:", "Búsqueda:"))).color(c.text_muted))
+                    .wrap(),
+            );
+        }
         ui.add_space(8.0);
         let r = ui.add(
             egui::TextEdit::singleline(&mut d.name)
@@ -1701,6 +1844,14 @@ pub(crate) fn folder_dialog(app: &mut DeskApp, ctx: &egui::Context) {
                     })
                 }
                 FolderDialogKind::Rename { folder } => app.session.rename_folder(folder, &d.name),
+                FolderDialogKind::SaveSearch => {
+                    let out = app.session.save_search(&d.name);
+                    if out.is_ok() {
+                        app.mail.search.clear();
+                    }
+                    out
+                }
+                FolderDialogKind::RenameSmart { id } => app.session.rename_smart(id, &d.name),
             };
             match r {
                 Ok(out) => {
@@ -1766,6 +1917,7 @@ fn message_menu(app: &mut DeskApp, resp: &egui::Response) {
     };
     let snoozed = app.session.focused().is_some_and(|m| app.session.is_snoozed(m));
     let mut extra: Option<String> = None;
+    let notes = app.session.notes_available();
     let project = app.suite.hub.installed(iuredesk_engine::iuredesk_integrations::SisterApp::Project);
     // UX-24: lo que se hace con el remitente (sus correos, seleccionarlos, copiar su dirección).
     let sender = app.session.focused().and_then(|id| app.session.envelope(id)).and_then(|e| e.from.first().cloned());
@@ -1792,6 +1944,22 @@ fn message_menu(app: &mut DeskApp, resp: &egui::Response) {
             chosen = Some(mute.0);
             ui.close();
         }
+        // P.8: lo mismo que arrastrar el correo al riel.
+        ui.menu_button(pick("Create from email", "Crear a partir del correo"), |ui| {
+            let mut to = vec![
+                ("mail.to_event", Icon::Calendar, "Appointment", "Cita"),
+                ("mail.to_task", Icon::Tasks, "Task", "Tarea"),
+            ];
+            if notes {
+                to.push(("mail.to_note", Icon::Notes, "Note", "Nota"));
+            }
+            for (id, ic, en, es) in to {
+                if icons::menu_item(ui, Some(ic), pick(en, es)).clicked() {
+                    chosen = Some(id);
+                    ui.close();
+                }
+            }
+        });
         quick_steps_menu(ui, &steps, &mut extra, &mut edit_steps);
         if project
             && icons::menu_item(ui, Some(Icon::Gantt), pick("Task in a project…", "Tarea en un proyecto…")).clicked()

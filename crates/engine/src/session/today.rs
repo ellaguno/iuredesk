@@ -40,6 +40,7 @@ pub fn folder_key(f: FolderSel) -> String {
         FolderSel::Flagged => "flagged".into(),
         FolderSel::Folder(id) => format!("folder:{}", id.get()),
         FolderSel::Outbox => "outbox".into(),
+        FolderSel::Smart(id) => format!("smart:{id}"),
     }
 }
 
@@ -50,6 +51,7 @@ pub fn folder_from_key(s: &str) -> Option<FolderSel> {
         None if s == "outbox" => Some(FolderSel::Outbox),
         Some(("unified", r)) => ROLES.into_iter().find(|x| x.slug() == r).map(FolderSel::Unified),
         Some(("folder", n)) => n.parse::<u64>().ok().map(|n| FolderSel::Folder(FolderId(n))),
+        Some(("smart", n)) => n.parse::<u32>().ok().map(FolderSel::Smart),
         _ => None,
     }
 }

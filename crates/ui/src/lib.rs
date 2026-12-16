@@ -32,6 +32,7 @@ mod invitation;
 mod iure;
 mod iure_badge;
 mod mail;
+mod mail_drag;
 mod md_body;
 mod meeting;
 mod note_diagrams;

@@ -19,6 +19,7 @@ mod iure;
 mod keys;
 mod live;
 mod mail_notes;
+mod mail_to;
 mod mailops;
 mod notes;
 mod notes_files;
@@ -30,6 +31,7 @@ mod quick;
 mod recipients;
 mod rules_glue;
 mod shared;
+mod smart;
 mod tasks;
 mod today;
 mod wizard;
@@ -46,6 +48,7 @@ pub use iure::{
 pub use iuredesk_pim_sync::CalendarCaps;
 pub use live::{AccountSync, SyncStatus};
 pub use mail_notes::{MailNote, MailNotesFolder, is_notes_folder, mail_note_text};
+pub use mail_to::MAX_MAIL_TO;
 pub use mailops::AccountRow;
 pub use notes::{note_matches, note_title};
 pub use notes_files::NoteSaved;
@@ -54,6 +57,7 @@ pub use outbox::OfflineTransport;
 pub(crate) use rules_glue::FOCUS_KEY;
 pub use rules_glue::{IureBadge, IureKind, RulePlace, SieveRow};
 pub use shared::{SharedMailboxAdd, SharedMailboxFailure, can_open_shared};
+pub use smart::{MAX_SMART, MAX_SMART_NAME, MAX_SMART_QUERY, SmartFolder};
 pub use tasks::{TaskCaps, TaskSource};
 pub use today::{folder_from_key, folder_key};
 
@@ -163,6 +167,8 @@ pub enum FolderSel {
     Folder(FolderId),
     /// Bandeja de salida (lo que espera para enviarse).
     Outbox,
+    /// P.7: carpeta inteligente (búsqueda guardada), por su id.
+    Smart(u32),
 }
 
 impl Default for FolderSel {
@@ -275,6 +281,12 @@ pub enum EngineJob {
     /// Índice de personas por uso, leído del almacén (UX-39).
     Recipients(Arc<recipients::RecipientIndex>),
     /// Correos entre el usuario y un contacto (historial de su ficha).
+    /// P.7: no leídos de una carpeta inteligente.
+    SmartCount {
+        id: u32,
+        generation: u64,
+        count: u64,
+    },
     ContactHistory {
         contact: iuredesk_model::ContactId,
         addrs: Vec<String>,
@@ -368,6 +380,8 @@ enum Inverse {
     Rules(Box<rules_glue::RulesUndo>),
     /// Notas (F7.1).
     Note(Box<notes::NoteUndo>),
+    /// P.7: carpetas inteligentes (vuelve la lista anterior).
+    Smart(Box<smart::SmartUndo>),
     /// Tarea agregada (se borra) o borrada (vuelve) (F7.1).
     TaskAdded(TaskId),
     TaskDeleted(Box<Task>),
@@ -499,6 +513,7 @@ pub struct Session {
     /// Índice de personas por uso para las sugerencias de destinatarios (UX-39).
     recipients: recipients::Recipients,
     histories: history::Histories,
+    smart_counts: smart::SmartCounts,
     /// Último error de calendario/contactos avisado (no se repite en cada pasada).
     pim_last_error: Option<Text>,
     /// Iurefficient (F3.1).
@@ -589,6 +604,7 @@ impl Session {
             directory: directory::Directory::default(),
             recipients: recipients::Recipients::default(),
             histories: history::Histories::default(),
+            smart_counts: smart::SmartCounts::default(),
             pim_last_error: None,
             iure: iure::Iure::default(),
             cal: cal::CalState::default(),
@@ -819,6 +835,7 @@ impl Session {
             FolderSel::Flagged => crate::lang::pick("Flagged", "Marcados").to_string(),
             FolderSel::Folder(id) => self.folder(id).map(|f| f.name.clone()).unwrap_or_default(),
             FolderSel::Outbox => crate::lang::pick("Outbox", "Bandeja de salida").to_string(),
+            FolderSel::Smart(id) => self.smart_folder(id).map(|s| s.name.clone()).unwrap_or_default(),
         }
     }
 
@@ -856,6 +873,9 @@ impl Session {
                 self.folders.iter().filter(|f| self.account_visible(f.account)).map(|f| f.id).collect()
             }
             FolderSel::Outbox => Vec::new(),
+            FolderSel::Smart(_) => {
+                self.folders.iter().filter(|f| self.account_visible(f.account)).map(|f| f.id).collect()
+            }
         }
     }
 
@@ -879,13 +899,22 @@ impl Session {
             }));
             return;
         }
-        if self.folder == FolderSel::Flagged {
+        // P.7: una carpeta inteligente es su búsqueda (sin búsqueda guardada, nada).
+        let fixed = match self.folder {
+            FolderSel::Flagged => Some("is:flagged".to_string()),
+            FolderSel::Smart(id) => Some(self.smart_folder(id).map(|s| s.query.clone()).unwrap_or_default()),
+            _ => None,
+        };
+        if let Some(fixed) = fixed {
             let store = Arc::clone(&self.store);
             let hidden = self.prefs.hidden_accounts.clone();
             self.loading = true;
             self.rows_job = Some(self.bg.spawn_blocking(move || {
+                if fixed.trim().is_empty() {
+                    return JobOutput::Engine(EngineJob::Rows { generation, rows: Vec::new() });
+                }
                 let rows = store
-                    .search("is:flagged", 1_000)
+                    .search(&fixed, 1_000)
                     .unwrap_or_default()
                     .into_iter()
                     .filter(|e| !hidden.contains(&e.account.0))
@@ -957,6 +986,7 @@ impl Session {
             FolderSel::Unified(r) => format!("in:{} ", r.slug()),
             FolderSel::Flagged => "is:flagged ".into(),
             FolderSel::Outbox => String::new(),
+            FolderSel::Smart(id) => self.smart_folder(id).map(|s| format!("{} ", s.query)).unwrap_or_default(),
         }
     }
 
@@ -1310,6 +1340,7 @@ impl Session {
                 self.focused.is_some()
             }
             "mail.copy_link" => self.focused.is_some(),
+            "mail.to_event" | "mail.to_task" | "mail.to_note" => self.has_target(),
             "mail.quick_step" => self.has_target() && !self.prefs.quick_steps.is_empty(),
             "mail.unmute" => self.focused.is_some(),
 
@@ -1425,6 +1456,8 @@ impl Session {
             "mail.sweep_sender" => self.run_sweep_sender(arg),
             "mail.quick_step" => self.run_quick_step(arg),
             "mail.new_folder" | "mail.rename_folder" | "mail.delete_folder" => self.run_folder_command(base, arg),
+            "mail.save_search" | "mail.rename_smart" | "mail.delete_smart" => self.run_smart_command(base, arg),
+            "mail.to_event" | "mail.to_task" | "mail.to_note" => self.run_mail_to(base, arg),
             "mail.toggle_account_visible" => {
                 let Some(a) = arg.and_then(|a| a.trim_start_matches("acct:").parse::<u64>().ok()).map(AccountId) else {
                     return Ok(Outcome::Notice(Notice::info(
@@ -1833,6 +1866,7 @@ impl Session {
                 Inverse::ContactEdit(c) => self.undo_contact_edit(*c)?,
                 Inverse::Rules(u) => self.undo_rules(*u)?,
                 Inverse::Note(u) => self.undo_note(*u)?,
+                Inverse::Smart(u) => self.undo_smart(*u),
                 Inverse::TaskAdded(id) => self.undo_task_added(id)?,
                 Inverse::TaskDeleted(t) => self.undo_task_deleted(*t)?,
                 Inverse::Task(t) => {
@@ -2155,6 +2189,10 @@ impl Session {
             }
             EngineJob::Recipients(index) => {
                 self.on_recipients(index);
+                None
+            }
+            EngineJob::SmartCount { id, generation, count } => {
+                self.on_smart_count(id, generation, count);
                 None
             }
             EngineJob::ContactHistory { contact, addrs, found } => {
