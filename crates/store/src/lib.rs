@@ -29,6 +29,7 @@ mod convert;
 mod enc_dir;
 pub mod error;
 mod event_recordings;
+pub mod iure_paths;
 mod links;
 mod mail;
 mod migrations;

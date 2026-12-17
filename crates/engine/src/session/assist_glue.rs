@@ -46,7 +46,13 @@ impl Session {
             .cloned()
             .zip(self.live.tokens.clone());
         ProviderContext {
-            iurefficient: self.iure_remote(),
+            // F9.7: la instancia elegida para el asistente si sigue conectada; si no, la principal.
+            iurefficient: self
+                .prefs
+                .ai_iure_instance
+                .as_deref()
+                .and_then(|h| self.iure_remote_for(Some(h)))
+                .or_else(|| self.iure_remote()),
             microsoft,
             time_zone: crate::time::user_tz(self.zone).name().to_string(),
         }

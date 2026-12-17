@@ -279,6 +279,9 @@ struct MinutesJob {
 /// F9.5: otras instancias conectadas a la vez como mucho (además de la principal).
 const MAX_EXTRAS: usize = 8;
 
+/// F9.7: cada cuánto se relee el registro compartido de cuentas (lo cambian otras apps).
+const REGISTRY_TTL: Duration = Duration::from_secs(5);
+
 /// F9.6: separa el host de la clave de contexto de otra instancia (`host#correo|casos`).
 const CTX_HOST_SEP: char = '#';
 
@@ -383,6 +386,9 @@ pub(crate) struct Iure {
     extras: Vec<Extra>,
     /// F9.6: instancia elegida para el panel y sus acciones (`None` = la principal).
     focus: Option<String>,
+    /// F9.7: el registro compartido leído hace poco (la UI pregunta en cada cuadro y leerlo del
+    /// disco cada vez bloquearía).
+    reg_cache: std::sync::Mutex<Option<(Instant, iurefficient_connect::registry::Registry)>>,
     /// F9.5: avisos de todas las instancias juntos (los de la principal primero).
     merged: Feed,
 }
@@ -482,6 +488,7 @@ impl Default for Iure {
             commitments: None,
             extras: Vec::new(),
             focus: None,
+            reg_cache: std::sync::Mutex::new(None),
             merged: Feed::default(),
         }
     }
@@ -562,6 +569,7 @@ impl Session {
     }
 
     fn iure_connect(&mut self) {
+        self.iure_registry_changed();
         let iu = &mut self.iure;
         iu.generation = iu.generation.wrapping_add(1);
         iu.backend = Backend::None;
@@ -640,6 +648,29 @@ impl Session {
         }
     }
 
+    /// F9.7: el registro compartido (solo en la app), releído como mucho cada pocos segundos.
+    fn iure_registry(&self) -> Option<iurefficient_connect::registry::Registry> {
+        if !matches!(self.iure.setup, Some(IureSetup::System)) {
+            return None;
+        }
+        let Ok(mut c) = self.iure.reg_cache.lock() else { return Some(iurefficient_connect::registry::load()) };
+        match c.as_ref() {
+            Some((at, r)) if at.elapsed() < REGISTRY_TTL => Some(r.clone()),
+            _ => {
+                let r = iurefficient_connect::registry::load();
+                *c = Some((Instant::now(), r.clone()));
+                Some(r)
+            }
+        }
+    }
+
+    /// Tras cambiar el registro desde aquí: la próxima lectura va al disco.
+    fn iure_registry_changed(&self) {
+        if let Ok(mut c) = self.iure.reg_cache.lock() {
+            *c = None;
+        }
+    }
+
     /// F9.6: otra instancia con sesión iniciada mientras la principal sigue conectada.
     fn iure_add_other(&mut self, acc: Account, session: Arc<Remote>, email: String, name: Option<String>) {
         let host = acc.host();
@@ -658,6 +689,7 @@ impl Session {
             }
             _ => {}
         }
+        self.iure_registry_changed();
         self.iure.extras.retain(|e| e.host != host);
         if self.iure.extras.len() >= MAX_EXTRAS {
             self.notices.push(Notice::error(Text::new(
@@ -675,7 +707,7 @@ impl Session {
     /// F9.6: las instancias que IureDesk conoce (la principal primero): las conectadas y, en la
     /// app, las del registro compartido aunque no se hayan podido conectar.
     pub fn iure_instance_list(&self) -> Vec<IureInstance> {
-        let reg = matches!(self.iure.setup, Some(IureSetup::System)).then(iurefficient_connect::registry::load);
+        let reg = self.iure_registry();
         let alias = |h: &str| reg.as_ref().and_then(|r| r.find(h)).map(|e| e.alias.clone()).unwrap_or_default();
         let mut v: Vec<IureInstance> = self
             .iure_instances()
@@ -772,6 +804,7 @@ impl Session {
                 ));
             }
         }
+        self.iure_registry_changed();
         if primary {
             self.iure.who = None;
             self.iure_connect();
@@ -793,11 +826,12 @@ impl Session {
                     format!("{host} no está entre tus instancias de Iurefficient."),
                 ));
             };
-            let color = iurefficient_connect::registry::load().get(&acc).and_then(|e| e.color.clone());
+            let color = self.iure_registry().and_then(|r| r.get(&acc).and_then(|e| e.color.clone()));
             iurefficient_connect::registry::set_label(&acc, &alias, color.as_deref()).map_err(|e| {
                 Text::new(format!("The name could not be saved ({e})."), format!("No se pudo guardar el nombre ({e})."))
             })?;
         }
+        self.iure_registry_changed();
         self.iure_rename_sources(host, &alias);
         Ok(())
     }
@@ -1405,7 +1439,7 @@ impl Session {
         let live: Vec<String> =
             self.iure.extras.iter().filter(|e| e.session.is_some()).map(|e| e.host.clone()).collect();
         if !live.is_empty() {
-            let reg = matches!(self.iure.setup, Some(IureSetup::System)).then(iurefficient_connect::registry::load);
+            let reg = self.iure_registry();
             let name = |h: &str| {
                 reg.as_ref().and_then(|r| r.find(h)).map(|e| e.label().to_string()).unwrap_or_else(|| h.to_string())
             };
@@ -2372,6 +2406,7 @@ impl Session {
                 match &mut self.iure.setup {
                     Some(IureSetup::System) => {
                         let _ = iurefficient_connect::account::set_active(&acc, APP);
+                        self.iure_registry_changed();
                     }
                     Some(IureSetup::Several { accounts, .. }) => {
                         accounts.retain(|a| a.host() != host);
@@ -2559,9 +2594,9 @@ impl Session {
     /// Nombre de la fuente de `host`: «Iurefficient» si es la única; con varias, con su instancia.
     fn iure_source_name(&self, host: &str, others: bool) -> String {
         // F9.6: con alias en el registro, ese nombre (aunque sea la única).
-        let alias = matches!(self.iure.setup, Some(IureSetup::System))
-            .then(|| iurefficient_connect::registry::load().find(host).map(|e| e.alias.trim().to_string()))
-            .flatten()
+        let alias = self
+            .iure_registry()
+            .and_then(|r| r.find(host).map(|e| e.alias.trim().to_string()))
             .filter(|a| !a.is_empty());
         match alias {
             Some(a) => format!("Iurefficient · {a}"),
@@ -3099,6 +3134,23 @@ mod tests {
         // Elegir la principal olvida la elección.
         s.iure_choose_instance(env.id, None);
         assert!(s.prefs.iure_instance_by_account.is_empty());
+    }
+
+    /// F9.7: el asistente usa la instancia elegida mientras siga conectada; si no, la principal.
+    #[test]
+    fn assistant_uses_its_chosen_instance() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let mut s = test_session(dir.path(), chrono::Utc::now());
+        let (a, c) = ("2.ds.iurefficient.com", "7.ds.iurefficient.com");
+        s.iure.status = ready(a);
+        s.iure.backend = Backend::Live(remote(a));
+        s.iure.extras.push(Extra::new(c.into(), ready(c), Some(remote(c))));
+        let host = |s: &Session| s.ai_provider_context().iurefficient.map(|r| r.account().host());
+        assert_eq!(host(&s).as_deref(), Some(a));
+        s.prefs.ai_iure_instance = Some(c.into());
+        assert_eq!(host(&s).as_deref(), Some(c));
+        s.iure.extras.clear();
+        assert_eq!(host(&s).as_deref(), Some(a), "sin c, la principal");
     }
 
     /// F9.5: otra instancia conectada copia su agenda a su propio calendario y lista (ids con su

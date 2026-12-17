@@ -96,6 +96,17 @@ fn no_mount() -> Text {
     )
 }
 
+/// F9.7: instancia (`host[:puerto]`, en minúsculas) de una unidad de IureDav, sacada de su URL;
+/// vacío si la URL no la dice.
+pub fn mount_instance(m: &DavMount) -> String {
+    let u = m.url.trim();
+    let rest = u.split_once("://").map_or(u, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Sin credenciales en la URL (`usuario@host`).
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    host.chars().take(253).collect::<String>().to_ascii_lowercase()
+}
+
 impl Suite {
     /// Perfiles de IureDav de este equipo (montados o no). **Bloqueante**: mirar si una unidad está
     /// montada lee su carpeta, y una unidad de red puede tardar segundos; la interfaz lo hace en
@@ -219,5 +230,25 @@ mod tests {
         let s = s.with_app(SisterApp::Dav, "/x").with_mounts(|| vec![mount(Path::new("/r"), true, false)]);
         assert!(matches!(s.save_attachment("a", b"").unwrap(), Outcome::NotAvailable(_)));
         assert!(matches!(s.large_attachment_advice(u64::MAX), LinkAdvice::MountIureDav(_)));
+    }
+
+    #[test]
+    fn mounts_know_their_instance() {
+        let m = |url: &str| DavMount {
+            id: String::new(),
+            name: String::new(),
+            url: url.into(),
+            user: String::new(),
+            mount_point: String::new(),
+            mounted: false,
+            writable: false,
+        };
+        assert_eq!(
+            mount_instance(&m("https://2.DS.iurefficient.com/remote.php/dav/files/ana/")),
+            "2.ds.iurefficient.com"
+        );
+        assert_eq!(mount_instance(&m("http://127.0.0.1:8099/dav")), "127.0.0.1:8099");
+        assert_eq!(mount_instance(&m("https://ana:x@5.ds.iurefficient.com")), "5.ds.iurefficient.com");
+        assert_eq!(mount_instance(&m("")), "");
     }
 }

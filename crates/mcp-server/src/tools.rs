@@ -126,6 +126,7 @@ pub fn tool_list() -> Value {
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
     let creates =
         json!({"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false});
+    let instancia = json!({"type": "string", "description": "Only what comes from this Iurefficient instance (host, e.g. 2.ds.iurefficient.com). · Solo lo que viene de esta instancia de Iurefficient (host, p. ej. 2.ds.iurefficient.com)."});
     let zona = json!({"type": "string", "description": "IANA time zone, e.g. America/Mexico_City (default: the computer's). · Zona IANA, p. ej. America/Mexico_City (por omisión, la del equipo)."});
     json!([
         {
@@ -166,11 +167,12 @@ pub fn tool_list() -> Value {
         {
             "name": "agenda",
             "title": "Calendar · Agenda",
-            "description": "Lists calendar events between two dates (recurrences expanded), max 92 days. Dates as YYYY-MM-DD or YYYY-MM-DDTHH:MM (in zona) or RFC 3339. · Lista los eventos del calendario entre dos fechas (con repeticiones), máximo 92 días. Fechas como AAAA-MM-DD o AAAA-MM-DDTHH:MM (en zona) o RFC 3339.",
+            "description": "Lists calendar events between two dates (recurrences expanded), max 92 days. Dates as YYYY-MM-DD or YYYY-MM-DDTHH:MM (in zona) or RFC 3339. Events copied from Iurefficient carry their instance. · Lista los eventos del calendario entre dos fechas (con repeticiones), máximo 92 días. Fechas como AAAA-MM-DD o AAAA-MM-DDTHH:MM (en zona) o RFC 3339. Los copiados de Iurefficient llevan su instancia.",
             "inputSchema": {"type": "object", "properties": {
                 "desde": {"type": "string", "description": "Start (default: today). · Inicio (por omisión, hoy)."},
                 "hasta": {"type": "string", "description": "End, exclusive (default: start + 7 days). · Fin, exclusivo (por omisión, inicio + 7 días)."},
                 "zona": zona,
+                "instance": instancia,
             }},
             "annotations": ro,
         },
@@ -212,10 +214,11 @@ pub fn tool_list() -> Value {
         {
             "name": "mis_tareas",
             "title": "My tasks · Mis tareas",
-            "description": "Lists the user's tasks (pending by default), by due date. · Lista las tareas del usuario (pendientes por omisión), por fecha de vencimiento.",
+            "description": "Lists the user's tasks (pending by default), by due date. Tasks copied from Iurefficient carry their instance. · Lista las tareas del usuario (pendientes por omisión), por fecha de vencimiento. Las copiadas de Iurefficient llevan su instancia.",
             "inputSchema": {"type": "object", "properties": {
                 "incluir_terminadas": {"type": "boolean"},
-                "limit": {"type": "integer", "description": "1-200, default 50."}
+                "limit": {"type": "integer", "description": "1-200, default 50."},
+                "instance": instancia,
             }},
             "annotations": ro,
         },
@@ -590,18 +593,22 @@ fn agenda(store: &Store, a: &Value, ctx: &ToolContext) -> Result<ToolOutput, Too
             format!("El rango está limitado a {MAX_AGENDA_DAYS} días."),
         )));
     }
-    let names: HashMap<CalendarId, String> =
-        store.calendars().map_err(|e| store_err(ctx, e))?.into_iter().map(|c| (c.id, c.name)).collect();
+    let wanted = instance_arg(a);
+    let cals = store.calendars().map_err(|e| store_err(ctx, e))?;
+    let names: HashMap<CalendarId, (String, Option<String>)> =
+        cals.into_iter().map(|c| (c.id, (c.name, instance_of(&c.remote_path)))).collect();
     let occ = iuredesk_pim_sync::occurrences_between(store, &[], from, to, tz).map_err(|e| store_err(ctx, e))?;
-    let total = occ.len();
+    let keep = |c: &CalendarId| wanted.as_ref().is_none_or(|w| names.get(c).and_then(|n| n.1.as_ref()) == Some(w));
+    let total = occ.iter().filter(|o| keep(&o.calendar)).count();
     let events: Vec<Value> = occ
         .iter()
-        .filter(|o| o.status != EventStatus::Cancelled)
+        .filter(|o| o.status != EventStatus::Cancelled && keep(&o.calendar))
         .take(MAX_AGENDA_ITEMS)
         .map(|o| {
             json!({
                 "event_id": o.event.get(),
-                "calendar": names.get(&o.calendar).cloned().unwrap_or_default(),
+                "calendar": names.get(&o.calendar).map(|n| n.0.clone()).unwrap_or_default(),
+                "instance": names.get(&o.calendar).and_then(|n| n.1.clone()),
                 "title": o.summary,
                 "start": fmt_time(&o.start, tz),
                 "end": fmt_time(&o.end, tz),
@@ -730,14 +737,33 @@ fn crear_nota(store: &Store, a: &Value, ctx: &ToolContext) -> Result<ToolOutput,
     Ok(ToolOutput::Data(json!({"note_id": id.get(), "title": note.title})))
 }
 
+/// F9.7: instancia de Iurefficient de un calendario o lista copiados (`None` si no es de
+/// Iurefficient o es de antes de F9.4, sin instancia).
+fn instance_of(remote_path: &str) -> Option<String> {
+    iuredesk_store::iure_paths::iure_source(remote_path).flatten().map(str::to_string)
+}
+
+/// F9.7: argumento `instance` (host, sin esquema ni barra final, en minúsculas).
+fn instance_arg(a: &Value) -> Option<String> {
+    let s = str_arg(a, "instance")?.trim();
+    let s = s.strip_prefix("https://").or_else(|| s.strip_prefix("http://")).unwrap_or(s);
+    let s = s.trim_end_matches('/').to_ascii_lowercase();
+    (!s.is_empty()).then_some(s)
+}
+
 fn mis_tareas(store: &Store, a: &Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
     let all = a.get("incluir_terminadas").and_then(Value::as_bool).unwrap_or(false);
     let limit = limit_arg(a, "limit", 50, 200);
+    let wanted = instance_arg(a);
     let mut out = Vec::new();
     for list in store.task_lists().map_err(|e| store_err(ctx, e))? {
+        let instance = instance_of(&list.remote_path);
+        if wanted.is_some() && instance != wanted {
+            continue;
+        }
         for t in store.tasks(list.id).map_err(|e| store_err(ctx, e))? {
             if all || !matches!(t.status, TaskStatus::Completed | TaskStatus::Cancelled) {
-                out.push((list.name.clone(), t));
+                out.push(((list.name.clone(), instance.clone()), t));
             }
         }
     }
@@ -752,10 +778,11 @@ fn mis_tareas(store: &Store, a: &Value, ctx: &ToolContext) -> Result<ToolOutput,
     let tasks: Vec<Value> = out
         .iter()
         .take(limit)
-        .map(|(list, t)| {
+        .map(|((list, instance), t)| {
             json!({
                 "id": t.id.get(),
                 "list": list,
+                "instance": instance,
                 "title": t.summary,
                 "due": t.due.as_ref().map(|d| fmt_time(d, ctx.zone)),
                 "overdue": t.due.as_ref().is_some_and(|d| d.to_utc() < ctx.now) && !t.is_done(),

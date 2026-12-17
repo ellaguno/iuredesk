@@ -77,41 +77,11 @@ pub enum IureStatus {
 
 // ------------------------------------------------------------------ fuente «Iurefficient» por instancia
 
-/// F9.4: ruta remota del calendario que copia la agenda de una instancia, y de su lista de tareas.
-/// Antes de F9.4 había una sola instancia y las rutas no la nombraban ([`LEGACY_CALENDAR_PATH`],
-/// [`LEGACY_TASKS_PATH`]); la primera instancia que se conecta las adopta.
-pub fn calendar_path(host: &str) -> String {
-    format!("{PATH_PREFIX}{host}{CALENDAR_SUFFIX}")
-}
-
-/// Ver [`calendar_path`].
-pub fn tasks_path(host: &str) -> String {
-    format!("{PATH_PREFIX}{host}{TASKS_SUFFIX}")
-}
-
-/// Ruta del calendario «Iurefficient» de antes de F9.4.
-pub const LEGACY_CALENDAR_PATH: &str = "iurefficient:calendar-events";
-/// Ruta de la lista «Iurefficient» de antes de F9.4.
-pub const LEGACY_TASKS_PATH: &str = "iurefficient:tasks";
-const PATH_PREFIX: &str = "iurefficient:";
-const CALENDAR_SUFFIX: &str = ":calendar-events";
-const TASKS_SUFFIX: &str = ":tasks";
-
-/// ¿Es un calendario copiado de una instancia (de cualquiera, o el de antes de F9.4)?
-pub fn is_calendar_path(path: &str) -> bool {
-    path == LEGACY_CALENDAR_PATH || path_host(path, CALENDAR_SUFFIX).is_some()
-}
-
-/// ¿Es una lista de tareas copiada de una instancia (de cualquiera, o la de antes de F9.4)?
-pub fn is_tasks_path(path: &str) -> bool {
-    path == LEGACY_TASKS_PATH || path_host(path, TASKS_SUFFIX).is_some()
-}
-
-/// Instancia (`host[:puerto]`) de un calendario o lista copiados; `None` para los de antes de
-/// F9.4 (sin instancia) y para lo que no es de Iurefficient.
-pub fn path_instance(path: &str) -> Option<&str> {
-    path_host(path, CALENDAR_SUFFIX).or_else(|| path_host(path, TASKS_SUFFIX))
-}
+// F9.4: las rutas de lo copiado de cada instancia viven en el almacén (también las lee el
+// servidor MCP, que no depende del motor).
+pub use iuredesk_store::iure_paths::{
+    LEGACY_CALENDAR_PATH, LEGACY_TASKS_PATH, calendar_path, is_calendar_path, is_tasks_path, path_instance, tasks_path,
+};
 
 /// F9.5: id remoto de lo copiado de una instancia (cita o tarea): `iure:<host>|<id>`. Antes de
 /// F9.5 era `iure:<id>`, sin instancia; [`parse_remote_id`] lee los dos.
@@ -132,11 +102,6 @@ pub fn parse_remote_id(rid: &str) -> Option<(Option<&str>, &str)> {
 
 const REMOTE_ID_PREFIX: &str = "iure:";
 const REMOTE_ID_SEP: char = '|';
-
-fn path_host<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
-    let host = path.strip_prefix(PATH_PREFIX)?.strip_suffix(suffix)?;
-    (!host.is_empty() && !host.contains(char::is_whitespace)).then_some(host)
-}
 
 impl IureStatus {
     /// `true` si se puede consultar la instancia.

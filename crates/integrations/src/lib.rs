@@ -42,7 +42,7 @@ pub mod suite;
 pub mod transcribe;
 pub mod voice;
 
-pub use dav::{DavMount, LARGE_ATTACHMENT_BYTES, LinkAdvice, sanitize_file_name};
+pub use dav::{DavMount, LARGE_ATTACHMENT_BYTES, LinkAdvice, mount_instance, sanitize_file_name};
 pub use editor::{EditorOpened, EditorTarget, editor_link};
 pub use error::{IntegrationError, Result};
 pub use mcp_client::{McpClient, McpOptions, ServerInfo, ToolInfo, ToolResult};

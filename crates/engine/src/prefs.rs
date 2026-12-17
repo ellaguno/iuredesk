@@ -222,6 +222,9 @@ pub struct Prefs {
     /// minúsculas → `host`); sin entrada, la principal.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub iure_instance_by_account: std::collections::BTreeMap<String, String>,
+    /// F9.7: instancia de Iurefficient del proveedor del asistente (`None` = la principal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_iure_instance: Option<String>,
     /// Vista del calendario.
     #[serde(default)]
     pub cal_view: crate::calendar::nav::CalView,
@@ -528,6 +531,7 @@ impl Default for Prefs {
             close_to_tray: false,
             iure_poll_secs: default_iure_poll(),
             iure_instance_by_account: Default::default(),
+            ai_iure_instance: None,
             cal_view: crate::calendar::nav::CalView::default(),
             task_view: crate::tasks_view::TaskView::default(),
             hidden_calendars: Vec::new(),

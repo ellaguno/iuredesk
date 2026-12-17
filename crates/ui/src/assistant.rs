@@ -1620,6 +1620,36 @@ pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
         cfg.default_provider = Some(choice.clone());
         changed = true;
     }
+    // F9.7: con varias instancias conectadas, cuál usa el proveedor Iurefficient.
+    if choice == "iurefficient" {
+        let list: Vec<_> = app.session.iure_instance_list().into_iter().filter(|i| i.status.is_ready()).collect();
+        if list.len() > 1 {
+            let current = app.session.prefs.ai_iure_instance.clone().filter(|h| list.iter().any(|i| i.host == *h));
+            let label = |h: &Option<String>| match h {
+                None => format!("{} ({})", list.first().map_or("", |i| i.label()), pick("main", "principal")),
+                Some(h) => list.iter().find(|i| i.host == *h).map_or(h.clone(), |i| i.label().to_string()),
+            };
+            let mut sel = current.clone();
+            let l =
+                ui.label(RichText::new(pick("Iurefficient instance", "Instancia de Iurefficient")).color(c.text_muted));
+            egui::ComboBox::from_id_salt("ai-iure-instance")
+                .selected_text(label(&sel))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut sel, None, label(&None));
+                    for i in list.iter().skip(1) {
+                        ui.selectable_value(&mut sel, Some(i.host.clone()), i.label()).on_hover_text(i.host.as_str());
+                    }
+                })
+                .response
+                .labelled_by(l.id);
+            if sel != current {
+                app.session.prefs.ai_iure_instance = sel;
+                app.session.save_prefs();
+                // El proveedor se vuelve a construir con la sesión de esa instancia.
+                changed = true;
+            }
+        }
+    }
     if !copilot_ok {
         ui.horizontal(|ui| {
             let probing = *app.ai.hub.copilot() == CopilotProbe::Probing;
