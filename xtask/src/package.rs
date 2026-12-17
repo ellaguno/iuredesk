@@ -226,15 +226,17 @@ fn rename_for_iureapps(os: Os, version: &str, target: &str, dist: &Path) -> Res 
 fn write_msi(version: &str, target: &str, stage: &Path, dist: &Path) -> Res {
     let read = |path: PathBuf| std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
     let ico = read(root().join("assets/icons/iuredesk.ico"))?;
-    let mut files = vec![
-        crate::msi::MsiFile {
-            name: "iuredesk.exe".into(),
-            bytes: read(root().join("target").join(target).join("dist/iuredesk.exe"))?,
-        },
-        crate::msi::MsiFile { name: "iuredesk.ico".into(), bytes: ico.clone() },
-    ];
-    for f in ["LICENSE.md", "NOTICE", "README.txt", "THIRD-PARTY-NOTICES.txt"] {
-        files.push(crate::msi::MsiFile { name: f.into(), bytes: read(stage.join(f))? });
+    let bins = root().join("target").join(target).join("dist");
+    let mut files = Vec::new();
+    for name in msi_names() {
+        let bytes = if name == "iuredesk.ico" {
+            ico.clone()
+        } else if name.ends_with(".exe") {
+            read(bins.join(&name))?
+        } else {
+            read(stage.join(&name))?
+        };
+        files.push(crate::msi::MsiFile { name, bytes });
     }
     let out = dist.join(asset_name(version, &platform(Os::Windows, target), ".msi"));
     let bytes = crate::msi::build(version, IDENTIFIER, &files, &ico)?;
@@ -303,7 +305,9 @@ fn config(os: Os, version: &str, target: &str, stage: &Path, dist: &Path) -> Res
         "outDir": p(dist.to_path_buf()),
         "binariesDir": p(bin_dir),
         "targetTriple": target,
-        "binaries": [{ "path": "iuredesk", "main": true }],
+        // Todos van juntos: `usr/bin` (.deb, AppImage), la carpeta de instalación (NSIS) y
+        // `Contents/MacOS` (.app).
+        "binaries": binaries(),
         "formats": os.formats(),
         "logLevel": "info",
     });
@@ -382,6 +386,21 @@ fn config(os: Os, version: &str, target: &str, stage: &Path, dist: &Path) -> Res
         }
     }
     Ok(cfg)
+}
+
+/// Los binarios de `DIST_BINS` para cargo-packager: el primero es el principal.
+fn binaries() -> Value {
+    let list: Vec<Value> = DIST_BINS.iter().enumerate().map(|(k, b)| json!({ "path": b, "main": k == 0 })).collect();
+    json!(list)
+}
+
+/// Nombres de los archivos del `.msi`, en orden: los `.exe` de `DIST_BINS` (la app primero), su
+/// `.ico` y los documentos.
+fn msi_names() -> Vec<String> {
+    let mut names: Vec<String> = DIST_BINS.iter().map(|b| format!("{b}.exe")).collect();
+    names.push("iuredesk.ico".into());
+    names.extend(["LICENSE.md", "NOTICE", "README.txt", "THIRD-PARTY-NOTICES.txt"].map(String::from));
+    names
 }
 
 fn resources(stage: &Path) -> Value {
@@ -507,6 +526,7 @@ mod tests {
         let app = dist.join("IureDesk.app/Contents/MacOS");
         std::fs::create_dir_all(&app).map_err(|e| e.to_string())?;
         std::fs::write(app.join("iuredesk"), b"bin").map_err(|e| e.to_string())?;
+        std::fs::write(app.join("iuredesk-cli"), b"bin").map_err(|e| e.to_string())?;
         std::fs::write(dist.join("IureDesk_1.0.0_aarch64.dmg"), b"x").map_err(|e| e.to_string())?;
         rename_for_iureapps(Os::Mac, "1.0.0", "aarch64-apple-darwin", &dist)?;
         assert!(dist.join("IureDesk_1.0.0-macos-arm64.dmg").is_file());
@@ -518,7 +538,9 @@ mod tests {
             .flatten()
             .filter_map(|e| e.path().ok().map(|p| p.to_string_lossy().into_owned()))
             .collect();
-        assert!(names.iter().any(|n| n == "IureDesk.app/Contents/MacOS/iuredesk"), "{names:?}");
+        for b in DIST_BINS {
+            assert!(names.iter().any(|n| *n == format!("IureDesk.app/Contents/MacOS/{b}")), "{names:?}");
+        }
         let _ = std::fs::remove_dir_all(&dist);
         Ok(())
     }
@@ -535,6 +557,12 @@ mod tests {
         assert_eq!(mac["category"], json!("Productivity"));
         assert!(mac["icons"][0].as_str().is_some_and(|p| p.ends_with("iuredesk.icns")));
         let win = config(Os::Windows, "1.2.3", "x86_64-pc-windows-msvc", stage, dist).unwrap_or_default();
+        // P.12: `iuredesk-cli` va junto a la app en todos (usr/bin, la carpeta de instalación,
+        // Contents/MacOS); la app es la principal.
+        let bins = json!([{ "path": "iuredesk", "main": true }, { "path": "iuredesk-cli", "main": false }]);
+        for cfg in [&linux, &mac, &win] {
+            assert_eq!(cfg["binaries"], bins);
+        }
         assert!(win["nsis"]["preinstallSection"].as_str().is_some_and(|s| s.contains("RegisteredApplications")));
         assert_eq!(win["nsis"]["installMode"], json!("currentUser"));
         // El .ico va junto al .exe (IconUri del AUMID).
@@ -544,6 +572,33 @@ mod tests {
         for cfg in [&linux, &mac, &win] {
             assert!(cfg.get("fileAssociations").is_none() && cfg.get("deepLinkProtocols").is_none());
             assert_eq!(cfg["identifier"], json!(IDENTIFIER));
+        }
+    }
+
+    /// P.12: el `.msi` lleva la app primero (accesos directos y registro) y `iuredesk-cli.exe`.
+    #[test]
+    fn msi_carries_both_executables() {
+        let names = msi_names();
+        assert_eq!(names.first().map(String::as_str), Some("iuredesk.exe"));
+        for want in ["iuredesk-cli.exe", "iuredesk.ico", "THIRD-PARTY-NOTICES.txt"] {
+            assert!(names.iter().any(|n| n == want), "falta {want}: {names:?}");
+        }
+    }
+
+    /// Los binarios que salen en los paquetes, compilados por `release.yml` y `ci.yml`.
+    #[test]
+    fn workflows_build_the_cli() {
+        assert_eq!(DIST_BINS, ["iuredesk", "iuredesk-cli"]);
+        let ci = std::fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap_or_default();
+        assert!(ci.contains("cargo build --release --locked -p iuredesk -p iuredesk-cli"), "ci.yml");
+        let rel = std::fs::read_to_string(root().join(".github/workflows/release.yml")).unwrap_or_default();
+        for want in [
+            "flatpak run --user --command=iuredesk-cli com.iurefficient.IureDesk --version",
+            "'iuredesk-cli.exe'",
+            "dist\\iuredesk-cli.exe",
+            "WindowsApps\\iuredesk-cli.exe",
+        ] {
+            assert!(rel.contains(want), "falta {want} en release.yml");
         }
     }
 
@@ -822,6 +877,9 @@ mod tests {
             "<uap:FileType>.ics</uap:FileType>",
             "<uap:FileType>.vcf</uap:FileType>",
             "<desktop:ExecutionAlias Alias=\"iuredesk.exe\" />",
+            // P.12: la terminal encuentra `iuredesk-cli` por su propio alias.
+            "<uap3:Extension Category=\"windows.appExecutionAlias\" Executable=\"iuredesk-cli.exe\"",
+            "<desktop:ExecutionAlias Alias=\"iuredesk-cli.exe\" />",
             "TaskId=\"IureDeskInicio\"",
             "<rescap:Capability Name=\"runFullTrust\" />",
             "<Capability Name=\"internetClient\" />",

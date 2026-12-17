@@ -441,8 +441,9 @@ fn licenses(m: &Value) -> Res {
     report("licenses", errors)
 }
 
-/// Binarios que se distribuyen y plataforma de los paquetes de `dist` (Linux primero).
-const DIST_BINS: &[&str] = &["iuredesk"];
+/// Binarios que se distribuyen (el primero es la app; `iuredesk-cli`, P.12, la acompaña en todos
+/// los paquetes) y plataforma de los paquetes de `dist` (Linux primero).
+const DIST_BINS: &[&str] = &["iuredesk", "iuredesk-cli"];
 const DIST_TARGET: &str = "x86_64-unknown-linux-gnu";
 const DIST_SUFFIX: &str = "x86_64-linux";
 

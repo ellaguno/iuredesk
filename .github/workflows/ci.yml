@@ -80,6 +80,6 @@ jobs:
           rustup show active-toolchain || rustup toolchain install  # versión fijada en rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - name: Compilar la app (release)
-        run: cargo build --release --locked -p iuredesk
+        run: cargo build --release --locked -p iuredesk -p iuredesk-cli
       - name: Pruebas
         run: cargo test --workspace --locked -q

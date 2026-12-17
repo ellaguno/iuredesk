@@ -20,8 +20,9 @@ not need Iurefficient; if you use it, IureDesk connects it to your mail.
 7. [Iurefficient and the ✦ assistant](#iurefficient-and-the--assistant)
 8. [Importing from another program](#importing-from-another-program)
 9. [Useful settings](#useful-settings)
-10. [Privacy](#privacy)
-11. [FAQ](#faq)
+10. [From the terminal](#from-the-terminal)
+11. [Privacy](#privacy)
+12. [FAQ](#faq)
 
 ## Getting started
 
@@ -191,6 +192,27 @@ can resume if interrupted. At the end you get a report of what was and wasn't im
   (check for new versions every day).
 - **Privacy:** when to show remote images.
 - **Advanced → Performance:** numbers for reporting slowness ("Copy report").
+
+## From the terminal
+
+Every package ships `iuredesk-cli` next to IureDesk: it searches and reads your mail, calendar,
+contacts and tasks, creates notes, drafts (never sent) and events, and runs any palette action by
+its id. With IureDesk open everything goes through the window; otherwise it uses your data without
+connecting (anything queued goes out when you open IureDesk). `iuredesk-cli --help` explains it all.
+
+```sh
+iuredesk-cli search from:ana invoice
+iuredesk-cli calendar --to 2026-12-31
+echo "Call the notary" | iuredesk-cli note "To do" -
+```
+
+- **Linux (.deb) and macOS:** `iuredesk-cli` sits next to `iuredesk` (in `/usr/bin`, or in
+  `IureDesk.app/Contents/MacOS/`; on macOS add it to your `PATH` or link it from
+  `/usr/local/bin`). In the AppImage and the `.tar.gz` it's in the same folder.
+- **Flatpak:** `flatpak run --command=iuredesk-cli com.iurefficient.IureDesk search invoice`.
+- **Windows:** from the Microsoft Store, `iuredesk-cli` works in any terminal. With the `.exe` or
+  `.msi` installer it's in the install folder (`%LOCALAPPDATA%\IureDesk` or
+  `C:\Program Files\IureDesk`).
 
 ## Privacy
 

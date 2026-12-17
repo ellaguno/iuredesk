@@ -34,7 +34,13 @@ Más capturas (todos los módulos, en claro y oscuro) en [`docs/screens/`](docs/
 cargo run -p iuredesk -- --sample      # buzón de ejemplo: 3 cuentas, ~1 900 mensajes, agenda, contactos…
 cargo run -p iuredesk                  # tus cuentas (la primera vez abre el asistente de alta)
 cargo run -p iuredesk -- mailto:ana@example.com?subject=Hola
+cargo run -p iuredesk-cli -- --sample buscar factura   # el cliente de terminal (buscar, leer, notas, comandos…)
 ```
+
+Todos los paquetes traen `iuredesk-cli` junto a la app (`/usr/bin`, la carpeta de instalación,
+`IureDesk.app/Contents/MacOS`, un alias de ejecución en el MSIX; en el Flatpak,
+`flatpak run --command=iuredesk-cli com.iurefficient.IureDesk …`). Ver la
+[guía de uso](docs/guia/es/README.md#desde-la-terminal).
 
 Capturas sin pantalla: `cargo run -p iuredesk-ui --example ui_shot -- /tmp/shot.png --module calendar --dark`.
 Puerta de calidad: `cargo xtask ci`. El plan está en [`PLAN.md`](PLAN.md) y la lista de trabajo en
@@ -51,11 +57,11 @@ Store y deja dos artefactos (no van a la release; el job «Release» sólo toma 
   instalarlo a mano: importar el `.cer` en *Equipo local → Personas de confianza* y abrir el
   `.msix`.
 
-Lleva lo mismo que instalan el `.exe` y el `.msi` (`iuredesk.exe`, `iuredesk.ico`, `LICENSE.md`,
+Lleva lo mismo que instalan el `.exe` y el `.msi` (`iuredesk.exe`, `iuredesk-cli.exe`, `iuredesk.ico`, `LICENSE.md`,
 `NOTICE`, `README.txt`, `THIRD-PARTY-NOTICES.txt`); no hay DLL ni programas auxiliares. Antes de
 subirlo, el flujo valida el XML del manifiesto, instala la copia de prueba y, dentro del paquete
 (por el alias `iuredesk`), comprueba `iuredesk --version` (que además dice si se detecta
-empaquetada), que `iuredesk --mcp` conteste a `initialize`, y que la ventana abra; luego la
+empaquetada) y `iuredesk-cli --version` por su propio alias, que `iuredesk --mcp` conteste a `initialize`, y que la ventana abra; luego la
 desinstala. Se puede lanzar a mano con *Run workflow* (`workflow_dispatch`) sin publicar nada.
 
 La identidad sale de Partner Center (*Identidad del producto*) y va en tres variables del repo
@@ -90,7 +96,8 @@ Diferencias con la versión del instalador:
   es lo que se registra en Claude Desktop y VS Code, porque la carpeta del paquete cambia con cada
   versión y, lanzado por su ruta, el ejecutable corre sin la identidad del paquete (no vería el
   almacén). La configuración de Claude Desktop se reescribe en su sitio
-  (`crates/mcp-server/src/agents.rs`).
+  (`crates/mcp-server/src/agents.rs`). El alias `iuredesk-cli` (`…\WindowsApps\iuredesk-cli.exe`)
+  deja usar `iuredesk-cli` en cualquier terminal.
 - **Actualizaciones:** las hace la Store. Empaquetada, IureDesk no consulta GitHub ni avisa de
   versiones nuevas (*Ajustes* sólo dice que la actualiza la Store) y nunca descarga ejecutables;
   para invitar a instalar otra app de la suite abre su búsqueda en la Store en vez de la página de

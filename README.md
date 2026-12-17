@@ -34,7 +34,13 @@ More screenshots (every module, light and dark) in [`docs/screens/`](docs/screen
 cargo run -p iuredesk -- --sample      # demo mailbox: 3 accounts, ~1 900 messages, calendar, contacts…
 cargo run -p iuredesk                  # your accounts (first run shows the add-account assistant)
 cargo run -p iuredesk -- mailto:ana@example.com?subject=Hello
+cargo run -p iuredesk-cli -- --sample search invoice   # the terminal client (search, read, notes, commands…)
 ```
+
+Every package ships `iuredesk-cli` next to the app (`/usr/bin`, the install folder,
+`IureDesk.app/Contents/MacOS`, an execution alias in the MSIX; in the Flatpak,
+`flatpak run --command=iuredesk-cli com.iurefficient.IureDesk …`). See the
+[user guide](docs/guia/en/README.md#from-the-terminal).
 
 Headless screenshots: `cargo run -p iuredesk-ui --example ui_shot -- /tmp/shot.png --module calendar --dark`.
 Quality gate: `cargo xtask ci`. The plan is in [`PLAN.md`](PLAN.md) and the work list in
@@ -46,7 +52,7 @@ The Windows job of `.github/workflows/release.yml` also builds the MSIX package 
 Store (artifacts `msix-store`, unsigned, for Partner Center, and `msix-prueba`, signed with a test
 certificate; neither goes to the release). It contains the same files as the `.exe`/`.msi`
 installers, declares `runFullTrust` and `internetClient`, the `iuredesk:` and `mailto:` protocols,
-`.eml`/`.ics`/`.vcf`, the `iuredesk.exe` execution alias (registered in Claude Desktop and VS Code)
+`.eml`/`.ics`/`.vcf`, the `iuredesk.exe` execution alias (registered in Claude Desktop and VS Code), the `iuredesk-cli.exe` alias
 and the `IureDeskInicio` StartupTask. Installed from the Store, IureDesk never updates itself nor
 checks GitHub for new versions, and writes nothing to the registry. Package version: the `.msi`
 `ProductVersion` with the first number plus one and a trailing `.0` (`0.1.0-beta.12` →

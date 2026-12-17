@@ -111,6 +111,14 @@
             <desktop:ExecutionAlias Alias="iuredesk.exe" />
           </uap3:AppExecutionAlias>
         </uap3:Extension>
+        <!-- `iuredesk-cli` en la terminal (P.12): buscar y leer correo, agenda, tareas, notas,
+             borradores y comandos por id; con la ventana abierta va por su puente. Es de
+             subsistema consola, así que escribe en la misma terminal. -->
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="iuredesk-cli.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="iuredesk-cli.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
         <!-- «Abrir IureDesk al iniciar sesión». La app la enciende y apaga con
              Windows.ApplicationModel.StartupTask (crates/desktop/src/autostart.rs). -->
         <desktop:Extension Category="windows.startupTask" Executable="iuredesk.exe" EntryPoint="Windows.FullTrustApplication">
