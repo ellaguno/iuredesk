@@ -267,6 +267,23 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     c("mail.go.sent", "Go to Sent", "Ir a Enviados", "send", Group::Navigate, "go sent ir enviados"),
     c("mail.go.drafts", "Go to Drafts", "Ir a Borradores", "drafts", Group::Navigate, "go drafts ir borradores"),
+    // P.9: cifrar los datos de este equipo (se aplica al volver a abrir).
+    c(
+        "app.encrypt_data",
+        "Encrypt the data on this computer",
+        "Cifrar los datos de este equipo",
+        "lock",
+        Group::App,
+        "encrypt encryption local data privacy security cifrar cifrado datos privacidad seguridad",
+    ),
+    c(
+        "app.decrypt_data",
+        "Stop encrypting the data on this computer",
+        "Dejar de cifrar los datos de este equipo",
+        "lock",
+        Group::App,
+        "decrypt encryption local data privacy descifrar cifrado datos privacidad",
+    ),
     c(
         "help.shortcuts",
         "Keyboard shortcuts",

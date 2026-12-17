@@ -658,6 +658,30 @@ impl Session {
         self.sample
     }
 
+    /// P.9: pide cifrar (o dejar de cifrar) los datos de este equipo. Se aplica al volver a abrir
+    /// IureDesk (la conversión necesita el almacén cerrado; ver [`crate::store_open`]).
+    pub fn set_encrypt_store(&mut self, on: bool) -> Notice {
+        if self.sample {
+            return Notice::info("The sample mailbox is never encrypted.", "El buzón de ejemplo nunca se cifra.");
+        }
+        self.prefs.encrypt_store = on;
+        self.save_prefs();
+        match (on, self.store.is_encrypted()) {
+            (true, false) => Notice::info(
+                "Your local data will be encrypted the next time you open IureDesk.",
+                "Tus datos locales se cifrarán la próxima vez que abras IureDesk.",
+            ),
+            (false, true) => Notice::info(
+                "Your local data will be decrypted the next time you open IureDesk.",
+                "Tus datos locales se descifrarán la próxima vez que abras IureDesk.",
+            ),
+            (true, true) => {
+                Notice::info("Your local data is already encrypted.", "Tus datos locales ya están cifrados.")
+            }
+            (false, false) => Notice::info("Your local data is not encrypted.", "Tus datos locales no están cifrados."),
+        }
+    }
+
     /// No hay ninguna cuenta: la UI muestra la bienvenida.
     pub fn needs_onboarding(&self) -> bool {
         self.labels.is_empty() && self.accounts.is_empty()
@@ -1341,6 +1365,8 @@ impl Session {
             }
             "mail.copy_link" => self.focused.is_some(),
             "mail.to_event" | "mail.to_task" | "mail.to_note" => self.has_target(),
+            "app.encrypt_data" => !self.sample && !self.prefs.encrypt_store,
+            "app.decrypt_data" => !self.sample && self.prefs.encrypt_store,
             "mail.quick_step" => self.has_target() && !self.prefs.quick_steps.is_empty(),
             "mail.unmute" => self.focused.is_some(),
 
@@ -1458,6 +1484,8 @@ impl Session {
             "mail.new_folder" | "mail.rename_folder" | "mail.delete_folder" => self.run_folder_command(base, arg),
             "mail.save_search" | "mail.rename_smart" | "mail.delete_smart" => self.run_smart_command(base, arg),
             "mail.to_event" | "mail.to_task" | "mail.to_note" => self.run_mail_to(base, arg),
+            "app.encrypt_data" => Ok(Outcome::Notice(self.set_encrypt_store(true))),
+            "app.decrypt_data" => Ok(Outcome::Notice(self.set_encrypt_store(false))),
             "mail.toggle_account_visible" => {
                 let Some(a) = arg.and_then(|a| a.trim_start_matches("acct:").parse::<u64>().ok()).map(AccountId) else {
                     return Ok(Outcome::Notice(Notice::info(

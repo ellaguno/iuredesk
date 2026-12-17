@@ -28,7 +28,7 @@ pub mod tools;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use iuredesk_store::Store;
+use iuredesk_store::{Store, StoreKey};
 use iurefficient_connect::mcp_server::{Call, CallError, Handler, Reply, ServerInfo, serve};
 use serde_json::{Value, json};
 
@@ -43,12 +43,20 @@ pub struct DeskMcp {
     context: Option<ToolContext>,
     /// Acceso directo de uno en uno (redb no admite dos aperturas ni en el mismo proceso).
     direct: Mutex<()>,
+    /// Llave del almacén cifrado (P.9), para el acceso directo con la app cerrada.
+    key: Option<StoreKey>,
 }
 
 impl DeskMcp {
     /// Servidor para el almacén de `store_dir` (la carpeta que abre la app: `…/iuredesk/store`).
     pub fn new(store_dir: impl Into<PathBuf>) -> Self {
-        Self { store_dir: store_dir.into(), runtime_dir: None, context: None, direct: Mutex::new(()) }
+        Self { store_dir: store_dir.into(), runtime_dir: None, context: None, direct: Mutex::new(()), key: None }
+    }
+
+    /// Llave del almacén cifrado (P.9).
+    pub fn with_key(mut self, key: Option<StoreKey>) -> Self {
+        self.key = key;
+        self
     }
 
     /// Carpeta donde buscar el puente (pruebas).
@@ -86,7 +94,7 @@ impl DeskMcp {
             }));
         }
         let _one = self.direct.lock().unwrap_or_else(|e| e.into_inner());
-        let store = Store::open(&self.store_dir).map_err(|e| {
+        let store = Store::open_with_key(&self.store_dir, self.key.as_ref()).map_err(|e| {
             ToolError::Failed(if ctx.spanish {
                 format!("IureDesk está abierto pero no aceptó la consulta; actualízalo o reinícialo. ({e})")
             } else {
@@ -130,6 +138,6 @@ impl Handler for DeskMcp {
 
 /// `iuredesk --mcp`: atiende stdin/stdout hasta que el cliente cierre. Devuelve el código de
 /// salida. Stdout es del protocolo: nada más debe escribir ahí.
-pub fn run_stdio(store_dir: &Path) -> i32 {
-    serve(DeskMcp::new(store_dir))
+pub fn run_stdio(store_dir: &Path, key: Option<StoreKey>) -> i32 {
+    serve(DeskMcp::new(store_dir).with_key(key))
 }

@@ -197,6 +197,7 @@ ecdsa = { version = "0.16", default-features = false, features = ["std", "der", 
 sha1 = { version = "0.10", features = ["oid"] }
 signature = { version = "2", features = ["std"] }
 aes = "0.8"
+zeroize = "1"
 cbc = { version = "0.1", features = ["std"] }
 rand = "0.8"
 p12-keystore = "0.2"

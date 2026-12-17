@@ -7,6 +7,8 @@
 //!   sincronización y cola de operaciones). Ver [`tables`].
 //! - `blobs/`: contenido crudo direccionado por SHA-256 y comprimido (ver [`blob`]).
 //! - `search/`: índice tantivy de mensajes (ver [`search`]).
+//! - `encryption`: solo si el almacén está cifrado (P.9, ver [`cipher`]): marca y comprobación de
+//!   la llave. Entonces `meta.redb`, los blobs y el índice van cifrados con AES-256-XTS.
 //!
 //! La API es síncrona y [`Store`] es `Send + Sync`: se comparte en un `Arc` entre el runtime de
 //! sincronización y la interfaz. Las escrituras se serializan; las lecturas son instantáneas
@@ -21,7 +23,10 @@
 )]
 
 pub mod blob;
+pub mod cipher;
 mod codec;
+mod convert;
+mod enc_dir;
 pub mod error;
 mod event_recordings;
 mod links;
@@ -46,6 +51,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use blob::{BlobStore, MAX_BLOB_SIZE, MAX_STREAM_BLOB_SIZE};
+pub use cipher::{STORE_KEY_LEN, StoreKey};
 pub use error::{Result, StoreError};
 pub use event_recordings::{EventRecording, MAX_RECORDINGS_PER_EVENT};
 pub use links::{EmailLink, MAX_LINKS_PER_MESSAGE, link_key};
@@ -135,6 +141,8 @@ pub struct Store {
     folder_cache: RwLock<HashMap<u64, FolderKeys>>,
     /// Hilo por mensaje (ver [`ThreadCache`]).
     thread_cache: RwLock<ThreadCache>,
+    /// Cifrado (P.9).
+    encrypted: bool,
 }
 
 impl std::fmt::Debug for Store {
@@ -176,11 +184,43 @@ impl Store {
     /// completo de los cuerpos, la capa de sincronización llama a [`Store::reindex_all`] con un
     /// extractor de texto (ver [`Store::search_needs_body_reindex`]).
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_key(root, None)
+    }
+
+    /// Como [`Store::open`], con la llave del almacén (P.9).
+    ///
+    /// - Almacén cifrado: hace falta su llave ([`StoreError::Locked`] sin ella,
+    ///   [`StoreError::WrongKey`] si es otra).
+    /// - Almacén nuevo con llave: se crea cifrado.
+    /// - Almacén existente sin cifrar: se abre sin cifrar aunque llegue una llave; para cifrarlo,
+    ///   [`Store::convert`] con el almacén cerrado.
+    pub fn open_with_key(root: impl AsRef<Path>, key: Option<&StoreKey>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
+        convert::recover(&root)?;
         std::fs::create_dir_all(&root)?;
-        let db = Database::builder().set_cache_size(REDB_CACHE_BYTES).create(root.join("meta.redb"))?;
-        let blobs = BlobStore::open(root.join("blobs"))?;
-        let (search, rebuilt) = SearchIndex::open(&root.join("search"))?;
+        let keys = if cipher::is_encrypted(&root) {
+            let key = key.ok_or(StoreError::Locked)?;
+            cipher::verify_marker(&root, key)?;
+            Some(Arc::new(cipher::Keys::new(key)))
+        } else {
+            match key {
+                Some(key) if !root.join("meta.redb").exists() => {
+                    cipher::write_marker(&root, key)?;
+                    Some(Arc::new(cipher::Keys::new(key)))
+                }
+                _ => None,
+            }
+        };
+        let mut builder = Database::builder();
+        builder.set_cache_size(REDB_CACHE_BYTES);
+        let db = match &keys {
+            Some(k) => {
+                builder.create_with_backend(cipher::EncBackend::open(&root.join("meta.redb"), Arc::clone(&k.redb))?)?
+            }
+            None => builder.create(root.join("meta.redb"))?,
+        };
+        let blobs = BlobStore::open_with(root.join("blobs"), keys.clone())?;
+        let (search, rebuilt) = SearchIndex::open(&root.join("search"), keys.as_ref().map(|k| Arc::clone(&k.files)))?;
         let store = Self {
             root,
             db,
@@ -189,6 +229,7 @@ impl Store {
             write_lock: Mutex::new(()),
             folder_cache: RwLock::new(HashMap::new()),
             thread_cache: RwLock::new(ThreadCache::default()),
+            encrypted: keys.is_some(),
         };
         store.migrate()?;
         if rebuilt && store.message_count()? > 0 {
@@ -196,6 +237,11 @@ impl Store {
             store.set_meta(META_NEEDS_BODY_REINDEX, &[1])?;
         }
         Ok(store)
+    }
+
+    /// `true` si el almacén está cifrado (P.9).
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
     }
 
     /// Directorio raíz del almacén.

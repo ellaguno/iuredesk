@@ -112,7 +112,10 @@ pub(crate) struct SearchIndex {
 impl SearchIndex {
     /// Abre el índice en `dir`. Devuelve `true` si se tuvo que crear de cero (nuevo, esquema
     /// distinto o dañado): entonces hay que reindexar.
-    pub(crate) fn open(dir: &Path) -> Result<(Self, bool)> {
+    ///
+    /// Con `xts`, los archivos del índice van cifrados (P.9); un índice sin cifrar (o con otra
+    /// llave) no se puede leer y se reconstruye.
+    pub(crate) fn open(dir: &Path, xts: Option<std::sync::Arc<crate::cipher::Xts>>) -> Result<(Self, bool)> {
         let version_file = dir.join("iuredesk-schema");
         let current = std::fs::read_to_string(&version_file).ok().and_then(|s| s.trim().parse::<u32>().ok());
         let (schema, f) = schema();
@@ -121,14 +124,14 @@ impl SearchIndex {
             std::fs::remove_dir_all(dir)?;
         }
         std::fs::create_dir_all(dir)?;
-        let index = match open_index(dir, schema.clone()) {
+        let index = match open_index(dir, schema.clone(), xts.clone()) {
             Ok(i) => i,
             Err(_) => {
                 // Índice dañado o incompatible: se reconstruye (se puede regenerar desde redb).
                 std::fs::remove_dir_all(dir)?;
                 std::fs::create_dir_all(dir)?;
                 rebuilt = true;
-                open_index(dir, schema)?
+                open_index(dir, schema, xts)?
             }
         };
         std::fs::write(&version_file, SEARCH_SCHEMA_VERSION.to_string())?;
@@ -299,9 +302,14 @@ impl SearchIndex {
     }
 }
 
-fn open_index(dir: &Path, schema: Schema) -> Result<Index> {
-    let mmap = tantivy::directory::MmapDirectory::open(dir)?;
-    Ok(Index::open_or_create(mmap, schema)?)
+fn open_index(dir: &Path, schema: Schema, xts: Option<std::sync::Arc<crate::cipher::Xts>>) -> Result<Index> {
+    match xts {
+        Some(x) => Ok(Index::open_or_create(crate::enc_dir::EncDirectory::open(dir, x)?, schema)?),
+        None => {
+            let mmap = tantivy::directory::MmapDirectory::open(dir)?;
+            Ok(Index::open_or_create(mmap, schema)?)
+        }
+    }
 }
 
 fn day_ms(d: NaiveDate) -> i64 {
@@ -502,7 +510,7 @@ mod tests {
     #[test]
     fn index_and_query() {
         let dir = tempfile::tempdir().unwrap();
-        let (idx, rebuilt) = SearchIndex::open(dir.path()).unwrap();
+        let (idx, rebuilt) = SearchIndex::open(dir.path(), None).unwrap();
         assert!(rebuilt);
         idx.upsert(&[
             IndexDoc {
@@ -536,7 +544,7 @@ mod tests {
         idx.delete(&[1]).unwrap();
         assert_eq!(run("example"), vec![2]);
         drop(idx);
-        let (idx2, rebuilt) = SearchIndex::open(dir.path()).unwrap();
+        let (idx2, rebuilt) = SearchIndex::open(dir.path(), None).unwrap();
         assert!(!rebuilt);
         assert_eq!(idx2.num_docs(), 1);
     }

@@ -31,7 +31,13 @@ pub enum SecretPurpose {
     ApiKey,
     /// Contraseña de una clave OpenPGP o de un `.p12` S/MIME propios (F5.4).
     CryptoKey,
+    /// Llave del almacén local cifrado (P.9); va con el id [`LOCAL_SECRETS_ID`].
+    StoreKey,
 }
+
+/// «Cuenta» de los secretos del equipo, que no son de ninguna cuenta (p. ej. la llave del
+/// almacén local). No es un id de cuenta válido (las cuentas usan otro formato).
+pub const LOCAL_SECRETS_ID: &str = "local";
 
 impl SecretPurpose {
     pub fn as_str(self) -> &'static str {
@@ -43,6 +49,7 @@ impl SecretPurpose {
             SecretPurpose::Dav => "dav",
             SecretPurpose::ApiKey => "api-key",
             SecretPurpose::CryptoKey => "crypto-key",
+            SecretPurpose::StoreKey => "store-key",
         }
     }
 }

@@ -299,7 +299,12 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--mcp") {
         let sample = args.iter().any(|a| a == "--sample");
         let dir = data_dir().join(if sample { "sample" } else { "store" });
-        return ExitCode::from(u8::try_from(iuredesk_mcp::run_stdio(&dir).clamp(0, 255)).unwrap_or(1));
+        // P.9: con la app cerrada, el MCP abre el almacén; si está cifrado, con la llave del llavero.
+        let key = (!sample && iuredesk_store::Store::is_encrypted_at(&dir))
+            .then(|| KeyringStore.get(iuredesk_accounts::LOCAL_SECRETS_ID, iuredesk_accounts::SecretPurpose::StoreKey))
+            .and_then(|r| r.ok().flatten())
+            .and_then(|h| iuredesk_store::StoreKey::from_hex(&h));
+        return ExitCode::from(u8::try_from(iuredesk_mcp::run_stdio(&dir, key).clamp(0, 255)).unwrap_or(1));
     }
     if matches!(args.first().map(String::as_str), Some("--version" | "-V")) {
         print!("{}", version_text(iuredesk_desktop::store::packaged()));
@@ -331,7 +336,7 @@ fn main() -> ExitCode {
 
     let changed = Arc::new(AtomicBool::new(false));
     let wake = Wake::default();
-    let (mut session, bridge) = match open_session(cli.sample, &changed, &wake) {
+    let (mut session, bridge, notices) = match open_session(cli.sample, &changed, &wake) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("IureDesk no pudo abrir tus datos: {e}");
@@ -359,7 +364,7 @@ fn main() -> ExitCode {
             viewport.with_decorations(false).with_transparent(false)
         };
     }
-    let app = DeskApp::new(
+    let mut app = DeskApp::new(
         session,
         Options {
             system_fonts: true,
@@ -373,6 +378,9 @@ fn main() -> ExitCode {
             crash_dir: Some(crash_dir()),
         },
     );
+    for t in notices {
+        app.show_notice(iuredesk_engine::Notice::info(t.en, t.es));
+    }
 
     let options = eframe::NativeOptions {
         viewport,
@@ -453,7 +461,7 @@ fn bridge(
     .ok()
 }
 
-type Opened = (Session, Option<iuredesk_mcp::BridgeHandle>);
+type Opened = (Session, Option<iuredesk_mcp::BridgeHandle>, Vec<iuredesk_engine::Text>);
 
 fn open_session(sample: bool, changed: &Arc<AtomicBool>, wake: &Wake) -> Result<Opened, String> {
     let dir = data_dir();
@@ -478,10 +486,34 @@ fn open_session(sample: bool, changed: &Arc<AtomicBool>, wake: &Wake) -> Result<
             sync: None,
             transport: Some(Arc::new(OfflineTransport)),
         })
-        .map(|s| (s, handle))
+        .map(|s| (s, handle, Vec::new()))
         .map_err(|e| e.text().get().to_string());
     }
-    let store = Arc::new(iuredesk_store::Store::open(dir.join("store")).map_err(|e| e.to_string())?);
+    // P.9: la llave del llavero; cifrar o descifrar según «Cifrar los datos de este equipo».
+    let want = prefs_path.as_deref().map(Prefs::load).unwrap_or_default().encrypt_store;
+    let store_dir = dir.join("store");
+    let change = iuredesk_engine::store_open::pending_change(&store_dir, want);
+    if change != iuredesk_engine::store_open::PendingChange::None {
+        eprintln!(
+            "{}",
+            iuredesk_engine::pick(
+                "IureDesk is converting your local data; it will open when it finishes…",
+                "IureDesk está convirtiendo tus datos locales; se abrirá al terminar…"
+            )
+        );
+    }
+    let mut last = 0u64;
+    let mut progress = |done: u64, total: u64| {
+        let pct = done.saturating_mul(100) / total.max(1);
+        if pct >= last.saturating_add(10) {
+            last = pct;
+            eprintln!("  {pct} %");
+        }
+    };
+    let opened = iuredesk_engine::store_open::open_store(&store_dir, &KeyringStore, want, &mut progress)
+        .map_err(|e| e.get().to_string())?;
+    let notices = opened.notices;
+    let store = Arc::new(opened.store);
     let handle = bridge(&store, changed, wake);
     let accounts = match data_override() {
         Some(d) => Some(AccountStore::at(d.join("accounts.json"))),
@@ -498,7 +530,7 @@ fn open_session(sample: bool, changed: &Arc<AtomicBool>, wake: &Wake) -> Result<
         sync: Some(iuredesk_engine::iuredesk_sync::SyncOptions::default()),
         transport: None,
     })
-    .map(|s| (s, handle))
+    .map(|s| (s, handle, notices))
     .map_err(|e| e.text().get().to_string())
 }
 

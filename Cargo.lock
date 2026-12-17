@@ -4629,7 +4629,10 @@ dependencies = [
 name = "iuredesk-store"
 version = "0.1.0-beta.23"
 dependencies = [
+ "aes",
  "chrono",
+ "getrandom 0.2.17",
+ "hmac",
  "iuredesk-model",
  "postcard",
  "proptest",
@@ -4640,6 +4643,7 @@ dependencies = [
  "tantivy",
  "tempfile",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

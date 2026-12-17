@@ -288,6 +288,9 @@ pub struct Prefs {
     /// P.7: carpetas inteligentes (búsquedas guardadas), en su orden.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub smart_folders: Vec<crate::session::SmartFolder>,
+    /// P.9: cifrar los datos de este equipo (se aplica al abrir IureDesk; ver `store_open`).
+    #[serde(default)]
+    pub encrypt_store: bool,
     /// UX-28: color elegido por cuenta (`0xRRGGBB`); las demás toman el de la paleta según su orden.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_colors: std::collections::BTreeMap<u64, u32>,
@@ -549,6 +552,7 @@ impl Default for Prefs {
             context_collapsed: false,
             hidden_accounts: Vec::new(),
             smart_folders: Vec::new(),
+            encrypt_store: false,
             account_colors: std::collections::BTreeMap::new(),
             quick_steps: Vec::new(),
             folders_collapsed: false,

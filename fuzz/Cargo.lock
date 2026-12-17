@@ -2400,7 +2400,10 @@ dependencies = [
 name = "iuredesk-store"
 version = "0.1.0-beta.23"
 dependencies = [
+ "aes",
  "chrono",
+ "getrandom 0.2.17",
+ "hmac",
  "iuredesk-model",
  "postcard",
  "redb",
@@ -2409,6 +2412,7 @@ dependencies = [
  "sha2",
  "tantivy",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

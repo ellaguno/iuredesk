@@ -33,6 +33,7 @@ pub mod remote_images;
 pub mod security;
 pub mod sender_check;
 pub mod session;
+pub mod store_open;
 pub mod suite;
 pub mod tasks_view;
 pub mod time;

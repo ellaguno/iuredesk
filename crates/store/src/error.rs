@@ -39,6 +39,12 @@ pub enum StoreError {
     /// Argumento inválido (id sin asignar donde se requiere uno, rango invertido…).
     #[error("argumento inválido: {0}")]
     Invalid(String),
+    /// El almacén está cifrado y no llegó su llave (P.9).
+    #[error("tus datos locales están cifrados y falta su llave en el llavero del sistema")]
+    Locked,
+    /// La llave no es la de este almacén (P.9).
+    #[error("la llave del llavero no corresponde a tus datos locales")]
+    WrongKey,
     /// La base la creó una versión más nueva de IureDesk.
     #[error("la base de datos es de una versión más nueva (esquema {found}; esta versión admite {supported})")]
     SchemaTooNew {

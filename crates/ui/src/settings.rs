@@ -158,7 +158,11 @@ pub fn show(app: &mut DeskApp, ctx: &Context) {
                         Section::General => general(app, ui, &mut run),
                         Section::Appearance => appearance(app, ui, &mut run),
                         Section::Mail => mail(app, ui),
-                        Section::Privacy => crate::remote_images_ui::settings_section(app, ui),
+                        Section::Privacy => {
+                            crate::remote_images_ui::settings_section(app, ui);
+                            ui.add_space(14.0);
+                            local_encryption(app, ui);
+                        }
                         Section::Rules => crate::rules_ui::settings_section(app, ui),
                         Section::Labels => crate::rules_ui::labels_section(app, ui),
                         Section::Integrations => {
@@ -1728,6 +1732,57 @@ fn quick_steps(app: &mut DeskApp, ui: &mut Ui) {
         }
         app.session.set_quick_steps(steps);
     }
+}
+
+/// P.9: «Cifrar los datos de este equipo» (se aplica al volver a abrir IureDesk).
+fn local_encryption(app: &mut DeskApp, ui: &mut egui::Ui) {
+    let c = theme::colors(ui);
+    let small = theme::density(ui.ctx()).small_size();
+    section_label(ui, pick("Data on this computer", "Datos de este equipo"));
+    let sample = app.session.is_sample();
+    let mut on = app.session.prefs.encrypt_store;
+    let r = ui.add_enabled(
+        !sample,
+        egui::Checkbox::new(&mut on, pick("Encrypt the data on this computer", "Cifrar los datos de este equipo")),
+    );
+    if r.changed() {
+        let n = app.session.set_encrypt_store(on);
+        app.notice(n);
+    }
+    let now = app.session.store().is_encrypted();
+    let state = match (app.session.prefs.encrypt_store, now) {
+        (true, true) => pick("Encrypted.", "Cifrados."),
+        (false, false) => pick("Not encrypted.", "Sin cifrar."),
+        (true, false) => pick(
+            "They will be encrypted the next time you open IureDesk.",
+            "Se cifrarán la próxima vez que abras IureDesk.",
+        ),
+        (false, true) => pick(
+            "They will be decrypted the next time you open IureDesk.",
+            "Se descifrarán la próxima vez que abras IureDesk.",
+        ),
+    };
+    ui.label(RichText::new(state).color(c.text));
+    ui.add(
+        egui::Label::new(
+            RichText::new(pick(
+                "Your mail, calendar, contacts, notes and search index are saved encrypted (AES-256) on this \
+                 computer, so a copy of the data folder (a backup, a synced folder, a lost disk) can't be read. \
+                 The key lives in the system keyring: if it's lost, IureDesk sets the old data aside and downloads \
+                 your accounts again, and anything that only existed on this computer stays in that folder. It \
+                 doesn't protect against someone using your session; for that, lock your screen and use the disk \
+                 encryption of your system.",
+                "Tu correo, calendario, contactos, notas e índice de búsqueda se guardan cifrados (AES-256) en este \
+                 equipo: una copia de la carpeta de datos (un respaldo, una carpeta sincronizada, un disco perdido) no \
+                 se puede leer. La llave vive en el llavero del sistema: si se pierde, IureDesk aparta los datos \
+                 viejos y vuelve a descargar tus cuentas; lo que solo estaba en este equipo queda en esa carpeta. No \
+                 protege de quien use tu sesión; para eso, bloquea la pantalla y usa el cifrado de disco del sistema.",
+            ))
+            .size(small)
+            .color(c.text_muted),
+        )
+        .wrap(),
+    );
 }
 
 #[cfg(test)]

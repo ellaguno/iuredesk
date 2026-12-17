@@ -1176,6 +1176,11 @@ impl DeskApp {
         self.toast_actions.push((id, ToastAction::OpenUpdate));
     }
 
+    /// Muestra un aviso (p. ej. lo que pasó al abrir el almacén, P.9).
+    pub fn show_notice(&mut self, n: Notice) {
+        self.notice(n);
+    }
+
     pub(crate) fn notice(&mut self, n: Notice) {
         let sev = match n.kind {
             NoticeKind::Info => Severity::Info,

@@ -25,7 +25,7 @@ pub use probe::{
     ProbeError, ProbeOptions, ProbeReport, discover_exchange, probe_ews_token, smtp_tls_parameters, test_incoming,
     test_outgoing,
 };
-pub use secrets::{KeyringStore, MemoryStore, SecretPurpose, SecretStore};
+pub use secrets::{KeyringStore, LOCAL_SECRETS_ID, MemoryStore, SecretPurpose, SecretStore};
 pub use store::AccountStore;
 
 /// Error del crate.

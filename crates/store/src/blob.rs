@@ -14,17 +14,21 @@
 //!   datos. Al leer se acota el tamaño descomprimido y se verifica la huella.
 //! - **Atomicidad:** se escribe a un temporal y se renombra; un corte deja, como mucho, un temporal
 //!   huérfano en `blobs/tmp`, que se limpia al abrir.
+//! - **Cifrado (P.9):** en un almacén cifrado, el archivo entero va en el formato de
+//!   [`crate::cipher`] y su nombre es un HMAC de la huella (no la huella).
 //! - **Gigantes (F5.1):** [`BlobStore::put_file`] guarda por flujo, sin comprimir ni cargarlo en
 //!   memoria, un archivo de hasta [`MAX_STREAM_BLOB_SIZE`] (un correo con adjuntos enormes).
 
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use iuredesk_model::BlobHash;
 use sha2::{Digest, Sha256};
 
+use crate::cipher::{EncWriter, Keys, decrypt_file};
 use crate::error::{Result, StoreError};
 
 /// Tamaño máximo de un blob (sin comprimir) guardado desde memoria.
@@ -44,12 +48,48 @@ const HEADER_LEN: usize = 3 + 1 + 8;
 pub struct BlobStore {
     root: PathBuf,
     tmp_counter: AtomicU64,
+    /// Llaves si el almacén está cifrado.
+    keys: Option<Arc<Keys>>,
+}
+
+/// Destino de la escritura de un blob: el archivo tal cual o cifrado.
+enum Sink {
+    Plain(fs::File),
+    Enc(Box<EncWriter<fs::File>>),
+}
+
+impl Sink {
+    fn finish(self) -> std::io::Result<()> {
+        match self {
+            Sink::Plain(mut f) => f.flush(),
+            Sink::Enc(mut w) => w.finish(),
+        }
+    }
+}
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Sink::Plain(f) => f.write(buf),
+            Sink::Enc(w) => w.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Sink::Plain(f) => f.flush(),
+            Sink::Enc(w) => w.flush(),
+        }
+    }
 }
 
 impl BlobStore {
     /// Abre (o crea) el almacén en `root`.
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
-        let root = root.into();
+        Self::open_with(root.into(), None)
+    }
+
+    pub(crate) fn open_with(root: PathBuf, keys: Option<Arc<Keys>>) -> Result<Self> {
         fs::create_dir_all(root.join("tmp"))?;
         // Restos de escrituras interrumpidas.
         if let Ok(rd) = fs::read_dir(root.join("tmp")) {
@@ -57,7 +97,7 @@ impl BlobStore {
                 let _ = fs::remove_file(e.path());
             }
         }
-        Ok(Self { root, tmp_counter: AtomicU64::new(0) })
+        Ok(Self { root, tmp_counter: AtomicU64::new(0), keys })
     }
 
     /// Huella de unos datos.
@@ -69,7 +109,10 @@ impl BlobStore {
     }
 
     fn path(&self, h: &BlobHash) -> PathBuf {
-        let hex = h.to_hex();
+        let hex = match &self.keys {
+            Some(k) => BlobHash(k.blob_name(&h.0)).to_hex(),
+            None => h.to_hex(),
+        };
         let shard = hex.get(..2).unwrap_or("00");
         self.root.join(shard).join(hex)
     }
@@ -99,8 +142,8 @@ impl BlobStore {
         }
         let n = self.tmp_counter.fetch_add(1, Ordering::Relaxed);
         let tmp = self.root.join("tmp").join(format!("{}-{}-{n}", h.to_hex(), std::process::id()));
-        {
-            let mut f = fs::File::create(&tmp)?;
+        let written = (|| -> Result<()> {
+            let mut f = self.sink(&tmp)?;
             let mut header = [0u8; HEADER_LEN];
             if let Some(dst) = header.get_mut(..3) {
                 dst.copy_from_slice(MAGIC);
@@ -113,6 +156,12 @@ impl BlobStore {
             }
             f.write_all(&header)?;
             f.write_all(payload)?;
+            f.finish()?;
+            Ok(())
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
         }
         if let Err(e) = fs::rename(&tmp, &path) {
             let _ = fs::remove_file(&tmp);
@@ -153,7 +202,7 @@ impl BlobStore {
         let n = self.tmp_counter.fetch_add(1, Ordering::Relaxed);
         let tmp = self.root.join("tmp").join(format!("{}-{}-{n}", h.to_hex(), std::process::id()));
         let copied = (|| -> Result<u64> {
-            let mut w = fs::File::create(&tmp)?;
+            let mut w = self.sink(&tmp)?;
             let mut header = [0u8; HEADER_LEN];
             if let Some(dst) = header.get_mut(..3) {
                 dst.copy_from_slice(MAGIC);
@@ -167,7 +216,7 @@ impl BlobStore {
             w.write_all(&header)?;
             let mut r = fs::File::open(src)?;
             let copied = std::io::copy(&mut r, &mut w)?;
-            w.flush()?;
+            w.finish()?;
             Ok(copied)
         })();
         match copied {
@@ -200,11 +249,25 @@ impl BlobStore {
             }
             Err(e) => return Err(e.into()),
         };
+        let bytes = match &self.keys {
+            Some(k) => {
+                decrypt_file(&k.files, bytes).map_err(|e| StoreError::Corrupt(format!("{}: {e}", path_name(&path))))?
+            }
+            None => bytes,
+        };
         let data = decode_file(bytes)?;
         if Self::hash(&data) != *h {
             return Err(StoreError::Corrupt(format!("{}: la huella no coincide", path_name(&path))));
         }
         Ok(data)
+    }
+
+    fn sink(&self, tmp: &Path) -> Result<Sink> {
+        let f = fs::File::create(tmp)?;
+        Ok(match &self.keys {
+            Some(k) => Sink::Enc(Box::new(EncWriter::new(f, Arc::clone(&k.files))?)),
+            None => Sink::Plain(f),
+        })
     }
 
     /// Borra un blob (no falla si no existía).
