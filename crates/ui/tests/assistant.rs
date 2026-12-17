@@ -197,3 +197,50 @@ fn missing_sister_app_shows_install_hint() {
     settle(&mut h);
     assert!(h.query_all_by_label_contains("IureVoz no está instalada").next().is_none());
 }
+
+/// PLAN.md §8: Ajustes → Integraciones → Asistente tiene una casilla por cuenta; apagada, los
+/// mensajes de esa cuenta no muestran ✦ (y las demás sí).
+#[test]
+fn assistant_switch_per_account() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(app(dir.path()));
+    settle(&mut h);
+    focus_first(&mut h);
+    assert!(h.query_by_label("Analizar").is_some(), "encendido: el mensaje muestra ✦");
+    let id = h.state().session.focused().unwrap();
+    let account = h.state_mut().session.envelope(id).map(|e| e.account).unwrap();
+    let email = h.state().session.account_labels().iter().find(|l| l.id == account).unwrap().email.clone();
+    // La fila es la de la primera cuenta con esa dirección.
+    let label = h.state().session.account_labels().iter().find(|l| l.email == email).cloned().unwrap();
+
+    h.get_by_label("Ajustes").click();
+    settle(&mut h);
+    if let Some(tab) = h.query_all_by_label("Integraciones").last() {
+        tab.click();
+    }
+    settle(&mut h);
+    assert!(h.query_all_by_label("Usar el asistente con:").next().is_some());
+    let text = if label.name.trim().is_empty() || label.name == label.email {
+        label.email.clone()
+    } else {
+        format!("{} · {}", label.name, label.email)
+    };
+    h.get_by_label(&text).click();
+    settle(&mut h);
+    h.key_press(egui::Key::Escape);
+    settle(&mut h);
+
+    assert!(h.query_by_label("Analizar").is_none(), "apagado: sin ✦ en el mensaje de {}", label.email);
+    // Un mensaje de otra cuenta sigue con ✦.
+    let other = h.state().session.rows().iter().map(|r| r.id).collect::<Vec<_>>();
+    let other = other.into_iter().find(|m| {
+        let s = &mut h.state_mut().session;
+        s.envelope(*m).is_some_and(|e| e.account != account)
+    });
+    if let Some(m) = other {
+        h.state_mut().session.request_focus(m);
+        settle(&mut h);
+        assert!(h.query_by_label("Analizar").is_some(), "otra cuenta: con ✦");
+    }
+}

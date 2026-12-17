@@ -2,11 +2,14 @@
 //! [`EmailInput`], contexto de proveedores, runtime de fondo, y crear tareas y notas locales a
 //! partir de una propuesta ya confirmada por el usuario.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use iuredesk_assistant::{Addr, EmailInput, ProviderContext};
 use iuredesk_model::account::{AuthMethod, OAuthProvider};
-use iuredesk_model::{EventTime, FolderRole, Mailbox, MessageEnvelope, MessageId, Note, Task, TaskList, TaskListId};
+use iuredesk_model::{
+    AccountId, EventTime, FolderRole, Mailbox, MessageEnvelope, MessageId, Note, Task, TaskList, TaskListId,
+};
 
 use super::{Notice, Outcome, Session, store_err};
 use crate::background::Waker;
@@ -94,7 +97,13 @@ impl Session {
 
     /// El hilo (los últimos mensajes) para el asistente, en orden cronológico.
     pub fn ai_thread(&mut self, id: MessageId) -> Vec<EmailInput> {
+        self.ai_thread_except(id, &HashSet::new())
+    }
+
+    /// Como [`Session::ai_thread`], sin los mensajes de las cuentas `off` (asistente apagado).
+    pub fn ai_thread_except(&mut self, id: MessageId, off: &HashSet<AccountId>) -> Vec<EmailInput> {
         let mut conv = self.conversation(id);
+        conv.retain(|e| !off.contains(&e.account));
         if conv.len() > THREAD_MAX {
             conv.drain(..conv.len() - THREAD_MAX);
         }
@@ -114,7 +123,17 @@ impl Session {
 
     /// No leídos de las bandejas de entrada (más recientes primero) con su extracto.
     pub fn ai_unread(&mut self) -> Vec<(MessageId, EmailInput)> {
-        let folders: Vec<_> = self.folders.iter().filter(|f| f.role == FolderRole::Inbox).map(|f| f.id).collect();
+        self.ai_unread_except(&HashSet::new())
+    }
+
+    /// Como [`Session::ai_unread`], sin las bandejas de las cuentas `off` (asistente apagado).
+    pub fn ai_unread_except(&mut self, off: &HashSet<AccountId>) -> Vec<(MessageId, EmailInput)> {
+        let folders: Vec<_> = self
+            .folders
+            .iter()
+            .filter(|f| f.role == FolderRole::Inbox && !off.contains(&f.account))
+            .map(|f| f.id)
+            .collect();
         let mut envs: Vec<MessageEnvelope> = Vec::new();
         for f in folders {
             let Ok(order) = self.store.list_order(f) else { continue };

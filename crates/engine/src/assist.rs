@@ -7,7 +7,7 @@
 //! cancelar. El resultado ([`AiValue`]) es una propuesta: crear un evento, una tarea, un lead o un
 //! ticket siempre pasa por los diálogos de confirmación que ya existen.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,7 +24,7 @@ use iuredesk_assistant::{
     AiError, AiProvider, AssistantConfig, CancellationToken, ChatMessage, ChatRequest, Completion, DataField,
     DataScope, Lang, Length, Limits, ProviderConfig, ProviderKind, Role, StreamEvent, Target, TaskOptions, Tone,
 };
-use iuredesk_model::MessageId;
+use iuredesk_model::{AccountId, MessageId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -53,7 +53,7 @@ pub enum AiTask {
     /// Fechas, compromisos, montos… y ¿lead o ticket?
     Analyze(MessageId),
     /// Reescribir texto del redactor `window`.
-    Rewrite { window: u64, text: String, tone: Tone, length: Length, lang: Lang },
+    Rewrite { window: u64, account: Option<AccountId>, text: String, tone: Tone, length: Length, lang: Lang },
     /// Redactar la respuesta en el redactor `window` al mensaje `msg`.
     DraftReply { window: u64, msg: MessageId, tone: Tone, instructions: String },
     /// «¿Qué necesito atender hoy?»
@@ -240,6 +240,31 @@ pub struct AssistPrefs {
     /// Ocultar el globo ✦ flotante (el panel sigue a mano con su atajo y el botón de la cabecera).
     #[serde(default)]
     pub hide_bubble: bool,
+    /// Cuentas de correo (dirección, en minúsculas) con el asistente apagado (PLAN.md §8: «se
+    /// puede desactivar por cuenta»): nada suyo sale hacia un proveedor y sus mensajes no
+    /// muestran ✦. Por dirección y no por id: los ids cambian al reconstruir el almacén.
+    #[serde(default)]
+    pub off_accounts: BTreeSet<String>,
+}
+
+impl AssistPrefs {
+    /// ¿Está apagado el asistente para esta dirección de cuenta?
+    pub fn is_off(&self, email: &str) -> bool {
+        !self.off_accounts.is_empty() && self.off_accounts.contains(&email.trim().to_lowercase())
+    }
+
+    /// Enciende o apaga el asistente para una cuenta.
+    pub fn set_account(&mut self, email: &str, on: bool) {
+        let key = email.trim().to_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        if on {
+            self.off_accounts.remove(&key);
+        } else {
+            self.off_accounts.insert(key);
+        }
+    }
 }
 
 enum Msg {
@@ -383,6 +408,40 @@ impl Assist {
 
     pub fn prefs(&self) -> &AssistPrefs {
         &self.prefs
+    }
+
+    /// Cuentas con el asistente apagado (sus ids en este almacén).
+    pub fn off_ids(&self, session: &Session) -> HashSet<AccountId> {
+        if self.prefs.off_accounts.is_empty() {
+            return HashSet::new();
+        }
+        session.account_labels().iter().filter(|l| self.prefs.is_off(&l.email)).map(|l| l.id).collect()
+    }
+
+    /// ¿Se puede usar el asistente con lo de esta cuenta? (`None`: sin cuenta, sí.)
+    pub fn account_on(&self, session: &Session, account: Option<AccountId>) -> bool {
+        let Some(a) = account else { return true };
+        self.prefs.off_accounts.is_empty() || !self.off_ids(session).contains(&a)
+    }
+
+    /// ¿Se puede usar el asistente con este mensaje?
+    pub fn message_on(&self, session: &mut Session, id: MessageId) -> bool {
+        if self.prefs.off_accounts.is_empty() {
+            return true;
+        }
+        let account = session.envelope(id).map(|e| e.account);
+        self.account_on(session, account)
+    }
+
+    fn off_text(session: &Session, account: Option<AccountId>) -> Text {
+        let who = account
+            .and_then(|a| session.account_labels().iter().find(|l| l.id == a))
+            .map(|l| l.email.clone())
+            .unwrap_or_default();
+        Text::new(
+            format!("The assistant is off for {who}. Turn it on in Settings → Integrations → Assistant."),
+            format!("El asistente está apagado para {who}. Enciéndelo en Ajustes → Integraciones → Asistente."),
+        )
     }
 
     /// Cambia la configuración (valida y guarda). Devuelve el error en lenguaje humano.
@@ -562,23 +621,43 @@ impl Assist {
         opts: &TaskOptions,
     ) -> Result<(DataScope, Runner), Text> {
         let none = || Text::new("That message is no longer available.", "Ese mensaje ya no está disponible.");
+        // Cuentas apagadas: nada suyo sale (ni el mensaje pedido ni otros del hilo).
+        let off = self.off_ids(session);
+        let message = match task {
+            AiTask::Summarize(m) | AiTask::Replies(m) | AiTask::Analyze(m) => Some(*m),
+            AiTask::DraftReply { msg, .. } => Some(*msg),
+            _ => None,
+        };
+        if let Some(m) = message
+            && !off.is_empty()
+        {
+            let account = session.envelope(m).map(|e| e.account);
+            if account.is_some_and(|a| off.contains(&a)) {
+                return Err(Self::off_text(session, account));
+            }
+        }
+        if let AiTask::Rewrite { account: Some(a), .. } = task
+            && off.contains(a)
+        {
+            return Err(Self::off_text(session, Some(*a)));
+        }
         Ok(match task {
             AiTask::Summarize(m) => {
-                let thread = session.ai_thread(*m);
+                let thread = session.ai_thread_except(*m, &off);
                 if thread.is_empty() {
                     return Err(none());
                 }
                 erase(tasks::prepare_summarize_thread(target, &thread, opts), AiValue::Summary)
             }
             AiTask::Replies(m) => {
-                let thread = session.ai_thread(*m);
+                let thread = session.ai_thread_except(*m, &off);
                 if thread.is_empty() {
                     return Err(none());
                 }
                 erase(tasks::prepare_draft_reply(target, &thread, Tone::Neutral, opts.lang, "", opts), AiValue::Replies)
             }
             AiTask::DraftReply { msg, tone, instructions, .. } => {
-                let thread = session.ai_thread(*msg);
+                let thread = session.ai_thread_except(*msg, &off);
                 if thread.is_empty() {
                     return Err(none());
                 }
@@ -619,7 +698,13 @@ impl Assist {
                 (scope, runner)
             }
             AiTask::Triage => {
-                let unread = session.ai_unread();
+                let unread = session.ai_unread_except(&off);
+                if unread.is_empty() && !off.is_empty() && !session.ai_unread().is_empty() {
+                    return Err(Text::new(
+                        "The assistant is off for the accounts with unread mail. Turn it on in Settings → Integrations → Assistant.",
+                        "El asistente está apagado para las cuentas con correo sin leer. Enciéndelo en Ajustes → Integraciones → Asistente.",
+                    ));
+                }
                 if unread.is_empty() {
                     return Err(Text::new(
                         "No unread mail in your inbox. Nothing to triage.",
@@ -654,7 +739,16 @@ impl Assist {
                 })
             }
             AiTask::Document { msgs, purpose } => {
-                let emails: Vec<_> = msgs.iter().take(20).filter_map(|m| session.ai_email(*m)).collect();
+                let allowed: Vec<MessageId> = msgs
+                    .iter()
+                    .copied()
+                    .filter(|m| off.is_empty() || session.envelope(*m).is_some_and(|e| !off.contains(&e.account)))
+                    .collect();
+                if allowed.is_empty() && !msgs.is_empty() && !off.is_empty() {
+                    let account = msgs.first().and_then(|m| session.envelope(*m)).map(|e| e.account);
+                    return Err(Self::off_text(session, account));
+                }
+                let emails: Vec<_> = allowed.iter().take(20).filter_map(|m| session.ai_email(*m)).collect();
                 if emails.is_empty() {
                     return Err(Text::new(
                         "Select one or more messages first.",

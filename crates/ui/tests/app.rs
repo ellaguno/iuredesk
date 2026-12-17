@@ -351,7 +351,8 @@ fn list_scrolling_over_100k_rows_stays_cheap() {
         .find(|n| n.accesskit_node().role() != egui::accesskit::Role::CheckBox)
         .unwrap()
         .click();
-    h.run();
+    // Pasos contados: con 100 000 filas, el indicador de carga puede seguir girando.
+    h.run_steps(4);
     assert_eq!(h.state().mail_cursor(), Some(0));
     let t = Instant::now();
     let frames = 60;

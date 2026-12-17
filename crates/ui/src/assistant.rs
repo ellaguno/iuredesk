@@ -257,6 +257,11 @@ pub fn enabled(app: &DeskApp) -> bool {
     app.session.ai_available()
 }
 
+/// Asistente disponible y encendido para la cuenta del mensaje.
+pub fn enabled_for(app: &mut DeskApp, id: MessageId) -> bool {
+    enabled(app) && app.ai.hub.message_on(&mut app.session, id)
+}
+
 /// Cada cuadro: resultados, consentimiento y respuestas automáticas.
 pub fn frame(app: &mut DeskApp, ctx: &Context) {
     app.ai.hub.poll();
@@ -271,6 +276,7 @@ pub fn frame(app: &mut DeskApp, ctx: &Context) {
         && app.session.module == iuredesk_engine::Module::Mail
         && app.ai.auto_done.insert(m)
         && app.ai.hub.job(AiKey::Replies(m)).is_none()
+        && app.ai.hub.message_on(&mut app.session, m)
     {
         // Sin preguntar no: si el proveedor es externo, igual aparece el diálogo.
         let _ = app.ai.hub.request(&mut app.session, AiTask::Replies(m));
@@ -376,7 +382,7 @@ fn consent_dialog(app: &mut DeskApp, ctx: &Context) {
 
 /// Barra ✦ bajo las acciones del mensaje.
 pub fn reading_bar(app: &mut DeskApp, ui: &mut Ui, id: MessageId) {
-    if !enabled(app) {
+    if !enabled_for(app, id) {
         return;
     }
     let long = app.session.thread_chars(id) >= LONG_THREAD_CHARS;
@@ -528,7 +534,7 @@ fn bullets(ui: &mut Ui, title: &str, items: &[String]) {
 
 /// Tarjetas ✦ del mensaje: resumen, respuestas y análisis.
 pub fn reading_cards(app: &mut DeskApp, ui: &mut Ui, id: MessageId) {
-    if !enabled(app) {
+    if !enabled_for(app, id) {
         return;
     }
     if app.ai.hub.job(AiKey::Summary(id)).is_some() {
@@ -561,7 +567,7 @@ pub fn reading_cards(app: &mut DeskApp, ui: &mut Ui, id: MessageId) {
 
 /// Respuestas rápidas bajo el mensaje.
 pub fn reply_chips(app: &mut DeskApp, ui: &mut Ui, id: MessageId) {
-    if !enabled(app) {
+    if !enabled_for(app, id) {
         return;
     }
     if app.ai.hub.job(AiKey::Replies(id)).is_none() {
@@ -949,8 +955,9 @@ fn own_text_end(text: &str) -> usize {
 pub fn compose_sync(app: &mut DeskApp) {
     let hub = &app.ai.hub;
     let on = app.session.ai_available();
+    let session = &app.session;
     for w in &mut app.composers {
-        w.ai.enabled = on;
+        w.ai.enabled = on && hub.account_on(session, w.cd.account);
         let key = AiKey::Compose(w.id);
         w.ai.view = hub.job(key).map(|j| (j.state.clone(), hub.streamed(key)));
     }
@@ -982,6 +989,7 @@ pub fn compose_pump(app: &mut DeskApp) {
                 w.ai.range = Some((from, to));
                 let task = AiTask::Rewrite {
                     window,
+                    account: w.cd.account,
                     text,
                     tone: w.ai.tone,
                     length: w.ai.length,
@@ -1747,6 +1755,40 @@ pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
         .changed()
     {
         app.ai.hub.set_prefs(prefs.clone());
+    }
+    // PLAN.md §8: el asistente se puede apagar por cuenta.
+    // Una fila por dirección (el interruptor va por dirección: dos cuentas con la misma, juntas).
+    let mut seen = std::collections::HashSet::new();
+    let labels: Vec<(String, String)> = app
+        .session
+        .account_labels()
+        .iter()
+        .filter(|l| seen.insert(l.email.trim().to_lowercase()))
+        .map(|l| (l.name.clone(), l.email.clone()))
+        .collect();
+    if !labels.is_empty() {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(pick("Use the assistant with:", "Usar el asistente con:"))
+                .color(theme::colors(ui).text_muted),
+        );
+        for (name, email) in &labels {
+            let mut on = !prefs.is_off(email);
+            let text =
+                if name.trim().is_empty() || name == email { email.clone() } else { format!("{name} · {email}") };
+            if ui
+                .checkbox(&mut on, text)
+                .on_hover_text(pick(
+                    "Off: nothing from this account is sent to the assistant, and its messages show no ✦.",
+                    "Apagado: nada de esta cuenta se envía al asistente y sus mensajes no muestran ✦.",
+                ))
+                .changed()
+            {
+                prefs.set_account(email, on);
+                app.ai.hub.set_prefs(prefs.clone());
+            }
+        }
+        ui.add_space(6.0);
     }
     if !prefs.no_ask.is_empty()
         && ui

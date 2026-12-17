@@ -374,3 +374,94 @@ fn import_wizard_imports_a_small_mbox_and_reports() {
     }
     assert_eq!(s.account_labels().len(), accounts + 1, "cuenta local nueva");
 }
+
+/// PLAN.md §8: el asistente se apaga por cuenta. Nada de esa cuenta sale (ni el mensaje pedido,
+/// ni sus no leídos en «¿Qué atiendo hoy?», ni lo que se reescribe en su redactor), y al
+/// encenderla de nuevo vuelve a funcionar.
+#[test]
+fn assistant_can_be_turned_off_per_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut a = Assist::new(&s, None).with_factory(external(Arc::clone(&calls)));
+    let labels = s.account_labels().to_vec();
+    assert!(labels.len() >= 2, "el ejemplo tiene varias cuentas");
+    let id = first_message(&s);
+    let account = s.envelope(id).map(|e| e.account).unwrap();
+    let mine = labels.iter().find(|l| l.id == account).unwrap().clone();
+    let other = labels.iter().find(|l| l.id != account).unwrap().clone();
+
+    let mut p = a.prefs().clone();
+    // La dirección se compara sin mayúsculas ni espacios.
+    p.set_account(&format!(" {} ", mine.email.to_uppercase()), false);
+    a.set_prefs(p);
+    assert!(!a.message_on(&mut s, id));
+    assert!(!a.account_on(&s, Some(mine.id)) && a.account_on(&s, Some(other.id)) && a.account_on(&s, None));
+
+    for task in [AiTask::Summarize(id), AiTask::Replies(id), AiTask::Analyze(id)] {
+        let e = a.request(&mut s, task).unwrap_err();
+        assert!(e.get().contains(&mine.email), "{}", e.get());
+    }
+    let e = a
+        .request(
+            &mut s,
+            AiTask::Rewrite {
+                window: 1,
+                account: Some(mine.id),
+                text: "hola".into(),
+                tone: iuredesk_engine::iuredesk_assistant::Tone::Formal,
+                length: iuredesk_engine::iuredesk_assistant::Length::Same,
+                lang: iuredesk_engine::iuredesk_assistant::Lang::Es,
+            },
+        )
+        .unwrap_err();
+    assert!(e.get().contains("apagado"), "{}", e.get());
+    let e = a.request(&mut s, AiTask::Document { msgs: vec![id], purpose: String::new() }).unwrap_err();
+    assert!(e.get().contains("apagado"));
+    assert!(a.consent().is_none());
+
+    // «¿Qué atiendo hoy?» solo lleva los no leídos de la otra cuenta.
+    let off = a.off_ids(&s);
+    let rest = s.ai_unread_except(&off);
+    let all = s.ai_unread();
+    assert!(rest.len() < all.len(), "{} de {}", rest.len(), all.len());
+    for (m, _) in &rest {
+        assert_ne!(s.envelope(*m).map(|e| e.account), Some(mine.id));
+    }
+    // Con todas apagadas, lo dice en vez de «no hay correo».
+    let mut p = a.prefs().clone();
+    for l in &labels {
+        p.set_account(&l.email, false);
+    }
+    a.set_prefs(p);
+    let e = a.request(&mut s, AiTask::Triage).unwrap_err();
+    assert!(e.get().contains("apagado"), "{}", e.get());
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "nada salió");
+
+    // Encendidas otra vez: funciona y se guarda.
+    let mut p = a.prefs().clone();
+    for l in &labels {
+        p.set_account(&l.email, true);
+    }
+    assert!(p.off_accounts.is_empty());
+    a.set_prefs(p);
+    assert!(a.message_on(&mut s, id));
+    a.request(&mut s, AiTask::Summarize(id)).unwrap();
+    assert!(a.consent().is_some());
+}
+
+/// Lo apagado se recuerda entre sesiones (preferencias del asistente).
+#[test]
+fn per_account_switch_is_saved() {
+    let p = iuredesk_engine::assist::AssistPrefs {
+        off_accounts: ["laura@despacho.example.org".to_string()].into(),
+        ..Default::default()
+    };
+    let json = serde_json::to_string(&p).unwrap();
+    let back: iuredesk_engine::assist::AssistPrefs = serde_json::from_str(&json).unwrap();
+    assert!(back.is_off("Laura@Despacho.example.org"));
+    // Un archivo viejo, sin el campo, deja todo encendido.
+    let old: iuredesk_engine::assist::AssistPrefs = serde_json::from_str(r#"{"auto_replies": true}"#).unwrap();
+    assert!(old.off_accounts.is_empty() && !old.is_off("laura@despacho.example.org"));
+}
