@@ -151,6 +151,23 @@ pub enum LeadSuggestions {
     Failed(Text),
 }
 
+/// P.17: respuestas de la base de conocimiento para un mensaje.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KbState {
+    Loading,
+    Ready(iure::KbAnswers),
+    Failed(Text),
+}
+
+/// Qué respuesta de la base de conocimiento se usa.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KbPick {
+    /// Solución de un ticket parecido (índice en `suggestions`).
+    Solution(usize),
+    /// Respuesta predefinida (índice en `templates`).
+    Template(usize),
+}
+
 /// Lo que el panel contextual muestra de un mensaje.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IurePanel {
@@ -222,6 +239,13 @@ enum Msg {
         message: MessageId,
         result: Result<Vec<LeadForm>, IureError>,
     },
+    /// P.17: soluciones y respuestas predefinidas para contestar un mensaje.
+    Kb {
+        message: MessageId,
+        result: Result<iure::KbAnswers, IureError>,
+    },
+    /// P.17: el registro de uso de una solución (solo importa si falla la conexión).
+    KbUsed(Result<(), IureError>),
     Login(LoginMsg),
     Reply {
         message: MessageId,
@@ -361,6 +385,7 @@ pub(crate) struct Iure {
     links_cache: Option<(String, u64, Vec<EmailLink>)>,
     targets: (String, Vec<LinkTarget>, bool),
     leads: Option<(MessageId, LeadSuggestions)>,
+    kb: Option<(MessageId, KbState)>,
     feed: Feed,
     feed_next: Option<Instant>,
     feed_busy: bool,
@@ -470,6 +495,7 @@ impl Default for Iure {
             links_cache: None,
             targets: (String::new(), Vec::new(), false),
             leads: None,
+            kb: None,
             feed: Feed::default(),
             feed_next: None,
             feed_busy: false,
@@ -1833,6 +1859,119 @@ impl Session {
         }
     }
 
+    /// P.17: ticket con el que comparar un mensaje: el vinculado a él o, si no, el abierto del
+    /// remitente que ya conoce el panel.
+    fn iure_kb_ticket(&mut self, id: MessageId) -> Option<String> {
+        let env = self.envelope(id).cloned()?;
+        if let Some(mid) = env.message_id.as_deref().filter(|m| !m.trim().is_empty()) {
+            let linked = self.iure_links(mid).into_iter().rev().find(|l| l.kind == "ticket" && l.id != "t-new");
+            if let Some(l) = linked {
+                return Some(l.id);
+            }
+        }
+        let q = self.iure_query(&env);
+        let key = self.iure_ctx_key(&q);
+        let ctx = match self.iure.contexts.get(&key) {
+            Some(CtxEntry::Ready(c, _) | CtxEntry::Failed(Some(c), _, _)) => c,
+            _ => return None,
+        };
+        ctx.tickets.iter().find(|t| !matches!(t.status.as_str(), "resolved" | "closed")).map(|t| t.id.clone())
+    }
+
+    /// P.17: pide a la base de conocimiento de tickets cómo contestar un mensaje (soluciones de
+    /// tickets resueltos parecidos y respuestas predefinidas). No envía ni crea nada.
+    pub fn iure_kb(&mut self, id: MessageId) {
+        let digest = self.iure_digest(id).or_else(|| {
+            let env = self.envelope(id)?;
+            Some(EmailDigest {
+                message_id: String::new(),
+                from: mailbox_text(&env.from),
+                to: mailbox_text(&env.to),
+                date: env.date,
+                subject: iure::clip(&env.subject, 300),
+                text: iure::clip(&env.preview, iure::MAX_EMAIL_TEXT),
+            })
+        });
+        let Some(d) = digest else { return };
+        match self.iure_target() {
+            Backend::Sample => self.iure.kb = Some((id, KbState::Ready(iure::sample::kb(&d)))),
+            Backend::Live(s) => {
+                let ticket = self.iure_kb_ticket(id);
+                self.iure.kb = Some((id, KbState::Loading));
+                self.iure_spawn(async move {
+                    let result = iure::kb_answers(&s, &d, ticket.as_deref()).await;
+                    Msg::Kb { message: id, result }
+                });
+            }
+            Backend::None => self.iure.kb = Some((id, KbState::Failed(self.iure.status.label()))),
+        }
+    }
+
+    /// Respuestas de la base de conocimiento pedidas para el mensaje.
+    pub fn iure_kb_state(&self, id: MessageId) -> Option<&KbState> {
+        self.iure.kb.as_ref().filter(|(m, _)| *m == id).map(|(_, s)| s)
+    }
+
+    /// Cierra las respuestas de la base de conocimiento.
+    pub fn iure_kb_close(&mut self) {
+        self.iure.kb = None;
+    }
+
+    /// P.17: abre la respuesta al mensaje con la solución o la respuesta predefinida elegida
+    /// arriba del texto citado. Nada se envía: el usuario la revisa en el redactor. Si se comparó
+    /// con un ticket, se le avisa a la instancia que la solución se usó.
+    pub fn iure_kb_use(&mut self, id: MessageId, pick: KbPick) -> Result<Outcome, Text> {
+        let Some((_, KbState::Ready(answers))) = self.iure.kb.as_ref().filter(|(m, _)| *m == id) else {
+            return Err(Text::new(
+                "Those answers are no longer available.",
+                "Esas respuestas ya no están disponibles.",
+            ));
+        };
+        let (text, used) = match &pick {
+            KbPick::Solution(i) => {
+                let Some(c) = answers.suggestions.get(*i) else {
+                    return Err(Text::new(
+                        "That solution is no longer available.",
+                        "Esa solución ya no está disponible.",
+                    ));
+                };
+                (c.solution.clone(), answers.ticket.clone().map(|t| (t, c.source_id.clone())))
+            }
+            KbPick::Template(i) => {
+                let Some(t) = answers.templates.get(*i) else {
+                    return Err(Text::new(
+                        "That reply is no longer available.",
+                        "Esa respuesta ya no está disponible.",
+                    ));
+                };
+                (t.content.clone(), None)
+            }
+        };
+        let before = self.focused;
+        self.focused = Some(id);
+        let built = self.reply_like("mail.reply");
+        self.focused = before;
+        let mut cd = match built {
+            Ok(Outcome::Compose(cd)) => cd,
+            Ok(_) => {
+                return Err(Text::new(
+                    "The reply could not be opened for this message.",
+                    "No se pudo abrir la respuesta a este mensaje.",
+                ));
+            }
+            Err(e) => return Err(e.text()),
+        };
+        let paragraphs: Vec<&str> = text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).take(40).collect();
+        for (i, p) in paragraphs.into_iter().enumerate() {
+            cd.draft.body.blocks.insert(i, iuredesk_compose::rich::Block::paragraph(p));
+        }
+        self.request_focus(id);
+        if let (Some((ticket, source)), Backend::Live(s)) = (used, self.iure_target()) {
+            self.iure_spawn(async move { Msg::KbUsed(iure::kb_used(&s, &ticket, &source).await) });
+        }
+        Ok(Outcome::Compose(cd))
+    }
+
     /// Propuestas de lead del mensaje.
     pub fn iure_lead_suggestions(&self, id: MessageId) -> Option<&LeadSuggestions> {
         self.iure.leads.as_ref().filter(|(m, _)| *m == id).map(|(_, s)| s)
@@ -2371,6 +2510,26 @@ impl Session {
                 };
                 if self.iure.leads.as_ref().is_some_and(|(m, _)| *m == message) {
                     self.iure.leads = Some((message, st));
+                }
+            }
+            Msg::Kb { message, result } => {
+                let st = match result {
+                    Ok(a) => {
+                        self.iure_on_success();
+                        KbState::Ready(a)
+                    }
+                    Err(e) => {
+                        self.iure_on_error(&e);
+                        KbState::Failed(e.text())
+                    }
+                };
+                if self.iure.kb.as_ref().is_some_and(|(m, _)| *m == message) {
+                    self.iure.kb = Some((message, st));
+                }
+            }
+            Msg::KbUsed(r) => {
+                if let Err(e) = r {
+                    self.iure_on_error(&e);
                 }
             }
             Msg::Login(LoginMsg::NeedsTotp { session, token }) => {

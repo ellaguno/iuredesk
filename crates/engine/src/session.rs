@@ -46,8 +46,8 @@ pub use contacts::{contact_display_name, contact_is_empty};
 pub use history::{ContactHistory, HISTORY_MESSAGES, HistoryMessage};
 pub use invites::{InviteDelivery, InviteSummary};
 pub use iure::{
-    CommitmentsState, IURE_CALENDAR_PATH, IURE_TASKS_PATH, IureInstance, IurePanel, IureSetup, LeadSuggestions,
-    LoginState,
+    CommitmentsState, IURE_CALENDAR_PATH, IURE_TASKS_PATH, IureInstance, IurePanel, IureSetup, KbPick, KbState,
+    LeadSuggestions, LoginState,
 };
 pub use iuredesk_pim_sync::CalendarCaps;
 pub use live::{AccountSync, SyncStatus};
@@ -1372,6 +1372,7 @@ impl Session {
                 self.focused.is_some()
             }
             "mail.copy_link" | "mail.attachments" | "mail.save_attachments" => self.focused.is_some(),
+            "iure.kb_reply" => self.focused.is_some() && self.iure_visible(),
             "mail.to_event" | "mail.to_task" | "mail.to_note" => self.has_target(),
             "app.encrypt_data" => !self.sample && !self.prefs.encrypt_store,
             "app.decrypt_data" => !self.sample && self.prefs.encrypt_store,
@@ -1526,6 +1527,12 @@ impl Session {
             "tasks.edit" => Ok(Outcome::Assist("tasks.edit".into())),
             "tasks.open_iure" | "tasks.open_project" => Ok(Outcome::Assist(base.to_string())),
             // F9.6: sin instancia elegida, la UI las lista en la paleta.
+            // P.17: se piden las respuestas y la UI muestra el panel contextual con ellas.
+            "iure.kb_reply" => {
+                let Some(id) = self.focused else { return Ok(Outcome::Done) };
+                self.iure_kb(id);
+                Ok(Outcome::View(base.to_string()))
+            }
             "iure.switch_instance" => match arg.map(str::trim).filter(|a| !a.is_empty()) {
                 None => Ok(Outcome::Assist(base.to_string())),
                 Some(host) => Ok(Outcome::Notice(match self.iure_make_primary(host) {

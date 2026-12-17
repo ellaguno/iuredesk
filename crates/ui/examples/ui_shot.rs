@@ -936,6 +936,12 @@ fn main() -> Result<(), String> {
         }
         later(&mut harness);
     }
+    // `--kb-reply`: P.17, las respuestas sugeridas de la base de conocimiento en el panel.
+    if args.iter().any(|a| a == "--kb-reply") {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().run(&ctx, "iure.kb_reply");
+        later(&mut harness);
+    }
     if args.iter().any(|a| a == "--project-task") {
         let ctx = harness.ctx.clone();
         harness.state_mut().run(&ctx, "suite.project_task");

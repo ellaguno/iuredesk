@@ -1351,6 +1351,105 @@ pub async fn compose_minutes(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Base de conocimiento de tickets (P.17)
+
+/// Cuántas soluciones parecidas se piden.
+pub const KB_LIMIT: u32 = 5;
+
+/// Cómo se resolvió antes un ticket parecido.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KbCard {
+    /// Id del ticket resuelto (para registrar el uso).
+    pub source_id: String,
+    pub number: String,
+    pub title: String,
+    /// 0–1.
+    pub similarity: f32,
+    /// Solo comentarios públicos de agentes (la instancia nunca manda notas internas).
+    pub solution: String,
+    pub resolved_by: Option<String>,
+    pub use_count: u32,
+}
+
+/// Respuesta predefinida de la mesa de ayuda.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyTemplate {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+}
+
+/// Respuestas que la base de conocimiento propone para un correo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KbAnswers {
+    /// Ticket al que se comparó (el vinculado o el abierto del remitente); sin él, se comparó
+    /// el texto del correo.
+    pub ticket: Option<String>,
+    pub suggestions: Vec<KbCard>,
+    pub templates: Vec<ReplyTemplate>,
+    /// La instancia tiene apagadas las soluciones sugeridas.
+    pub disabled: bool,
+}
+
+impl KbAnswers {
+    pub fn is_empty(&self) -> bool {
+        self.suggestions.is_empty() && self.templates.is_empty()
+    }
+}
+
+/// Lo que se recorta de lo que manda la instancia (hostil: tamaños acotados).
+const KB_TEXT: usize = 4_000;
+
+fn kb_from(r: pim::TicketSuggestions, ticket: Option<String>) -> KbAnswers {
+    KbAnswers {
+        ticket,
+        disabled: r.disabled,
+        templates: Vec::new(),
+        suggestions: r
+            .items
+            .into_iter()
+            .filter(|t| !t.solution.trim().is_empty())
+            .take(KB_LIMIT as usize)
+            .map(|t| KbCard {
+                source_id: clip(&t.ticket_id, 80),
+                number: clip(&t.ticket_number, 40),
+                title: clip(&t.title, 200),
+                similarity: (t.similarity.clamp(0.0, 1.0)) as f32,
+                solution: clip(&t.solution, KB_TEXT),
+                resolved_by: t.resolved_by.map(|w| clip(&w, 120)).filter(|w| !w.is_empty()),
+                use_count: t.use_count,
+            })
+            .collect(),
+    }
+}
+
+/// Soluciones de tickets parecidos y respuestas predefinidas para contestar un correo. Con
+/// `ticket`, la instancia compara ese ticket; sin él, el asunto y el texto del correo. Quien no es
+/// agente (403) o una instancia sin el módulo de tickets deja la sección vacía, no es un error.
+pub async fn kb_answers(sess: &Session, d: &EmailDigest, ticket: Option<&str>) -> Result<KbAnswers, IureError> {
+    let suggest = async {
+        match ticket {
+            Some(t) => soft(pim::ticket_suggestions(sess, t, KB_LIMIT)).await,
+            None => soft(pim::ticket_kb_suggest(sess, &d.subject, &d.text, KB_LIMIT)).await,
+        }
+    };
+    let (found, templates) = tokio::join!(suggest, soft(pim::ticket_response_templates(sess)));
+    let mut out = kb_from(found?.unwrap_or_default(), ticket.map(str::to_string));
+    out.templates = templates?
+        .unwrap_or_default()
+        .into_iter()
+        .take(30)
+        .map(|t| ReplyTemplate { id: clip(&t.id, 80), title: clip(&t.title, 160), content: clip(&t.content, KB_TEXT) })
+        .collect();
+    Ok(out)
+}
+
+/// Registra en la instancia que se usó una solución en `ticket` (estadísticas de la mesa).
+pub async fn kb_used(sess: &Session, ticket: &str, source: &str) -> Result<(), IureError> {
+    call(pim::ticket_suggestion_used(sess, ticket, source)).await
+}
+
+// ---------------------------------------------------------------------------------------------
 // Buzón de ejemplo
 
 /// Respuestas sin red para el buzón de ejemplo y las capturas (deterministas).
@@ -1366,6 +1465,52 @@ pub mod sample {
 
     fn hash(s: &str) -> u64 {
         s.bytes().fold(1469598103934665603u64, |h, b| (h ^ u64::from(b)).wrapping_mul(1099511628211))
+    }
+
+    /// Respuestas de ejemplo de la base de conocimiento.
+    pub fn kb(_: &EmailDigest) -> KbAnswers {
+        KbAnswers {
+            ticket: None,
+            disabled: false,
+            suggestions: vec![
+                KbCard {
+                    source_id: "t-ej-1".into(),
+                    number: "TK-1042".into(),
+                    title: "No puedo entrar al portal".into(),
+                    similarity: 0.82,
+                    solution: "Gracias por escribirnos. Ya restablecimos su acceso: entre a portal.ejemplo.mx, \
+                               elija «Olvidé mi contraseña» y siga el enlace que le llegará en unos minutos.\n\n\
+                               Si el enlace no llega, revise la carpeta de correo no deseado."
+                        .into(),
+                    resolved_by: Some("Ana Torres".into()),
+                    use_count: 7,
+                },
+                KbCard {
+                    source_id: "t-ej-2".into(),
+                    number: "TK-0981".into(),
+                    title: "Factura con datos fiscales incorrectos".into(),
+                    similarity: 0.41,
+                    solution: "Corregimos sus datos fiscales y le enviamos la factura nueva; la anterior quedó cancelada."
+                        .into(),
+                    resolved_by: Some("Luis Méndez".into()),
+                    use_count: 2,
+                },
+            ],
+            templates: vec![
+                ReplyTemplate {
+                    id: "r1".into(),
+                    title: "Acuse de recibo".into(),
+                    content: "Recibimos su solicitud y ya la estamos atendiendo. Le escribiremos en cuanto tengamos novedades."
+                        .into(),
+                },
+                ReplyTemplate {
+                    id: "r2".into(),
+                    title: "Pedir más datos".into(),
+                    content: "Para ayudarle mejor, ¿podría enviarnos una captura de pantalla del error y la hora aproximada en que ocurrió?"
+                        .into(),
+                },
+            ],
+        }
     }
 
     /// Contexto de ejemplo para un correo.

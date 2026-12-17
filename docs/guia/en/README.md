@@ -169,7 +169,10 @@ an RSS/Atom feed (podcasts too), or restore the defaults.
 
 - **Iurefficient** (optional): sign in to your instance in Settings → Integrations. Next to each
   message you see the person or client, their lead, opportunity, case or ticket, and you can link
-  the message or create a lead or ticket.
+  the message or create a lead or ticket. If you work the help desk, **“Suggest reply”** shows
+  how similar tickets were solved and your instance's saved replies; “Use in reply” opens the
+  reply with that text for you to review (it is never sent on its own). Also from the palette:
+  “Suggest a reply from the knowledge base”.
 - **✦ Assistant:** summarizes threads, drafts replies, pulls dates and tasks out of a message and
   answers questions about your day. It uses Iurefficient's AI or the provider you pick (OpenAI,
   Anthropic, Ollama…). **Before sending data to an outside provider, IureDesk shows you exactly

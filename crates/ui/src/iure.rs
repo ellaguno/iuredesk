@@ -8,7 +8,7 @@ use egui::{Context, RichText, Stroke, Ui, vec2};
 use iuredesk_engine::iure::{
     Commitment, DealCard, IureStatus, LeadForm, LinkOptions, LinkTarget, PersonKind, TargetKind, TaskForm, TicketForm,
 };
-use iuredesk_engine::{CommitmentsState, IurePanel, LeadSuggestions, Notice};
+use iuredesk_engine::{CommitmentsState, IurePanel, KbPick, KbState, LeadSuggestions, Notice};
 use iuredesk_model::MessageId;
 use iurefficient_ui::{BadgeKind, Banner, Icon, Severity, avatar, badge, pick, section_label, theme};
 
@@ -109,6 +109,132 @@ enum Act {
     OpenWeb,
     /// El plan de IureProject del caso.
     OpenProject(std::path::PathBuf),
+    /// P.17: pedir respuestas a la base de conocimiento, usar una o cerrarlas.
+    Kb,
+    KbUse(KbPick),
+    KbClose,
+}
+
+/// Hasta cuántos caracteres de una solución se ven en la tarjeta (completa al pasar el ratón).
+const KB_PREVIEW: usize = 240;
+
+fn preview(s: &str) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= KB_PREVIEW {
+        return flat;
+    }
+    let mut out: String = flat.chars().take(KB_PREVIEW).collect();
+    out.push('…');
+    out
+}
+
+/// P.17: respuestas de la base de conocimiento de tickets (soluciones de tickets resueltos
+/// parecidos y respuestas predefinidas). «Usar» abre la respuesta con el texto; nada se envía.
+fn kb_card(ui: &mut Ui, id: MessageId, state: &KbState, act: &mut Option<Act>) {
+    let c = theme::colors(ui);
+    card(ui, |ui| {
+        ui.horizontal(|ui| {
+            let title =
+                ui.label(RichText::new(pick("Suggested replies", "Respuestas sugeridas")).strong().color(c.text));
+            // La tarjeta queda al final del panel: al pedirla, el panel baja hasta ella una vez.
+            let key = egui::Id::unique(("iure-kb-shown", id));
+            if !ui.ctx().data(|d| d.get_temp::<bool>(key).unwrap_or(false)) {
+                ui.ctx().data_mut(|d| d.insert_temp(key, true));
+                title.scroll_to_me(Some(egui::Align::TOP));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let r = ui.small_button("×").on_hover_text(pick("Close", "Cerrar"));
+                iurefficient_ui::a11y::button(&r, pick("Close suggested replies", "Cerrar respuestas sugeridas"));
+                if r.clicked() {
+                    *act = Some(Act::KbClose);
+                }
+            });
+        });
+        let a = match state {
+            KbState::Loading => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(12.0));
+                    ui.label(small(ui, pick("Looking in the knowledge base…", "Buscando en la base de conocimiento…")));
+                });
+                return;
+            }
+            KbState::Failed(t) => {
+                ui.label(small(ui, t.get()));
+                if ui.small_button(pick("Retry", "Reintentar")).clicked() {
+                    *act = Some(Act::Kb);
+                }
+                return;
+            }
+            KbState::Ready(a) => a,
+        };
+        if a.disabled && a.suggestions.is_empty() {
+            ui.label(small(
+                ui,
+                pick(
+                    "Suggested solutions are turned off on this instance.",
+                    "Las soluciones sugeridas están apagadas en esta instancia.",
+                ),
+            ));
+        } else if a.is_empty() {
+            ui.label(small(
+                ui,
+                pick(
+                    "No similar resolved tickets or saved replies yet.",
+                    "Aún no hay tickets resueltos parecidos ni respuestas predefinidas.",
+                ),
+            ));
+        }
+        for (i, s) in a.suggestions.iter().enumerate() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                badge(ui, &s.number, BadgeKind::Neutral);
+                ui.add(egui::Label::new(RichText::new(&s.title).strong().color(c.text)).truncate());
+            });
+            let pct = (s.similarity.clamp(0.0, 1.0) * 100.0).round() as u32;
+            let mut meta = vec![format!("{pct} % {}", pick("similar", "parecido"))];
+            if let Some(w) = &s.resolved_by {
+                meta.push(format!("{} {w}", pick("solved by", "lo resolvió")));
+            }
+            if s.use_count > 0 {
+                meta.push(format!("{} {}", pick("used", "usada"), s.use_count))
+            }
+            ui.label(small(ui, meta.join(" · ")));
+            ui.add(egui::Label::new(RichText::new(preview(&s.solution)).color(c.text)).wrap())
+                .on_hover_text(s.solution.as_str());
+            let r = ui.small_button(pick("Use in reply", "Usar en la respuesta"));
+            iurefficient_ui::a11y::button(
+                &r,
+                &format!(
+                    "{} {}",
+                    pick("Use in reply the solution of", "Usar en la respuesta la solución de"),
+                    s.number
+                ),
+            );
+            if r.clicked() {
+                *act = Some(Act::KbUse(KbPick::Solution(i)));
+            }
+        }
+        if !a.templates.is_empty() {
+            ui.add_space(6.0);
+            ui.label(small(ui, pick("Saved replies", "Respuestas predefinidas")));
+            for (i, t) in a.templates.iter().enumerate() {
+                let r = ui
+                    .add(egui::Button::new(RichText::new(&t.title).color(c.text)).truncate())
+                    .on_hover_text(preview(&t.content));
+                iurefficient_ui::a11y::button(
+                    &r,
+                    &format!(
+                        "{} {}",
+                        pick("Use in reply the saved reply", "Usar en la respuesta la respuesta predefinida"),
+                        t.title
+                    ),
+                );
+                if r.clicked() {
+                    *act = Some(Act::KbUse(KbPick::Template(i)));
+                }
+            }
+        }
+    });
 }
 
 fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
@@ -384,6 +510,9 @@ pub fn panel(app: &mut DeskApp, ui: &mut Ui, id: MessageId, p: &IurePanel) {
             ui.add_space(4.0);
         }
     }
+    if let Some(st) = app.session.iure_kb_state(id).cloned() {
+        kb_card(ui, id, &st, &mut act);
+    }
     // Acciones: todas abren un diálogo para confirmar.
     let ready = p.status.is_ready() && p.linkable;
     ui.add_space(2.0);
@@ -398,6 +527,18 @@ pub fn panel(app: &mut DeskApp, ui: &mut Ui, id: MessageId, p: &IurePanel) {
         b(ui, pick("Create lead", "Crear lead"), Act::Lead);
         b(ui, pick("Create ticket", "Crear ticket"), Act::Ticket);
         b(ui, pick("Create task", "Crear tarea"), Act::Task);
+        // P.17: con la base de conocimiento de tickets (no hace falta Message-ID).
+        if app.session.iure_kb_state(id).is_none()
+            && ui
+                .add_enabled(p.status.is_ready(), egui::Button::new(pick("Suggest reply", "Sugerir respuesta")))
+                .on_hover_text(pick(
+                    "Solutions from similar resolved tickets and saved replies of the help desk",
+                    "Soluciones de tickets resueltos parecidos y respuestas predefinidas de la mesa de ayuda",
+                ))
+                .clicked()
+        {
+            act = Some(Act::Kb);
+        }
     });
     if app.session.iure_busy() {
         ui.horizontal(|ui| {
@@ -434,6 +575,18 @@ pub fn panel(app: &mut DeskApp, ui: &mut Ui, id: MessageId, p: &IurePanel) {
             }
         }
         Act::OpenProject(file) => app.suite.hub.run(iuredesk_engine::suite::SuiteAction::OpenProject(file)),
+        Act::Kb => app.session.iure_kb(id),
+        Act::KbClose => {
+            app.session.iure_kb_close();
+            ui.ctx().data_mut(|d| d.remove::<bool>(egui::Id::unique(("iure-kb-shown", id))));
+        }
+        Act::KbUse(k) => match app.session.iure_kb_use(id, k) {
+            Ok(out) => {
+                let ctx = ui.ctx().clone();
+                app.outcome(&ctx, out);
+            }
+            Err(t) => app.notice(Notice::error(t)),
+        },
     }
 }
 

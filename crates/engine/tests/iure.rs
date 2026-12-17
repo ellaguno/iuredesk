@@ -39,6 +39,7 @@ fn vault() -> Arc<dyn SharedVault> {
 #[derive(Default)]
 struct Fake {
     terms: AtomicBool,
+    kb_off: AtomicBool,
     log: Mutex<Vec<String>>,
 }
 
@@ -86,6 +87,20 @@ fn route(f: &Fake, req: &str) -> (u16, String) {
         "/api/plugins/crm/opportunities" => (200, r#"{"items":[{"id":"o1","name":"Acme 2027","stage_name":"Propuesta","amount":120000.5,"status":"open"}]}"#.into()),
         "/api/plugins/crm/activities" if post => (201, r#"{"id":"a9"}"#.into()),
         "/api/plugins/crm/activities" => (200, r#"{"items":[{"id":"a1","activity_type":"call","subject":"Llamada","completed_at":"2026-10-19T16:00:00Z"}]}"#.into()),
+        "/api/plugins/tickets/t1/suggestions" | "/api/plugins/tickets/suggestions" if f.kb_off.load(Ordering::SeqCst) => {
+            (404, r#"{"error":"kb_disabled","message":"Las soluciones sugeridas están apagadas en esta instancia"}"#.into())
+        }
+        "/api/plugins/tickets/t1/suggestions" | "/api/plugins/tickets/suggestions" => (200, r#"{"mode":"lexical","suggestions":[
+            {"ticket_id":"t9","ticket_number":"TK-9","title":"No entra al portal","status":"resolved","similarity":0.77,
+             "resolved_by":"Ana","use_count":3,
+             "solution":{"text":"Restablecimos su acceso.\n\nEntre de nuevo con el enlace que le enviamos.","comments":[]}},
+            {"ticket_id":"t8","ticket_number":"TK-8","title":"Sin solución escrita","solution":{"text":"  "}}
+        ]}"#.into()),
+        "/api/plugins/tickets/response-templates" => (200, r#"{"templates":[
+            {"id":"r1","title":"Acuse","content":"Recibimos su solicitud.","is_active":true},
+            {"id":"r2","title":"Vacía","content":""}
+        ]}"#.into()),
+        "/api/plugins/tickets/t1/suggestions/t9/use" if post => (200, r#"{"use_count":4}"#.into()),
         "/api/plugins/tickets/t1/comments" => (201, r#"{"comment":{"id":"k1","content":"x","is_internal":true}}"#.into()),
         "/api/notifications" => (200, r#"{"notifications":[{"id":"n1","type":"deadline","title":"Plazo","is_read":false,"created_at":"2026-10-21T10:00:00Z"}],"unread_count":1}"#.into()),
         "/api/calendar-events" => (200, r#"{"events":[{"id":"e1","title":"Audiencia","start_datetime":"2026-10-22T16:00:00Z","end_datetime":"2026-10-22T17:00:00Z","event_type":"court"}],"total":1}"#.into()),
@@ -302,5 +317,68 @@ async fn case_terms_come_from_the_instance() {
         start(&mut s, port);
         wait(&mut s, "terminología", |s| s.case_terms().0 == "Expediente");
         assert_eq!(s.case_terms().1, "Expedientes");
+    });
+}
+
+/// P.17: respuestas con la base de conocimiento de tickets. Con un ticket abierto del remitente
+/// se compara ese ticket; «Usar» deja la solución arriba de la respuesta (sin enviar nada) y le
+/// avisa a la instancia; una respuesta predefinida no registra uso; apagadas no es un error.
+#[tokio::test(flavor = "multi_thread")]
+async fn knowledge_base_suggests_replies_that_are_never_sent() {
+    use iuredesk_engine::{KbPick, KbState, Outcome};
+    let fake = Arc::new(Fake::default());
+    let port = serve(Arc::clone(&fake)).await;
+    let dir = tempfile::tempdir().unwrap();
+    tokio::task::block_in_place(|| {
+        let mut s = session(dir.path());
+        start(&mut s, port);
+        let id = some_message(&mut s);
+        wait(&mut s, "contexto", |s| s.iure_panel(id).context.is_some_and(|c| !c.tickets.is_empty()));
+        s.set_selection(vec![id], Some(id));
+        assert!(s.is_enabled("iure.kb_reply"));
+        assert!(matches!(s.run("iure.kb_reply"), Ok(Outcome::View(v)) if v == "iure.kb_reply"));
+        assert_eq!(s.iure_kb_state(id), Some(&KbState::Loading));
+        wait(&mut s, "respuestas", |s| matches!(s.iure_kb_state(id), Some(KbState::Ready(_))));
+        let Some(KbState::Ready(a)) = s.iure_kb_state(id).cloned() else { unreachable!() };
+        assert_eq!(a.ticket.as_deref(), Some("t1"), "se compara el ticket abierto del remitente");
+        assert_eq!(a.suggestions.len(), 1, "sin texto de solución no se ofrece: {a:?}");
+        assert_eq!(a.suggestions[0].number, "TK-9");
+        assert_eq!(a.templates.len(), 1, "una respuesta vacía no se ofrece");
+        assert!(fake.log.lock().unwrap().iter().any(|r| r.starts_with("GET /api/plugins/tickets/t1/suggestions")));
+
+        // Usar la solución: respuesta abierta con los dos párrafos arriba; nada se envía.
+        let Ok(Outcome::Compose(cd)) = s.iure_kb_use(id, KbPick::Solution(0)) else { panic!("sin redactor") };
+        let text = cd.draft.body.to_plain();
+        assert!(text.starts_with("Restablecimos su acceso."), "{text}");
+        assert!(text.contains("Entre de nuevo con el enlace"), "{text}");
+        assert!(!cd.draft.to.is_empty(), "es una respuesta al remitente");
+        wait(&mut s, "uso registrado", |_| {
+            fake.log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.contains("/tickets/t1/suggestions/t9/use") && r.contains(r#""action":"insert""#))
+        });
+        assert!(!fake.log.lock().unwrap().iter().any(|r| r.contains("/comments")), "no se comenta nada en el ticket");
+
+        // Respuesta predefinida: tampoco envía y no registra uso de soluciones.
+        let uses = || fake.log.lock().unwrap().iter().filter(|r| r.contains("/use")).count();
+        let before = uses();
+        let Ok(Outcome::Compose(cd)) = s.iure_kb_use(id, KbPick::Template(0)) else { panic!("sin redactor") };
+        assert!(cd.draft.body.to_plain().starts_with("Recibimos su solicitud."));
+        assert!(s.iure_kb_use(id, KbPick::Template(7)).is_err(), "índice hostil: error, no pánico");
+        std::thread::sleep(Duration::from_millis(200));
+        s.poll();
+        assert_eq!(uses(), before);
+
+        // Apagadas en la instancia: se dice, sin error.
+        fake.kb_off.store(true, Ordering::SeqCst);
+        s.iure_kb(id);
+        wait(&mut s, "apagadas", |s| matches!(s.iure_kb_state(id), Some(KbState::Ready(_))));
+        let Some(KbState::Ready(a)) = s.iure_kb_state(id).cloned() else { unreachable!() };
+        assert!(a.disabled && a.suggestions.is_empty() && a.templates.len() == 1, "{a:?}");
+        assert!(s.iure_status().is_ready(), "apagadas no tumba la conexión");
+        s.iure_kb_close();
+        assert!(s.iure_kb_state(id).is_none());
     });
 }

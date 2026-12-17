@@ -418,6 +418,15 @@ pub(crate) fn view_command(app: &mut DeskApp, ctx: &egui::Context, id: &str) {
             app.mail.toggle_check = true;
         }
         "help.shortcuts" => app.show_shortcuts = true,
+        // P.17: las respuestas sugeridas se ven en el panel contextual: se despliega si está plegado.
+        "iure.kb_reply" => {
+            if app.session.prefs.context_layout.strip_at(ctx.content_rect().width()) {
+                app.mail.strip_open = true;
+            } else if app.session.prefs.context_collapsed {
+                app.session.prefs.context_collapsed = false;
+                app.session.save_prefs();
+            }
+        }
         "view.context_panel" => {
             // En franja se despliega o pliega la franja; en columna, la columna ↔ riel.
             if app.session.prefs.context_layout.strip_at(ctx.content_rect().width()) {

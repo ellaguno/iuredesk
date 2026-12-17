@@ -175,7 +175,10 @@ feed RSS/Atom (también pódcasts) o volver a las de omisión.
 
 - **Iurefficient** (opcional): en Ajustes → Integraciones inicia sesión con tu instancia. Junto a
   cada correo verás a la persona o cliente, su lead, oportunidad, caso o ticket, y podrás
-  vincular el mensaje o crear un lead o un ticket.
+  vincular el mensaje o crear un lead o un ticket. Si atiendes la mesa de ayuda, **«Sugerir
+  respuesta»** te muestra cómo se resolvieron tickets parecidos y las respuestas predefinidas de
+  tu instancia; «Usar en la respuesta» abre la respuesta con ese texto para que la revises (nunca
+  se envía sola). También desde la paleta: «Sugerir respuesta con la base de conocimiento».
 - **Asistente ✦:** resume hilos, propone respuestas, saca fechas y tareas de un correo y responde
   preguntas sobre tu día. Usa la IA de Iurefficient o el proveedor que elijas (OpenAI, Anthropic,
   Ollama…). **Antes de mandar datos a un proveedor externo, IureDesk te muestra qué saldrá del

@@ -507,6 +507,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         Group::View,
         "iurefficient instance instancia cambiar switch servidor despacho",
     ),
+    // P.17: contestar con la base de conocimiento de tickets de Iurefficient.
+    c(
+        "iure.kb_reply",
+        "Suggest a reply from the knowledge base",
+        "Sugerir respuesta con la base de conocimiento",
+        "sparkle",
+        Group::Mail,
+        "iurefficient ticket tickets kb knowledge base conocimiento soporte support solution solucion respuesta predefinida template plantilla",
+    ),
     c(
         "view.context_panel",
         "Show / hide the context panel",
