@@ -17,6 +17,10 @@
 //!   `org.freedesktop.Flatpak`, con el que se lanzan las apps hermanas en el anfitrión
 //!   (`flatpak-spawn --host`; ver `iuredesk_desktop::launch`);
 //! - el arranque con la sesión (`~/.config/autostart`) y el socket de IureVoz.
+//!
+//! Lleva también `iuredesk-cli` (P.12) en `bin/`: desde la terminal,
+//! `flatpak run --command=iuredesk-cli com.iurefficient.IureDesk buscar factura` (con los mismos
+//! permisos y datos que la app, así que habla con la ventana abierta por su puente).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -98,8 +102,17 @@ pub fn metainfo(template: &str) -> String {
         .replace("<icon type=\"stock\">iuredesk</icon>", &format!("<icon type=\"stock\">{APP_ID}</icon>"))
 }
 
-/// La carpeta con el binario `iuredesk`: la dada, la de un `.tar.gz` (se extrae) o la de `dist/`.
+/// La carpeta con los binarios de `DIST_BINS`: la dada, la de un `.tar.gz` (se extrae) o la de
+/// `dist/`. Si falta alguno es un error (un paquete sin `iuredesk-cli` no sale).
 fn source_dir(from: Option<&str>, version: &str, work: &Path) -> Result<PathBuf, String> {
+    let dir = find_source_dir(from, version, work)?;
+    match crate::DIST_BINS.iter().find(|b| !dir.join(b).is_file()) {
+        Some(b) => Err(format!("{} no trae el binario {b}", dir.display())),
+        None => Ok(dir),
+    }
+}
+
+fn find_source_dir(from: Option<&str>, version: &str, work: &Path) -> Result<PathBuf, String> {
     let from = match from {
         Some(f) => PathBuf::from(f),
         None => crate::root().join("dist").join(format!("iuredesk-{version}-{}", crate::DIST_SUFFIX)),
@@ -159,12 +172,16 @@ pub fn flatpak(args: Vec<String>) -> Res {
     run("flatpak", &["build-init", b, APP_ID, RUNTIME, RUNTIME, BRANCH])?;
 
     let files = build.join("files");
-    copy(&src.join("iuredesk"), &files.join("bin/iuredesk"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(files.join("bin/iuredesk"), std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
+    // La app y `iuredesk-cli` (P.12; se usa con `flatpak run --command=iuredesk-cli …`).
+    for b in crate::DIST_BINS {
+        let to = files.join("bin").join(b);
+        copy(&src.join(b), &to)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("{}: {e}", to.display()))?;
+        }
     }
     let packaging = root.join("packaging/linux");
     let desktop =
@@ -235,6 +252,35 @@ mod tests {
         src.lines()
             .find_map(|l| l.strip_prefix("pub const APP_ID: &str = \"")?.strip_suffix("\";").map(str::to_string))
             .unwrap_or_default()
+    }
+
+    /// P.12: del `.tar.gz` salen la app y `iuredesk-cli`; sin el segundo no hay paquete.
+    #[test]
+    fn source_needs_every_binary() -> Res {
+        let tmp = std::env::temp_dir().join(format!("iuredesk-flatpak-src-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let tar_with = |name: &str, bins: &[&str]| -> Result<PathBuf, String> {
+            let stage = tmp.join(name).join("iuredesk-1.0.0-x86_64-linux");
+            std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+            for b in bins {
+                std::fs::write(stage.join(b), b"bin").map_err(|e| e.to_string())?;
+            }
+            let out = tmp.join(format!("{name}.tar.gz"));
+            let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+            let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(file, flate2::Compression::fast()));
+            tar.append_dir_all("iuredesk-1.0.0-x86_64-linux", &stage).map_err(|e| e.to_string())?;
+            tar.into_inner().and_then(flate2::write::GzEncoder::finish).map_err(|e| e.to_string())?;
+            Ok(out)
+        };
+        let both = tar_with("ambos", &["iuredesk", "iuredesk-cli"])?;
+        let work = tmp.join("w1");
+        let dir = source_dir(both.to_str(), "1.0.0", &work)?;
+        assert!(dir.join("iuredesk-cli").is_file());
+        let only_app = tar_with("solo", &["iuredesk"])?;
+        let err = source_dir(only_app.to_str(), "1.0.0", &tmp.join("w2")).err().unwrap_or_default();
+        assert!(err.contains("iuredesk-cli"), "{err}");
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
     }
 
     #[test]

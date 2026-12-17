@@ -20,8 +20,9 @@ necesita Iurefficient; si lo usas, IureDesk lo conecta con tu correo.
 7. [Iurefficient y el asistente ✦](#iurefficient-y-el-asistente-)
 8. [Importar desde otro programa](#importar-desde-otro-programa)
 9. [Ajustes útiles](#ajustes-útiles)
-10. [Privacidad](#privacidad)
-11. [Preguntas frecuentes](#preguntas-frecuentes)
+10. [Desde la terminal](#desde-la-terminal)
+11. [Privacidad](#privacidad)
+12. [Preguntas frecuentes](#preguntas-frecuentes)
 
 ## Primeros pasos
 
@@ -203,6 +204,28 @@ se puede reanudar si se corta. Al final ves un informe con lo que se importó y 
   **actualizaciones** (buscar versiones nuevas cada día).
 - **Privacidad:** cuándo mostrar las imágenes remotas.
 - **Avanzado → Rendimiento:** datos para reportar lentitud («Copiar informe»).
+
+## Desde la terminal
+
+Todos los paquetes traen, junto a IureDesk, `iuredesk-cli`: busca y lee tu correo, tu agenda, tus
+contactos y tus tareas, crea notas, borradores (nunca los envía) y eventos, y corre cualquier
+acción de la paleta por su id. Si IureDesk está abierto, todo pasa por la ventana; si no, usa tus
+datos sin conectarse (lo que quede pendiente sale al abrir IureDesk). `iuredesk-cli --help` lo
+explica todo.
+
+```sh
+iuredesk-cli buscar de:ana factura
+iuredesk-cli agenda --hasta 2026-12-31
+echo "Llamar al notario" | iuredesk-cli nota "Pendientes" -
+```
+
+- **Linux (.deb) y macOS:** `iuredesk-cli` queda junto a `iuredesk` (en `/usr/bin`, o en
+  `IureDesk.app/Contents/MacOS/`; en macOS agrégalo al `PATH` o crea un enlace en
+  `/usr/local/bin`). En el AppImage y el `.tar.gz` está en la misma carpeta.
+- **Flatpak:** `flatpak run --command=iuredesk-cli com.iurefficient.IureDesk buscar factura`.
+- **Windows:** desde la Microsoft Store, `iuredesk-cli` funciona en cualquier terminal. Con el
+  instalador `.exe` o `.msi` está en la carpeta de instalación (`%LOCALAPPDATA%\IureDesk` o
+  `C:\Program Files\IureDesk`).
 
 ## Privacidad
 

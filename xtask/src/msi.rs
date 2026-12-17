@@ -684,6 +684,7 @@ mod tests {
     fn sample() -> Vec<MsiFile> {
         vec![
             MsiFile { name: "iuredesk.exe".into(), bytes: b"MZ programa".to_vec() },
+            MsiFile { name: "iuredesk-cli.exe".into(), bytes: b"MZ terminal".to_vec() },
             MsiFile { name: "iuredesk.ico".into(), bytes: b"icono".to_vec() },
             MsiFile { name: "THIRD-PARTY-NOTICES.txt".into(), bytes: b"avisos".repeat(100) },
         ]
@@ -729,13 +730,25 @@ mod tests {
             .map(|r| r[2].as_str().unwrap_or("").to_string())
             .collect();
         names.sort();
-        assert_eq!(names, ["FILE0.EXE|iuredesk.exe", "FILE1.ICO|iuredesk.ico", "FILE2.TXT|THIRD-PARTY-NOTICES.txt"]);
+        assert_eq!(
+            names,
+            [
+                "FILE0.EXE|iuredesk.exe",
+                "FILE1.EXE|iuredesk-cli.exe",
+                "FILE2.ICO|iuredesk.ico",
+                "FILE3.TXT|THIRD-PARTY-NOTICES.txt"
+            ]
+        );
         let mut cab = Vec::new();
         pkg.read_stream(CABINET).unwrap().read_to_end(&mut cab).unwrap();
         let mut cabinet = cab::Cabinet::new(Cursor::new(cab)).unwrap();
         let mut got = Vec::new();
         cabinet.read_file("THIRD_PARTY_NOTICES.txt").unwrap().read_to_end(&mut got).unwrap();
-        assert_eq!(got, files[2].bytes);
+        assert_eq!(got, files[3].bytes);
+        // P.12: `iuredesk-cli.exe` también va en el gabinete.
+        let mut cli = Vec::new();
+        cabinet.read_file("iuredesk_cli.exe").unwrap().read_to_end(&mut cli).unwrap();
+        assert_eq!(cli, files[1].bytes);
         assert!(pkg.has_stream("Icon.iuredesk.ico"));
         let aumids: Vec<(String, String)> = pkg
             .select_rows(msi::Select::table("MsiShortcutProperty"))
@@ -744,7 +757,7 @@ mod tests {
             .collect();
         assert_eq!(aumids, [("MenuInicio".into(), ID.into()), ("Escritorio".into(), ID.into())]);
         assert!(build("0.1.0", ID, &files[1..], b"").is_err(), "sin iuredesk.exe primero");
-        assert!(build("0.1.0", ID, &files[..1], b"").is_err(), "sin el .ico");
+        assert!(build("0.1.0", ID, &files[..2], b"").is_err(), "sin el .ico");
     }
 
     /// Lo mismo que registra `default-apps.nsh`, con el comando entre comillas.
