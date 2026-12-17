@@ -173,7 +173,13 @@ an RSS/Atom feed (podcasts too), or restore the defaults.
   answers questions about your day. It uses Iurefficient's AI or the provider you pick (OpenAI,
   Anthropic, Ollama…). **Before sending data to an outside provider, IureDesk shows you exactly
   what will leave your computer** and asks for permission. With no assistant configured, none of
-  this is shown.
+  this is shown. You can turn it off for one account in Settings → Integrations → Assistant.
+- **Voice commands** (with IureVoz open): `Ctrl+Shift+M` or "Voice command" in the palette, then
+  say what to do: "read my mail", "what do I have today", "reply yes to Ana", "write to Laura
+  that I signed", "search Northwind invoice", "add a task call the notary tomorrow", or the name
+  of any command ("archive", "sync now"). IureDesk answers out loud. It's understood on your
+  computer, without AI; replying or writing leaves the email in the composer for you to check: it
+  is never sent on its own.
 - **Sister apps:** IureEditor, IureTranscribe, IureVoz, IureOCR, IureDav and IureProject are
   offered only if they are installed.
 

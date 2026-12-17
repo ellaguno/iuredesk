@@ -386,6 +386,11 @@ impl DeskApp {
     }
 
     /// Ventanas de redacción abiertas (pruebas).
+    /// Como si IureVoz hubiera oído `text` tras «Comando de voz» (pruebas y capturas).
+    pub fn voice_heard(&mut self, ctx: &egui::Context, text: &str) {
+        crate::suite_ui::heard(self, ctx, text);
+    }
+
     pub fn composer_count(&self) -> usize {
         self.composers.len()
     }

@@ -244,3 +244,35 @@ fn assistant_switch_per_account() {
         assert!(h.query_by_label("Analizar").is_some(), "otra cuenta: con ✦");
     }
 }
+
+/// Comandos de voz: sin IureVoz, invitación a instalarla; lo oído se entiende y actúa («responde
+/// que sí a…» abre el redactor con «Sí.», sin enviar) y se muestra con lo que se contestó.
+#[test]
+fn voice_command_understands_and_acts() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path());
+    a.set_suite(iuredesk_engine::iuredesk_integrations::Suite::empty());
+    let mut h = harness(a);
+    settle(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, "suite.voice");
+    settle(&mut h);
+    assert!(h.query_all_by_label_contains("IureVoz no está instalada").next().is_some(), "invitación, no error");
+    h.get_by_label("Ahora no").click();
+    settle(&mut h);
+
+    let first = h.state().session.rows()[0].id;
+    let from = h.state_mut().session.envelope(first).and_then(|e| e.from.first().cloned()).unwrap();
+    let name = from.name.clone().unwrap_or(from.addr.clone());
+    assert_eq!(h.state().composer_count(), 0);
+    h.state_mut().voice_heard(&ctx, &format!("Responde que sí a {name}"));
+    settle(&mut h);
+    assert_eq!(h.state().composer_count(), 1, "la respuesta queda en el redactor");
+    assert!(h.query_all_by_label_contains("Revísala y envíala").next().is_some(), "aviso con lo dicho");
+    // Lo no entendido se dice, sin abrir nada.
+    h.state_mut().voice_heard(&ctx, "blablá");
+    settle(&mut h);
+    assert!(h.query_all_by_label_contains("No entendí").next().is_some());
+    assert_eq!(h.state().composer_count(), 1);
+}

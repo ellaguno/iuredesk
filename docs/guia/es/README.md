@@ -178,7 +178,14 @@ feed RSS/Atom (también pódcasts) o volver a las de omisión.
 - **Asistente ✦:** resume hilos, propone respuestas, saca fechas y tareas de un correo y responde
   preguntas sobre tu día. Usa la IA de Iurefficient o el proveedor que elijas (OpenAI, Anthropic,
   Ollama…). **Antes de mandar datos a un proveedor externo, IureDesk te muestra qué saldrá del
-  equipo** y te pide permiso. Si no hay asistente configurado, no se ve nada de esto.
+  equipo** y te pide permiso. Si no hay asistente configurado, no se ve nada de esto. Puedes
+  apagarlo para una cuenta en Ajustes → Integraciones → Asistente.
+- **Comandos de voz** (con IureVoz abierto): `Ctrl+Mayús+M` o «Comando de voz» en la paleta, y
+  di qué hacer: «léeme mis correos», «¿qué tengo hoy?», «responde que sí a Ana», «escríbele a
+  Laura que ya firmé», «busca factura de Northwind», «crea una tarea llamar al notario para
+  mañana» o el nombre de cualquier comando («archivar», «sincronizar ahora»). IureDesk contesta en
+  voz alta. Se entiende en tu equipo, sin IA; responder o escribir deja el correo en el redactor
+  para que lo revises: nunca se envía solo.
 - **Apps hermanas:** IureEditor, IureTranscribe, IureVoz, IureOCR, IureDav e IureProject se
   ofrecen solo si están instaladas.
 

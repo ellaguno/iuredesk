@@ -119,3 +119,9 @@ Generado a partir de los comandos de IureDesk; no se edita a mano. El esquema se
 |---|---|---|---|
 | Asistente en el redactor | `Ctrl+J` | `Ctrl+J` | `Ctrl+J` |
 | Mostrar / ocultar el panel del asistente | `Ctrl+Shift+A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` |
+
+## Aplicación
+
+| Comando | Outlook | Gmail | Apple Mail |
+|---|---|---|---|
+| Comando de voz (IureVoz) | `Ctrl+Shift+M` | `Ctrl+Shift+M` | `Ctrl+Shift+M` |

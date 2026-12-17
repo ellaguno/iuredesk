@@ -119,3 +119,9 @@ Generated from IureDesk's commands; don't edit by hand. Choose the scheme in Set
 |---|---|---|---|
 | Assistant in the composer | `Ctrl+J` | `Ctrl+J` | `Ctrl+J` |
 | Show / hide the assistant panel | `Ctrl+Shift+A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` |
+
+## App
+
+| Command | Outlook | Gmail | Apple Mail |
+|---|---|---|---|
+| Voice command (IureVoz) | `Ctrl+Shift+M` | `Ctrl+Shift+M` | `Ctrl+Shift+M` |

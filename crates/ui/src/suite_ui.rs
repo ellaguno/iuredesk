@@ -120,6 +120,8 @@ pub fn frame(app: &mut DeskApp, ctx: &Context) {
             SuiteEvent::OcrText { name, text } => app.suite.ocr = Some((name, text)),
             SuiteEvent::Projects(v) => crate::today_projects::on_projects(app, v),
             SuiteEvent::MeetingTranscript(m) => crate::recording_ui::on_transcript(app, &m),
+            SuiteEvent::Heard(text) => heard(app, ctx, &text),
+            SuiteEvent::Said => {}
         }
     }
     hint_dialog(app, ctx);
@@ -217,6 +219,50 @@ pub fn read_aloud(app: &mut DeskApp) {
     };
     let subject = app.session.envelope(id).map(|e| e.subject.clone()).unwrap_or_default();
     app.suite.hub.run(SuiteAction::Speak(format!("{subject}. {text}")));
+}
+
+/// Comando de voz: IureVoz escucha una orden («léeme mis correos», «responde que sí a Ana»…).
+pub fn voice(app: &mut DeskApp) {
+    app.notice(Notice {
+        kind: iuredesk_engine::NoticeKind::Info,
+        text: iuredesk_engine::Text::new("Listening… say what to do.", "Te escucho… di qué hago."),
+        undo: false,
+        secs: Some(6),
+    });
+    app.suite.hub.run(SuiteAction::Listen);
+}
+
+/// Lo que se oyó: se entiende aquí (sin IA), se hace, se muestra y se contesta en voz alta.
+pub(crate) fn heard(app: &mut DeskApp, ctx: &egui::Context, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        app.notice(Notice::info("I didn't hear anything.", "No oí nada."));
+        return;
+    }
+    let intent = iuredesk_engine::voice::parse(text, iuredesk_engine::command::COMMANDS);
+    // Una orden no vuelve a abrir el micrófono.
+    let intent = match intent {
+        iuredesk_engine::voice::VoiceIntent::Command("suite.voice") => {
+            iuredesk_engine::voice::VoiceIntent::Unknown(text.to_string())
+        }
+        i => i,
+    };
+    let r = app.session.voice(&intent);
+    let shown: String = text.chars().take(120).collect();
+    let say = r.say.clone();
+    app.notice(Notice {
+        kind: if r.ok { iuredesk_engine::NoticeKind::Success } else { iuredesk_engine::NoticeKind::Info },
+        text: iuredesk_engine::Text::new(format!("🎤 “{shown}” — {}", say.en), format!("🎤 «{shown}» — {}", say.es)),
+        undo: false,
+        secs: Some(12),
+    });
+    if let Some(out) = r.outcome {
+        app.outcome(ctx, out);
+    }
+    let spoken = say.get().trim().to_string();
+    if !spoken.is_empty() {
+        app.suite.hub.run(SuiteAction::Say(spoken));
+    }
 }
 
 /// «Cargar grabación o transcripción…»: archivo → IureTranscribe (o lectura directa del texto).

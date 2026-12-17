@@ -43,6 +43,10 @@ pub enum SuiteAction {
     Speak(String),
     /// Dictar al redactor `window` con IureVoz.
     Dictate { window: u64 },
+    /// Comando de voz: escuchar una orden con IureVoz (llega como [`SuiteEvent::Heard`]).
+    Listen,
+    /// Contestar en voz alta sin aviso en pantalla (la respuesta a un comando de voz).
+    Say(String),
     /// Transcribir una grabación con IureTranscribe (o leer un `.txt`/`.md`/`.srt`/`.vtt`).
     Transcribe { file: PathBuf, title: String },
     /// Documento nuevo en IureEditor.
@@ -92,6 +96,10 @@ pub enum SuiteEvent {
     Failed(Text),
     /// Texto dictado para el redactor.
     Dictated { window: u64, text: String },
+    /// Orden oída para un comando de voz (vacía si no se oyó nada).
+    Heard(String),
+    /// Ya se dijo en voz alta (nada que mostrar).
+    Said,
     /// Transcripción lista (para la minuta).
     Transcript { title: String, text: String },
     /// Texto reconocido por OCR.
@@ -369,7 +377,9 @@ impl SuiteHub {
             }
             SuiteAction::OcrAttachment { .. } => Some(SisterApp::Ocr),
             SuiteAction::SaveAttachment { .. } => Some(SisterApp::Dav),
-            SuiteAction::Speak(_) | SuiteAction::Dictate { .. } => Some(SisterApp::Voz),
+            SuiteAction::Speak(_) | SuiteAction::Dictate { .. } | SuiteAction::Listen | SuiteAction::Say(_) => {
+                Some(SisterApp::Voz)
+            }
             SuiteAction::Transcribe { file, .. } if !is_text_transcript(file) => Some(SisterApp::Transcribe),
             SuiteAction::Launch(a) => Some(*a),
             SuiteAction::ProjectOverviews(_)
@@ -422,6 +432,14 @@ impl SuiteHub {
                 SuiteAction::Speak(text) => {
                     let t: String = text.chars().take(6_000).collect();
                     outcome(suite.speak(&t), |_| SuiteEvent::Done(Text::new("Read aloud", "Leído en voz alta")))
+                }
+                SuiteAction::Listen => outcome(
+                    suite.dictate(Some(crate::lang::pick("What should I do?", "¿Qué hago?"))),
+                    SuiteEvent::Heard,
+                ),
+                SuiteAction::Say(text) => {
+                    let t: String = text.chars().take(6_000).collect();
+                    outcome(suite.speak(&t), |_| SuiteEvent::Said)
                 }
                 SuiteAction::Dictate { window } => {
                     outcome(suite.dictate(Some(crate::lang::pick("Dictate your message", "Dicta tu mensaje"))), |t| {

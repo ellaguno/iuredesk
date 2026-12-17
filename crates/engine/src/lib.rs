@@ -44,6 +44,7 @@ pub mod today_bg;
 pub mod today_layout;
 pub mod transcript;
 pub mod update;
+pub mod voice;
 pub mod weather;
 
 pub use background::{JobId, JobOutput};

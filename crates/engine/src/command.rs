@@ -970,6 +970,14 @@ pub const COMMANDS: &[CommandSpec] = &[
         "tarea task proyecto project plan iureproject gantt pendiente",
     ),
     c(
+        "suite.voice",
+        "Voice command (IureVoz)",
+        "Comando de voz (IureVoz)",
+        "comment",
+        Group::App,
+        "voz voice hablar decir orden escuchar microfono micrófono speak talk listen dictar",
+    ),
+    c(
         "suite.read_aloud",
         "Read message aloud (IureVoz)",
         "Leer el mensaje en voz alta (IureVoz)",
@@ -1013,6 +1021,8 @@ pub fn shortcut(id: &str, scheme: ShortcutScheme) -> Option<Chord> {
         "ai.compose" => Some(Chord::cmd("J")),
         // «A» de asistente; Ctrl+Mayús+I ya es el panel de contexto del correo.
         "ai.panel" => Some(Chord::cmd_shift("A")),
+        // «M» de micrófono: una orden por voz con IureVoz.
+        "suite.voice" => Some(Chord::cmd_shift("M")),
         "nav.mail" => Some(Chord::cmd("Num1")),
         "nav.calendar" => Some(Chord::cmd("Num2")),
         "nav.contacts" => Some(Chord::cmd("Num3")),

@@ -35,6 +35,7 @@ mod shared;
 mod smart;
 mod tasks;
 mod today;
+mod voice_glue;
 mod wizard;
 mod wks;
 
@@ -63,6 +64,7 @@ pub use shared::{SharedMailboxAdd, SharedMailboxFailure, can_open_shared};
 pub use smart::{MAX_SMART, MAX_SMART_NAME, MAX_SMART_QUERY, SmartFolder};
 pub use tasks::{TaskCaps, TaskSource};
 pub use today::{folder_from_key, folder_key};
+pub use voice_glue::VoiceReply;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
