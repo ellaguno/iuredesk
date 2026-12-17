@@ -834,6 +834,11 @@ impl DeskApp {
         self.attach.modal()
     }
 
+    /// «Ver en el mensaje» pendiente (pruebas: la lectura aún no bajó a los adjuntos).
+    pub fn attachment_jump_pending(&self) -> bool {
+        self.mail.jump_attach.is_some()
+    }
+
     /// Asistente en el paso del correo con datos escritos (capturas).
     pub fn demo_email_step(&mut self, email: &str, name: &str) {
         self.session.wizard_begin();

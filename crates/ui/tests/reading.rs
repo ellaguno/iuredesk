@@ -622,3 +622,63 @@ fn a_sender_imitating_a_known_one_shows_a_warning() {
         h.render().unwrap().save(std::path::Path::new(&dir).join("sender-warning.png")).unwrap();
     }
 }
+
+/// Dueño 2026-12-17: los adjuntos, a la mano en la barra del mensaje («📎 2 adjuntos»), sin bajar
+/// por el correo para descubrir si trae. Del menú se abren (un ejecutable pregunta igual), se
+/// guardan, y «Ver en el mensaje» lleva la lectura hasta ellos. Sin adjuntos, no hay botón.
+#[test]
+fn attachments_are_one_click_away_from_the_bar() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut app = app_on(sample_store(dir.path()));
+    app.set_attachment_cache(cache.path().to_path_buf());
+    let mut h = harness(app, vec2(1440.0, 900.0));
+    settle(&mut h);
+    let id = h.state().session.rows()[0].id;
+    with_files(
+        h.state().session.store(),
+        id,
+        &[("acta.pdf", "application/pdf", "JVBERi0xLjQgaG9sYQ=="), ("setup.exe", "application/octet-stream", "TVo=")],
+    );
+    h.state_mut().session.retry_body(id);
+    focus(&mut h, id);
+
+    iuredesk_ui::capture_opened_urls();
+    h.get_by_label("2 adjuntos").click();
+    h.run();
+    h.get_by_label_contains("acta.pdf  ·").click();
+    settle(&mut h);
+    let opened = iuredesk_ui::opened_urls();
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(opened[0].starts_with("open:") && opened[0].ends_with("acta.pdf"));
+    // Desde la barra, un ejecutable también pide confirmación.
+    h.get_by_label("2 adjuntos").click();
+    h.run();
+    h.get_by_label_contains("setup.exe  ·").click();
+    settle(&mut h);
+    assert!(h.state().attachment_confirm_open());
+    h.get_by_label("Cancelar").click();
+    settle(&mut h);
+    assert_eq!(iuredesk_ui::opened_urls().len(), 1);
+    // «Guardar todos…» está en el menú; «Ver en el mensaje» baja hasta los adjuntos.
+    h.get_by_label("2 adjuntos").click();
+    h.run();
+    assert!(h.query_all_by_label("Guardar todos…").count() >= 2, "en el menú y bajo el mensaje");
+    h.get_by_label("Ver en el mensaje").click();
+    settle(&mut h);
+    assert!(!h.state().attachment_jump_pending(), "la lectura llegó a los adjuntos");
+
+    // Una conversación sin adjuntos no muestra el botón y el comando lo dice.
+    let rows: Vec<MessageId> = h.state().session.rows().iter().map(|r| r.id).collect();
+    let plain = rows
+        .into_iter()
+        .find(|m| h.state_mut().session.conversation(*m).iter().all(|e| !e.has_attachments))
+        .expect("el ejemplo tiene conversaciones sin adjuntos");
+    focus(&mut h, plain);
+    assert!(h.query_by_label("1 adjunto").is_none() && h.query_all_by_label_contains(" adjuntos").next().is_none());
+    let ctx = h.ctx.clone();
+    h.state_mut().run(&ctx, "mail.attachments");
+    settle(&mut h);
+    assert!(h.query_all_by_label_contains("no tiene adjuntos").next().is_some());
+}

@@ -363,7 +363,7 @@ fn main() -> Result<(), String> {
         }
         let rows: Vec<_> = session.rows().iter().take(400).copied().collect();
         let invite = args.iter().any(|a| a == "--invite");
-        let with_files = args.iter().any(|a| a == "--attachments");
+        let with_files = args.iter().any(|a| a == "--attachments" || a == "--attachments-bar");
         let pick = rows
             .iter()
             .find(|r| {
@@ -922,6 +922,17 @@ fn main() -> Result<(), String> {
         use egui_kittest::kittest::Queryable;
         if let Some(n) = harness.query_all_by_label_contains("Adjunto ").next() {
             n.click_secondary();
+        }
+        later(&mut harness);
+    }
+    // `--attachments-bar`: el menú «📎 N adjuntos» de la barra del mensaje, abierto.
+    if args.iter().any(|a| a == "--attachments-bar") {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        if let Some(n) = harness
+            .query_all_by_label_contains(" adjunto")
+            .find(|n| n.accesskit_node().label().is_some_and(|l| !l.starts_with("Adjunto ")))
+        {
+            n.click();
         }
         later(&mut harness);
     }

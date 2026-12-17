@@ -1369,7 +1369,7 @@ impl Session {
             "mail.reply" | "mail.reply_all" | "mail.forward" | "mail.open_window" | "view.reading_focus" => {
                 self.focused.is_some()
             }
-            "mail.copy_link" => self.focused.is_some(),
+            "mail.copy_link" | "mail.attachments" | "mail.save_attachments" => self.focused.is_some(),
             "mail.to_event" | "mail.to_task" | "mail.to_note" => self.has_target(),
             "app.encrypt_data" => !self.sample && !self.prefs.encrypt_store,
             "app.decrypt_data" => !self.sample && self.prefs.encrypt_store,
@@ -1588,7 +1588,13 @@ impl Session {
                 }
                 Ok(Outcome::Done)
             }
-            "mail.open_window" | "mail.copy_link" | "view.reading_focus" | "view.context_panel" | "view.next_pane"
+            "mail.open_window"
+            | "mail.copy_link"
+            | "mail.attachments"
+            | "mail.save_attachments"
+            | "view.reading_focus"
+            | "view.context_panel"
+            | "view.next_pane"
             | "view.prev_pane" => Ok(Outcome::View(base.to_string())),
             "view.text_bigger" | "view.text_smaller" | "view.text_reset" => {
                 let dir = match base {

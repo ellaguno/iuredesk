@@ -48,10 +48,12 @@ pub struct MailState {
     expanded_accounts: HashSet<AccountId>,
     accounts_init: bool,
     /// Mensajes desplegados en la conversación.
-    expanded: HashSet<MessageId>,
+    pub(crate) expanded: HashSet<MessageId>,
     /// UX-40: el mensaje que la lectura tiene a la vista y cuántos cuadros le quedan de llevar la
     /// vista hasta él (al elegir otro, la conversación brinca a ese mensaje).
     jump: Option<(MessageId, u8)>,
+    /// «Ver en el mensaje» desde el botón de adjuntos: la lectura baja a los de este mensaje.
+    pub(crate) jump_attach: Option<MessageId>,
     conv: Option<(MessageId, u64, Vec<MessageEnvelope>)>,
     card: Option<(MessageId, u64, ContextCard)>,
     /// Mensajes con la historia citada desplegada.
@@ -134,6 +136,7 @@ impl Default for MailState {
             accounts_init: false,
             expanded: HashSet::new(),
             jump: None,
+            jump_attach: None,
             conv: None,
             card: None,
             show_quoted: HashSet::new(),
@@ -383,6 +386,23 @@ pub(crate) fn view_command(app: &mut DeskApp, ctx: &egui::Context, id: &str) {
         "view.reading_focus" => {
             app.session.module = iuredesk_engine::Module::Mail;
             app.mail.focus = !app.mail.focus && app.session.focused().is_some();
+        }
+        // Adjuntos sin bajar por el mensaje.
+        "mail.attachments" | "mail.save_attachments" => {
+            let groups = conversation_attachments(app);
+            let Some(g) = groups.iter().find(|g| Some(g.msg) == app.session.focused()).or(groups.first()) else {
+                app.notice(iuredesk_engine::Notice::info(
+                    "This conversation has no attachments.",
+                    "Esta conversación no tiene adjuntos.",
+                ));
+                return;
+            };
+            let msg = g.msg;
+            if id == "mail.save_attachments" {
+                crate::attach_ui::save_all(app, msg);
+            } else {
+                crate::attach_ui::bar_action(app, crate::attach_ui::BarPick::Jump(msg));
+            }
         }
         // UX-26 (`u`): sale de la lectura enfocada y lleva el teclado a la lista.
         "mail.back_to_list" => {
@@ -2188,6 +2208,9 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
     let draft = app.session.focused().is_some_and(|m| app.session.is_draft(m));
     let mut extra: Option<String> = None;
     let project = app.suite.hub.installed(iuredesk_engine::iuredesk_integrations::SisterApp::Project);
+    // Adjuntos de la conversación, a la mano sin bajar por el mensaje.
+    let attach = conversation_attachments(app);
+    let mut attach_pick: Option<crate::attach_ui::BarPick> = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let narrow = ui.available_width() < 520.0;
@@ -2225,6 +2248,10 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
             }
         }
         crate::rules_ui::snooze_button(ui, &snooze, &mut extra);
+        if !attach.is_empty() {
+            ui.add_space(6.0);
+            attach_pick = crate::attach_ui::bar_menu(ui, &attach, narrow, &tip);
+        }
         let more = icons::icon_button(ui, Icon::MoreHorizontal, pick("More actions", "Más acciones"), true);
         egui::Popup::menu(&more).show(|ui| {
             for (id, ic, en, es) in [
@@ -2265,6 +2292,9 @@ fn action_bar(app: &mut DeskApp, ui: &mut Ui) {
     }
     if let Some(id) = extra {
         app.run(&ctx, &id);
+    }
+    if let Some(pick) = attach_pick {
+        crate::attach_ui::bar_action(app, pick);
     }
     if edit_steps {
         app.open_settings(crate::settings::Section::Mail, None, None);
@@ -2535,29 +2565,73 @@ fn message_body(app: &mut DeskApp, ui: &mut Ui, env: &MessageEnvelope) {
     }
     // UX-3: clic abre con la app del sistema; clic derecho, el resto. Si el cuerpo aún no está en
     // el equipo (solo los datos del índice), se descarga al pedirlo.
-    use crate::attach_ui::Item;
-    if !body.attachments.is_empty() {
+    let (items, downloaded) = attachment_items(app, env);
+    if !items.is_empty() {
         ui.add_space(10.0);
-        let items: Vec<Item> = body
+        // Desde el botón de adjuntos de la barra: la vista baja hasta aquí.
+        if app.mail.jump_attach == Some(env.id) {
+            app.mail.jump_attach = None;
+            ui.scroll_to_cursor(Some(Align::Center));
+        }
+        crate::attach_ui::show(app, ui, env.id, &items, downloaded);
+    }
+}
+
+/// Adjuntos de la conversación abierta, por mensaje (el elegido primero; luego del más nuevo al
+/// más viejo). Usa la conversación que ya armó la lectura.
+pub(crate) fn conversation_attachments(app: &mut DeskApp) -> Vec<crate::attach_ui::AttachGroup> {
+    let Some(focused) = app.session.focused() else { return Vec::new() };
+    let mut conv: Vec<MessageEnvelope> = match &app.mail.conv {
+        Some((cid, _, v)) if *cid == focused => v.clone(),
+        _ => app.session.envelope(focused).cloned().into_iter().collect(),
+    };
+    conv.reverse();
+    if let Some(i) = conv.iter().position(|e| e.id == focused) {
+        let e = conv.remove(i);
+        conv.insert(0, e);
+    }
+    let zone = app.session.zone();
+    let mut out = Vec::new();
+    for env in conv.iter().take(100) {
+        let (items, downloaded) = attachment_items(app, env);
+        if items.is_empty() {
+            continue;
+        }
+        let from = env.from.first().map(|m| m.display().to_string()).unwrap_or_default();
+        let when = zone.local(env.date).format("%d/%m %H:%M").to_string();
+        out.push(crate::attach_ui::AttachGroup { msg: env.id, from, when, items, downloaded });
+    }
+    out
+}
+
+/// Adjuntos de un mensaje: los del cuerpo si ya está en el equipo (y si de verdad se descargó),
+/// si no los del sobre (lo que dijo el servidor).
+pub(crate) fn attachment_items(app: &mut DeskApp, env: &MessageEnvelope) -> (Vec<crate::attach_ui::Item>, bool) {
+    use crate::attach_ui::Item;
+    if let Some(body) = app.session.body(env.id)
+        && !body.attachments.is_empty()
+    {
+        let items = body
             .attachments
             .iter()
             .map(|a| Item { name: a.name.clone(), size: a.size, mime: a.mime.clone() })
             .collect();
-        crate::attach_ui::show(app, ui, env.id, &items, body.note.is_none());
-    } else if env.has_attachments {
-        ui.add_space(10.0);
-        let items: Vec<Item> = env
-            .attachments
-            .iter()
-            .filter(|a| a.is_listed())
-            .map(|a| Item {
-                name: a.filename.clone(),
-                size: usize::try_from(a.size).unwrap_or(usize::MAX),
-                mime: a.mime_type.clone(),
-            })
-            .collect();
-        crate::attach_ui::show(app, ui, env.id, &items, false);
+        return (items, body.note.is_none());
     }
+    if !env.has_attachments {
+        return (Vec::new(), false);
+    }
+    let items = env
+        .attachments
+        .iter()
+        .filter(|a| a.is_listed())
+        .map(|a| Item {
+            name: a.filename.clone(),
+            size: usize::try_from(a.size).unwrap_or(usize::MAX),
+            mime: a.mime_type.clone(),
+        })
+        .collect();
+    (items, false)
 }
 
 /// UX-22: selección de texto sobre la imagen de un cuerpo HTML (el mapa de texto del render):

@@ -710,3 +710,125 @@ fn thumb_card(ui: &mut Ui, t: &TextureHandle, it: &Item, busy: bool) -> egui::Re
     iurefficient_ui::a11y::button(&r, &format!("{} {}", pick("Attachment", "Adjunto"), it.name));
     r.on_hover_text(tip())
 }
+
+/// Los adjuntos de un mensaje de la conversación, para el botón de la barra.
+pub(crate) struct AttachGroup {
+    pub msg: MessageId,
+    pub from: String,
+    pub when: String,
+    pub items: Vec<Item>,
+    pub downloaded: bool,
+}
+
+/// Lo elegido en el menú de adjuntos de la barra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BarPick {
+    Item(Req),
+    SaveAll(MessageId),
+    Jump(MessageId),
+}
+
+/// Botón «📎 N» de la barra del mensaje: lista los adjuntos de la conversación (clic abre,
+/// el disquete guarda), «Guardar todos…» y «Ver en el mensaje». Así se ve de un vistazo si hay
+/// adjuntos y se llega a ellos sin bajar por el correo.
+pub(crate) fn bar_menu(
+    ui: &mut Ui,
+    groups: &[AttachGroup],
+    narrow: bool,
+    tip: &dyn Fn(&str, &str) -> String,
+) -> Option<BarPick> {
+    let total: usize = groups.iter().map(|g| g.items.len()).sum();
+    let full = if total == 1 {
+        pick("1 attachment", "1 adjunto").to_string()
+    } else {
+        format!("{total} {}", pick("attachments", "adjuntos"))
+    };
+    let label = if narrow { total.to_string() } else { full.clone() };
+    let names: Vec<&str> = groups.iter().flat_map(|g| g.items.iter().map(|i| i.name.as_str())).take(5).collect();
+    let mut hover = tip(pick("Attachments", "Adjuntos"), "mail.attachments");
+    for n in &names {
+        hover.push_str("\n· ");
+        hover.push_str(n);
+    }
+    if total > names.len() {
+        hover.push_str("\n…");
+    }
+    let r = crate::widgets::tool_button(ui, Icon::Attachment, &label, &hover, true);
+    // Angosto solo se ve la cifra; el lector de pantalla oye «3 adjuntos».
+    iurefficient_ui::a11y::button(&r, &full);
+    let mut out = None;
+    let several = groups.len() > 1;
+    egui::Popup::menu(&r).show(|ui| {
+        ui.set_min_width(280.0);
+        let c = theme::colors(ui);
+        let small = theme::density(ui.ctx()).small_size();
+        for (k, g) in groups.iter().enumerate().take(20) {
+            if several {
+                if k > 0 {
+                    ui.separator();
+                }
+                ui.label(RichText::new(format!("{} · {}", g.from, g.when)).size(small).color(c.text_muted));
+            }
+            for (i, it) in g.items.iter().enumerate().take(100) {
+                let req = |how: How| Req {
+                    msg: g.msg,
+                    index: i,
+                    name: it.name.clone(),
+                    mime: it.mime.clone(),
+                    how,
+                    confirmed: false,
+                };
+                ui.horizontal(|ui| {
+                    let save = icons::icon_button(ui, Icon::SaveAs, pick("Save as…", "Guardar como…"), true);
+                    if save.clicked() {
+                        out = Some(BarPick::Item(req(How::SaveAs)));
+                        ui.close();
+                    }
+                    let text = format!("{}  ·  {}", it.name, human_size(it.size));
+                    let ic = if att::is_dangerous(&it.name, &it.mime) { Icon::Warning } else { Icon::Attachment };
+                    let open = icons::menu_item(ui, Some(ic), &text)
+                        .on_hover_text(pick("Open with its app", "Abrir con su aplicación"));
+                    if open.clicked() {
+                        out = Some(BarPick::Item(req(How::Open)));
+                        ui.close();
+                    }
+                });
+            }
+            if !g.downloaded {
+                ui.label(
+                    RichText::new(pick(
+                        "Not on this computer yet: downloaded when you open one.",
+                        "Aún no están en el equipo: se descargan al abrir uno.",
+                    ))
+                    .size(small)
+                    .color(c.text_muted),
+                );
+            }
+            if g.items.len() > 1
+                && icons::menu_item(ui, Some(Icon::Save), pick("Save all…", "Guardar todos…")).clicked()
+            {
+                out = Some(BarPick::SaveAll(g.msg));
+                ui.close();
+            }
+            if icons::menu_item(ui, Some(Icon::ChevronDown), pick("Show in the message", "Ver en el mensaje")).clicked()
+            {
+                out = Some(BarPick::Jump(g.msg));
+                ui.close();
+            }
+        }
+    });
+    out
+}
+
+/// Atiende lo elegido en el menú de adjuntos de la barra.
+pub(crate) fn bar_action(app: &mut DeskApp, p: BarPick) {
+    match p {
+        BarPick::Item(req) => run(app, req),
+        BarPick::SaveAll(msg) => save_all(app, msg),
+        BarPick::Jump(msg) => {
+            // Un mensaje plegado de la conversación se despliega para que se vean.
+            app.mail.expanded.insert(msg);
+            app.mail.jump_attach = Some(msg);
+        }
+    }
+}

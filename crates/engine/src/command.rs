@@ -432,6 +432,23 @@ pub const COMMANDS: &[CommandSpec] = &[
         Group::Mail,
         "link url copy paste note task enlace liga copiar pegar nota tarea",
     ),
+    // Adjuntos a la mano (dueño 2026-12-17): sin bajar por el mensaje para ver si trae.
+    c(
+        "mail.attachments",
+        "Attachments of this message",
+        "Adjuntos del mensaje",
+        "attachment",
+        Group::Mail,
+        "attachments files open download jump adjuntos archivos abrir descargar ir",
+    ),
+    c(
+        "mail.save_attachments",
+        "Save all attachments…",
+        "Guardar todos los adjuntos…",
+        "save",
+        Group::Mail,
+        "attachments save download all folder adjuntos guardar descargar todos carpeta",
+    ),
     // UX-3: leer cómodo (ventana propia, modo enfocado, zoom) y panel contextual plegable.
     c(
         "mail.open_window",
