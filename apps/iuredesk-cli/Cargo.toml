@@ -24,6 +24,7 @@ dirs = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+iuredesk-dav = { workspace = true }
 
 [lints]
 workspace = true

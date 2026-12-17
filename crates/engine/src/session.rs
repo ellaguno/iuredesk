@@ -9,6 +9,7 @@
 mod accounts;
 mod assist_glue;
 mod cal;
+mod cli_send;
 mod contacts;
 mod directory;
 mod folders;
@@ -39,6 +40,7 @@ mod wks;
 
 pub use accounts::{ConnectionTest, kind_label, servers_editable, validate_account};
 pub use cal::{CalState, MAX_SIDE_BY_SIDE, PimBackend, occurrence_start};
+pub use cli_send::{MAX_CLI_ATTACHMENTS, SendRequest};
 pub use contacts::{contact_display_name, contact_is_empty};
 pub use history::{ContactHistory, HISTORY_MESSAGES, HistoryMessage};
 pub use invites::{InviteDelivery, InviteSummary};
@@ -1613,6 +1615,17 @@ impl Session {
             }
             "app.palette" => Ok(Outcome::OpenPalette),
             // R3.2 y R4.2: los atiende la UI (consulta en segundo plano, abrir la guía).
+            // P.12: sincronizar ya (botón del riel, paleta, `iuredesk-cli sync` con la ventana abierta).
+            "app.sync" => {
+                if !self.is_live() {
+                    return Ok(Outcome::Notice(Notice::info(
+                        "There are no accounts to sync.",
+                        "No hay cuentas que sincronizar.",
+                    )));
+                }
+                self.sync_now();
+                Ok(Outcome::Notice(Notice::info("Syncing your accounts…", "Sincronizando tus cuentas…")))
+            }
             "app.check_updates" | "help.guide" | "news.play_pause" | "news.stop" => Ok(Outcome::Assist(id.to_string())),
             "app.add_account" => {
                 self.wizard_begin();

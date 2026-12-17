@@ -9,7 +9,11 @@
 //! - Salida legible o `--json`. Códigos: 0 hecho, 1 error, 2 uso, 3 pide confirmación, 4 necesita
 //!   la ventana.
 //!
-//! Nunca envía correo: `borrador` lo deja en Borradores para revisarlo.
+//! - **sync, enviar, importar, exportar**: sincronizar ya, enviar un correo (por la bandeja de
+//!   salida, con firma), importar como Archivo → Importar y exportar contactos (`.vcf`), calendario
+//!   (`.ics`) o una carpeta (`.mbox`).
+//!
+//! `borrador` nunca envía (lo deja en Borradores); `enviar` sí, y solo cuando se lo piden.
 
 #![deny(
     clippy::unwrap_used,
@@ -60,6 +64,13 @@ Usage: iuredesk-cli [--sample] [--json] <command> …
                                   save a draft (never sent: review it in IureDesk)
   event <title> <start> [--end E] [--place P]
                                   create an event (start YYYY-MM-DDTHH:MM, or a date for all day)
+  sync [--timeout S]              sync now (window closed: waits until up to date)
+  send --to A [--cc A] [--bcc A] [--subject S] [--account A] [--attach F]… [text | -]
+                                  send an email (window closed: waits until it goes out)
+  import <path…> [--account name] import mail, contacts, calendars (Thunderbird, Apple Mail,
+                                  Outlook .pst/.msg, mbox, .eml, .ics, .vcf…)
+  export contacts|calendar|mail <file> [--from name] [--account email] [--overwrite]
+                                  contacts to .vcf, calendar to .ics, a folder to .mbox
   run <command-id>                run a command (contacts.merge_duplicates:yes, view.theme.dark…)
   commands [filter]               list command ids
 
@@ -67,8 +78,8 @@ Usage: iuredesk-cli [--sample] [--json] <command> …
   --json     JSON output
 With IureDesk open, everything goes through the window. Exit codes: 0 done, 1 error, 2 usage,
 3 needs confirmation (repeat with the id shown), 4 only works in the window.
-Spanish names work too: buscar, leer, agenda, contactos, tareas, nota, borrador, evento, comando,
-comandos.
+Spanish names work too: buscar, leer, agenda, contactos, tareas, nota, borrador, evento, enviar,
+importar, exportar, comando, comandos.
 ",
         "IureDesk desde la terminal
 
@@ -84,6 +95,14 @@ Uso: iuredesk-cli [--sample] [--json] <orden> …
                                   guarda un borrador (nunca se envía: revísalo en IureDesk)
   evento <título> <inicio> [--fin F] [--lugar L]
                                   crea un evento (inicio AAAA-MM-DDTHH:MM, o una fecha para todo el día)
+  sync [--tiempo S]               sincroniza ya (con la ventana cerrada, espera a estar al día)
+  enviar --para D [--cc D] [--cco D] [--asunto A] [--cuenta C] [--adjunto F]… [texto | -]
+                                  envía un correo (con la ventana cerrada, espera a que salga)
+  importar <ruta…> [--cuenta nombre]
+                                  importa correo, contactos y calendarios (Thunderbird, Apple Mail,
+                                  Outlook .pst/.msg, mbox, .eml, .ics, .vcf…)
+  exportar contactos|calendario|correo <archivo> [--de nombre] [--cuenta correo] [--sobrescribir]
+                                  contactos a .vcf, calendario a .ics, una carpeta a .mbox
   comando <id>                    ejecuta un comando (contacts.merge_duplicates:yes, view.theme.dark…)
   comandos [filtro]               lista los ids de los comandos
 
@@ -91,7 +110,8 @@ Uso: iuredesk-cli [--sample] [--json] <orden> …
   --json     salida en JSON
 Con IureDesk abierto, todo pasa por la ventana. Códigos de salida: 0 hecho, 1 error, 2 uso,
 3 pide confirmación (repítelo con el id que se indica), 4 solo funciona en la ventana.
-También en inglés: search, read, calendar, contacts, tasks, note, draft, event, run, commands.
+También en inglés: search, read, calendar, contacts, tasks, note, draft, event, send, import,
+export, run, commands.
 ",
     )
     .to_string()
@@ -111,6 +131,8 @@ pub struct Env {
     pub prefs_path: Option<PathBuf>,
     /// Archivo de cuentas (`None` = el del sistema).
     pub accounts_path: Option<PathBuf>,
+    /// Carpeta de trabajo (las rutas relativas se resuelven aquí: la app abierta tiene otra).
+    pub cwd: PathBuf,
 }
 
 impl Env {
@@ -130,6 +152,7 @@ impl Env {
             keyring: true,
             prefs_path,
             accounts_path,
+            cwd: std::env::current_dir().unwrap_or_default(),
         }
     }
 }
@@ -244,6 +267,10 @@ pub fn run(args: &[String], mut env: Env) -> Output {
             };
             run_command(id, &store_dir, &env, p.sample, p.json)
         }
+        "sync" | "sincronizar" => run_sync(rest, &store_dir, &env, p.sample, p.json),
+        "enviar" | "send" => run_send(rest, &store_dir, &mut env, p.sample, p.json),
+        "importar" | "import" => run_import(rest, &store_dir, &env, p.json),
+        "exportar" | "export" => run_export(rest, &store_dir, &env, p.json),
         other => match run_tool_cmd(other, rest, &mut env) {
             Ok(Some((tool, args))) => run_tool(&tool, &args, &store_dir, &env, p.json),
             Ok(None) => usage(format!("{}: {other}", pick("Unknown command", "Orden desconocida"))),
@@ -453,19 +480,10 @@ fn store_key(store_dir: &Path, env: &Env, sample: bool) -> Option<iuredesk_store
 }
 
 fn run_tool(tool: &str, args: &Value, store_dir: &Path, env: &Env, json_out: bool) -> Output {
-    let sample = store_dir.file_name().is_some_and(|n| n == "sample");
-    let mut mcp = DeskMcp::new(store_dir).with_key(store_key(store_dir, env, sample));
-    if let Some(rt) = &env.runtime_dir {
-        mcp = mcp.with_runtime_dir(rt);
+    if let Err(out) = ensure_sample(store_dir, env) {
+        return out;
     }
-    // El buzón de ejemplo se crea la primera vez (como `iuredesk --sample`).
-    if sample
-        && !store_dir.join("meta.redb").is_file()
-        && BridgeClient::discover(store_dir, env.runtime_dir.as_deref()).is_none()
-        && let Err(e) = iuredesk_store::sample::open_sample(store_dir)
-    {
-        return Output::fail(EXIT_ERROR, format!("{e}\n"));
-    }
+    let mcp = mcp_for(store_dir, env);
     match mcp.run(tool, args) {
         Ok(out) => Output::ok(if json_out { json_text(&out) } else { human(tool, &out) }),
         Err(ToolError::Params(m) | ToolError::Failed(m)) => {
@@ -615,7 +633,7 @@ fn list_commands(rest: &[String], json_out: bool) -> Output {
 }
 
 /// Sesión sin ventana sobre el almacén (la ventana está cerrada).
-fn headless(store_dir: &Path, env: &Env, sample: bool) -> Result<Session, Text> {
+fn headless(store_dir: &Path, env: &Env, sample: bool, network: bool) -> Result<Session, Text> {
     let prefs_path = env.prefs_path.clone();
     if sample {
         let store =
@@ -653,8 +671,9 @@ fn headless(store_dir: &Path, env: &Env, sample: bool) -> Result<Session, Text> 
         now: None,
         zone: Zone::Local,
         sample: false,
-        // Sin red: lo que haga el comando queda en la cola y sale al abrir IureDesk.
-        sync: None,
+        // Sin red (salvo `sync` y `enviar`): lo que haga un comando queda en la cola y sale al
+        // abrir IureDesk.
+        sync: network.then(iuredesk_engine::iuredesk_sync::SyncOptions::default),
         transport: None,
     })
     .map_err(|e| e.text())
@@ -702,7 +721,7 @@ fn run_command(id: &str, store_dir: &Path, env: &Env, sample: bool, json_out: bo
             Err(iuredesk_mcp::bridge::BridgeCallError::Unreachable(_)) => {}
         }
     }
-    let mut session = match headless(store_dir, env, sample) {
+    let mut session = match headless(store_dir, env, sample, false) {
         Ok(s) => s,
         Err(t) => return Output::fail(EXIT_ERROR, format!("{}\n", t.get())),
     };
@@ -712,4 +731,318 @@ fn run_command(id: &str, store_dir: &Path, env: &Env, sample: bool, json_out: bo
     };
     session.shutdown();
     report_output(r, json_out)
+}
+
+// ------------------------------------------------------------------ sync, enviar, importar, exportar
+
+/// Ruta absoluta (relativa a la carpeta de trabajo de la CLI).
+fn absolute(env: &Env, p: &str) -> PathBuf {
+    let p = PathBuf::from(p);
+    if p.is_absolute() { p } else { env.cwd.join(p) }
+}
+
+/// Segundos de una opción (`--tiempo 120`).
+fn secs(o: &Opts, names: &[&str], default: u64) -> Result<u64, Output> {
+    match o.get(names) {
+        None => Ok(default),
+        Some(v) => v
+            .parse::<u64>()
+            .map(|n| n.clamp(1, 24 * 3600))
+            .map_err(|_| usage(format!("{}: {v}", pick("not a number", "no es un número")))),
+    }
+}
+
+fn plain(status: ReportStatus, en: impl Into<String>, es: impl Into<String>) -> CommandReport {
+    CommandReport { status, text: Text::new(en, es), confirm: None }
+}
+
+/// `sync`: con la ventana abierta, se lo pide a ella; cerrada, sincroniza aquí y espera a que
+/// todas las cuentas estén al día (o fallen), con tope.
+fn run_sync(words: &[String], store_dir: &Path, env: &Env, sample: bool, json_out: bool) -> Output {
+    let keys = ["--tiempo", "--timeout"];
+    let o = match Opts::parse(words, &keys) {
+        Ok(o) => o,
+        Err(e) => return usage(e),
+    };
+    if let Some(k) = o.unknown(&keys) {
+        return usage(format!("{}: {k}", pick("Unknown option", "Opción desconocida")));
+    }
+    let limit = match secs(&o, &keys, 600) {
+        Ok(n) => n,
+        Err(out) => return out,
+    };
+    if BridgeClient::discover(store_dir, env.runtime_dir.as_deref()).is_some() {
+        return run_command("app.sync", store_dir, env, sample, json_out);
+    }
+    let mut session = match headless(store_dir, env, sample, true) {
+        Ok(s) => s,
+        Err(t) => return Output::fail(EXIT_ERROR, format!("{}\n", t.get())),
+    };
+    use iuredesk_engine::session::SyncStatus;
+    let start = std::time::Instant::now();
+    let r = loop {
+        let _ = session.poll();
+        match session.sync_status() {
+            SyncStatus::Off => {
+                break plain(ReportStatus::Ok, "There are no accounts to sync.", "No hay cuentas que sincronizar.");
+            }
+            SyncStatus::Idle => break plain(ReportStatus::Ok, "Up to date.", "Al día."),
+            SyncStatus::Error { text, .. } => break CommandReport::error(Text::new(text.clone(), text)),
+            SyncStatus::Offline(t) => break CommandReport::error(Text::new(t.clone(), t)),
+            SyncStatus::Busy(_) if start.elapsed().as_secs() >= limit => {
+                break plain(
+                    ReportStatus::Error,
+                    "Still syncing; it will continue the next time IureDesk opens.",
+                    "Sigue sincronizando; continuará la próxima vez que abras IureDesk.",
+                );
+            }
+            SyncStatus::Busy(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+        }
+    };
+    session.shutdown();
+    report_output(r, json_out)
+}
+
+/// `enviar`: arma el correo y lo manda por la bandeja de salida (la de la ventana si está
+/// abierta; si no, espera aquí a que salga).
+fn run_send(words: &[String], store_dir: &Path, env: &mut Env, sample: bool, json_out: bool) -> Output {
+    let keys = [
+        "--para",
+        "--to",
+        "--cc",
+        "--cco",
+        "--bcc",
+        "--asunto",
+        "--subject",
+        "--cuenta",
+        "--account",
+        "--adjunto",
+        "--attach",
+        "--tiempo",
+        "--timeout",
+    ];
+    let o = match Opts::parse(words, &keys) {
+        Ok(o) => o,
+        Err(e) => return usage(e),
+    };
+    if let Some(k) = o.unknown(&keys) {
+        return usage(format!("{}: {k}", pick("Unknown option", "Opción desconocida")));
+    }
+    let limit = match secs(&o, &["--tiempo", "--timeout"], 120) {
+        Ok(n) => n,
+        Err(out) => return out,
+    };
+    let body = match body(&o.rest, env) {
+        Ok(b) => b,
+        Err(out) => return out,
+    };
+    let get = |n: &[&str]| o.get(n).unwrap_or("").to_string();
+    let req = iuredesk_engine::session::SendRequest {
+        to: get(&["--para", "--to"]),
+        cc: get(&["--cc"]),
+        bcc: get(&["--cco", "--bcc"]),
+        subject: get(&["--asunto", "--subject"]),
+        body,
+        attachments: o
+            .flags
+            .iter()
+            .filter(|(k, _)| k == "--adjunto" || k == "--attach")
+            .filter_map(|(_, v)| v.as_deref())
+            .map(|p| absolute(env, p))
+            .collect(),
+        account: o.get(&["--cuenta", "--account"]).map(str::to_string),
+    };
+    if req.to.trim().is_empty() && req.cc.trim().is_empty() && req.bcc.trim().is_empty() {
+        return usage(pick("Who is it for? (--to)", "¿Para quién es? (--para)"));
+    }
+    if let Some(client) = BridgeClient::discover(store_dir, env.runtime_dir.as_deref()) {
+        match client.send(&serde_json::to_value(&req).unwrap_or_default()) {
+            Ok(v) => {
+                let text = s(&v, "text").to_string();
+                let r = CommandReport {
+                    status: ReportStatus::parse(s(&v, "status")),
+                    text: Text::new(text.clone(), text),
+                    confirm: None,
+                };
+                return report_output(r, json_out);
+            }
+            Err(iuredesk_mcp::bridge::BridgeCallError::Tool(e)) => return Output::fail(EXIT_ERROR, format!("{e}\n")),
+            Err(iuredesk_mcp::bridge::BridgeCallError::Unreachable(_)) => {}
+        }
+    }
+    let mut session = match headless(store_dir, env, sample, true) {
+        Ok(s) => s,
+        Err(t) => return Output::fail(EXIT_ERROR, format!("{}\n", t.get())),
+    };
+    let queued = session.send_request(&req);
+    let r = if queued.status != ReportStatus::Ok {
+        queued
+    } else {
+        // La ventana para deshacer corre igual: se espera a que salga (o falle).
+        let start = std::time::Instant::now();
+        let window = u64::from(session.prefs.send_undo_secs.min(30));
+        loop {
+            let _ = session.poll();
+            match session.outbox_pending() {
+                None => {
+                    break plain(
+                        ReportStatus::Ok,
+                        format!("Sent to {}.", req.to.trim()),
+                        format!("Enviado a {}.", req.to.trim()),
+                    );
+                }
+                Some(Err(why)) => break CommandReport::error(why),
+                Some(Ok(_)) if start.elapsed().as_secs() >= limit.saturating_add(window) => {
+                    break plain(
+                        ReportStatus::Error,
+                        "It hasn't gone out yet; it stays in the outbox and will go out when IureDesk opens.",
+                        "Aún no sale; queda en la bandeja de salida y saldrá al abrir IureDesk.",
+                    );
+                }
+                Some(Ok(_)) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            }
+        }
+    };
+    session.shutdown();
+    report_output(r, json_out)
+}
+
+fn op_output(r: Result<Value, ToolError>, json_out: bool, human: impl FnOnce(&Value) -> String) -> Output {
+    match r {
+        Ok(v) if json_out => Output::ok(format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_default())),
+        Ok(v) => Output::ok(human(&v)),
+        Err(ToolError::Params(m) | ToolError::Failed(m)) if json_out => {
+            Output { code: EXIT_ERROR, out: format!("{}\n", json!({"error": m})), err: String::new() }
+        }
+        Err(ToolError::Params(m) | ToolError::Failed(m)) => Output::fail(EXIT_ERROR, format!("{m}\n")),
+    }
+}
+
+/// El buzón de ejemplo se crea la primera vez (como `iuredesk --sample`).
+fn ensure_sample(store_dir: &Path, env: &Env) -> Result<(), Output> {
+    let sample = store_dir.file_name().is_some_and(|n| n == "sample");
+    if sample
+        && !store_dir.join("meta.redb").is_file()
+        && BridgeClient::discover(store_dir, env.runtime_dir.as_deref()).is_none()
+        && let Err(e) = iuredesk_store::sample::open_sample(store_dir)
+    {
+        return Err(Output::fail(EXIT_ERROR, format!("{e}\n")));
+    }
+    Ok(())
+}
+
+fn mcp_for(store_dir: &Path, env: &Env) -> DeskMcp {
+    let sample = store_dir.file_name().is_some_and(|n| n == "sample");
+    // Los mensajes de las herramientas, en el idioma de la CLI.
+    let ctx = iuredesk_mcp::ToolContext {
+        now: Utc::now(),
+        spanish: iuredesk_engine::lang::spanish(),
+        zone: iuredesk_mcp::tools::system_zone(),
+    };
+    let mut mcp = DeskMcp::new(store_dir).with_key(store_key(store_dir, env, sample)).with_context(ctx);
+    if let Some(rt) = &env.runtime_dir {
+        mcp = mcp.with_runtime_dir(rt);
+    }
+    mcp
+}
+
+/// `importar <ruta…> [--cuenta nombre]`: como Archivo → Importar (reanudable).
+fn run_import(words: &[String], store_dir: &Path, env: &Env, json_out: bool) -> Output {
+    let keys = ["--cuenta", "--account"];
+    let o = match Opts::parse(words, &keys) {
+        Ok(o) => o,
+        Err(e) => return usage(e),
+    };
+    if let Some(k) = o.unknown(&keys) {
+        return usage(format!("{}: {k}", pick("Unknown option", "Opción desconocida")));
+    }
+    if o.rest.is_empty() {
+        return usage(pick("What should I import? (a file or folder)", "¿Qué importo? (un archivo o carpeta)"));
+    }
+    let rutas: Vec<String> = o.rest.iter().map(|p| absolute(env, p).display().to_string()).collect();
+    let mut args = json!({"rutas": rutas});
+    if let Some(c) = o.get(&keys) {
+        args["cuenta"] = json!(c);
+    }
+    if let Err(out) = ensure_sample(store_dir, env) {
+        return out;
+    }
+    op_output(mcp_for(store_dir, env).run_op("importar", &args), json_out, |v| {
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let mut out = format!(
+            "{}: {} {}, {} {}, {} {}, {} {}, {} {}.\n",
+            pick("Imported", "Importado"),
+            n("mensajes"),
+            pick("messages", "mensajes"),
+            n("contactos"),
+            pick("contacts", "contactos"),
+            n("eventos"),
+            pick("events", "eventos"),
+            n("tareas"),
+            pick("tasks", "tareas"),
+            n("notas"),
+            pick("notes", "notas"),
+        );
+        if n("duplicados") + n("omitidos") > 0 {
+            out.push_str(&format!(
+                "{} {}, {} {}.\n",
+                n("duplicados"),
+                pick("already there", "ya estaban"),
+                n("omitidos"),
+                pick("skipped", "omitidos")
+            ));
+        }
+        for a in list(v, "avisos") {
+            if let Some(t) = a.as_str() {
+                out.push_str(&format!("· {t}\n"));
+            }
+        }
+        out
+    })
+}
+
+/// `exportar contactos|calendario|correo <archivo> [--de nombre] [--cuenta correo] [--sobrescribir]`.
+fn run_export(words: &[String], store_dir: &Path, env: &Env, json_out: bool) -> Output {
+    let keys = ["--de", "--from", "--cuenta", "--account"];
+    let o = match Opts::parse(words, &keys) {
+        Ok(o) => o,
+        Err(e) => return usage(e),
+    };
+    if let Some(k) = o.unknown(&["--de", "--from", "--cuenta", "--account", "--sobrescribir", "--overwrite"]) {
+        return usage(format!("{}: {k}", pick("Unknown option", "Opción desconocida")));
+    }
+    let [what, file] = o.rest.as_slice() else {
+        return usage(pick(
+            "Usage: export contacts|calendar|mail <file> [--from name]",
+            "Uso: exportar contactos|calendario|correo <archivo> [--de nombre]",
+        ));
+    };
+    let que = match what.as_str() {
+        "contactos" | "contacts" => "contactos",
+        "calendario" | "calendar" => "calendario",
+        "correo" | "mail" => "correo",
+        other => return usage(format!("{}: {other}", pick("Can't export", "No sé exportar"))),
+    };
+    let mut args = json!({
+        "que": que,
+        "archivo": absolute(env, file).display().to_string(),
+        "sobrescribir": o.has(&["--sobrescribir", "--overwrite"]),
+    });
+    if let Some(d) = o.get(&["--de", "--from"]) {
+        args["de"] = json!(d);
+    }
+    if let Some(c) = o.get(&["--cuenta", "--account"]) {
+        args["cuenta"] = json!(c);
+    }
+    if let Err(out) = ensure_sample(store_dir, env) {
+        return out;
+    }
+    op_output(mcp_for(store_dir, env).run_op("exportar", &args), json_out, |v| {
+        format!(
+            "{} {} → {}\n",
+            pick("Exported:", "Exportado:"),
+            v.get("cuantos").and_then(Value::as_u64).unwrap_or(0),
+            s(v, "archivo")
+        )
+    })
 }

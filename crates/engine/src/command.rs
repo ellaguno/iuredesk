@@ -828,6 +828,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("app.palette", "Command palette", "Paleta de comandos", "search", Group::App, "commands comandos"),
     c("app.add_account", "Add account…", "Agregar cuenta…", "plus", Group::App, "account cuenta new nueva"),
     c("undo", "Undo", "Deshacer", "undo", Group::App, "undo revert deshacer"),
+    // P.12: sincronizar ya.
+    c(
+        "app.sync",
+        "Sync now",
+        "Sincronizar ahora",
+        "sync",
+        Group::App,
+        "sync refresh download check mail sincronizar actualizar descargar revisar correo",
+    ),
     // R3.2 y R4.2 (los atiende la UI).
     c(
         "app.check_updates",

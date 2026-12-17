@@ -79,6 +79,13 @@ pub type OpenHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 /// del puente: que lo pase a la interfaz y espere su respuesta con un tope.
 pub type CommandHook = Arc<dyn Fn(String) -> Value + Send + Sync>;
 
+/// Quién envía un correo desde la CLI (P.12): recibe `{"para":…,"asunto":…,…}` y devuelve
+/// `{"status":…,"text":…}`. Como [`CommandHook`], lo atiende la interfaz.
+pub type SendHook = Arc<dyn Fn(Value) -> Value + Send + Sync>;
+
+/// Lo que espera la CLI una operación larga (importar un buzón grande).
+const OP_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
+
 /// Largo máximo de un id de comando con su argumento.
 const MAX_COMMAND_LEN: usize = 4 * 1024;
 
@@ -94,6 +101,8 @@ pub struct BridgeOptions {
     pub on_open: Option<OpenHook>,
     /// Comandos por id desde la CLI (`None` = no se aceptan).
     pub on_command: Option<CommandHook>,
+    /// Enviar un correo desde la CLI (`None` = no se acepta).
+    pub on_send: Option<SendHook>,
     /// Contexto fijo (pruebas). `None` = [`ToolContext::system`] en cada llamada.
     pub context: Option<ToolContext>,
 }
@@ -447,6 +456,29 @@ fn handle(req: &Value, store: &Store, opts: &BridgeOptions, token: &str) -> Valu
         };
         return json!({"ok": true, "kind": "command", "value": hook(cmd.to_string())});
     }
+    if let Some(args) = req.get("send") {
+        let Some(hook) = &opts.on_send else {
+            return json!({"ok": false, "kind": "params", "error": "esta ventana no envía desde la CLI"});
+        };
+        return json!({"ok": true, "kind": "command", "value": hook(args.clone())});
+    }
+    // P.12: exportar e importar corren aquí, sobre el almacén de la app (no tocan la interfaz).
+    if let Some(op) = req.get("op").and_then(Value::as_str) {
+        let args = req.get("args").cloned().unwrap_or_else(|| json!({}));
+        let ctx = opts.context.clone().unwrap_or_else(ToolContext::system);
+        return match crate::ops::run_op(store, op, &args, &ctx) {
+            Ok(v) => {
+                if op == "importar"
+                    && let Some(f) = &opts.on_change
+                {
+                    f(op);
+                }
+                json!({"ok": true, "kind": "data", "value": v})
+            }
+            Err(ToolError::Params(m)) => json!({"ok": false, "kind": "params", "error": m}),
+            Err(ToolError::Failed(m)) => json!({"ok": false, "kind": "failed", "error": m}),
+        };
+    }
     let tool = req.get("tool").and_then(Value::as_str).unwrap_or("");
     let args = req.get("args").cloned().unwrap_or_else(|| json!({}));
     let ctx = opts.context.clone().unwrap_or_else(ToolContext::system);
@@ -535,6 +567,31 @@ impl BridgeClient {
         match (r.get("ok").and_then(Value::as_bool), r.get("kind").and_then(Value::as_str)) {
             (Some(true), Some("command")) => Ok(r.get("value").cloned().unwrap_or(Value::Null)),
             (Some(false), Some("params")) => Err(BridgeCallError::Tool(ToolError::Params(error))),
+            _ => Err(un(BridgeError::Protocol(format!("respuesta inesperada: {error}")))),
+        }
+    }
+
+    /// P.12: envía un correo por la app abierta; devuelve `{"status":…,"text":…}`.
+    pub fn send(&self, args: &Value) -> Result<Value, BridgeCallError> {
+        self.request(json!({"v": BRIDGE_VERSION, "token": self.token, "send": args}), IO_TIMEOUT)
+    }
+
+    /// P.12: `exportar` o `importar` sobre el almacén de la app (puede tardar).
+    pub fn op(&self, op: &str, args: &Value) -> Result<Value, BridgeCallError> {
+        self.request(json!({"v": BRIDGE_VERSION, "token": self.token, "op": op, "args": args}), OP_TIMEOUT)
+    }
+
+    fn request(&self, req: Value, wait: Duration) -> Result<Value, BridgeCallError> {
+        let un = BridgeCallError::Unreachable;
+        let mut conn = self.endpoint.connect().map_err(|e| un(e.into()))?;
+        conn.set_timeouts(wait).map_err(|e| un(e.into()))?;
+        write_json_line(&mut conn, &req).map_err(|e| un(e.into()))?;
+        let r = read_json_line(&mut conn, MAX_RESPONSE).map_err(un)?;
+        let error = r.get("error").and_then(Value::as_str).unwrap_or("").to_string();
+        match (r.get("ok").and_then(Value::as_bool), r.get("kind").and_then(Value::as_str)) {
+            (Some(true), _) => Ok(r.get("value").cloned().unwrap_or(Value::Null)),
+            (Some(false), Some("params")) => Err(BridgeCallError::Tool(ToolError::Params(error))),
+            (Some(false), Some("failed")) => Err(BridgeCallError::Tool(ToolError::Failed(error))),
             _ => Err(un(BridgeError::Protocol(format!("respuesta inesperada: {error}")))),
         }
     }

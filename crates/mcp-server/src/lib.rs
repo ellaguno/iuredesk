@@ -23,6 +23,7 @@
 
 pub mod agents;
 pub mod bridge;
+pub mod ops;
 pub mod tools;
 
 use std::path::{Path, PathBuf};
@@ -102,6 +103,40 @@ impl DeskMcp {
             })
         })?;
         dispatch(&store, name, args, &ctx)
+    }
+}
+
+impl DeskMcp {
+    /// P.12: `exportar` o `importar` (de `iuredesk-cli`): por el puente si la app está abierta, si
+    /// no sobre el almacén.
+    pub fn run_op(&self, op: &str, args: &Value) -> Result<Value, ToolError> {
+        let ctx = self.ctx();
+        if let Some(client) = BridgeClient::discover(&self.store_dir, self.runtime_dir.as_deref()) {
+            match client.op(op, args) {
+                Ok(v) => return Ok(v),
+                Err(bridge::BridgeCallError::Tool(e)) => return Err(e),
+                Err(bridge::BridgeCallError::Unreachable(_)) => {}
+            }
+        }
+        let store = self.open_direct(&ctx)?;
+        ops::run_op(&store, op, args, &ctx)
+    }
+
+    fn open_direct(&self, ctx: &ToolContext) -> Result<Store, ToolError> {
+        if !self.store_dir.join("meta.redb").is_file() {
+            return Err(ToolError::Failed(if ctx.spanish {
+                "IureDesk aún no tiene datos: ábrelo y agrega una cuenta.".into()
+            } else {
+                "IureDesk has no data yet: open it and add an account.".into()
+            }));
+        }
+        Store::open_with_key(&self.store_dir, self.key.as_ref()).map_err(|e| {
+            ToolError::Failed(if ctx.spanish {
+                format!("IureDesk está abierto pero no aceptó la consulta; actualízalo o reinícialo. ({e})")
+            } else {
+                format!("IureDesk is open but did not accept the request; update or restart it. ({e})")
+            })
+        })
     }
 }
 

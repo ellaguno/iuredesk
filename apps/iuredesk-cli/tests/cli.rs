@@ -15,6 +15,7 @@ fn env(dir: &Path, stdin: &str) -> Env {
         keyring: false,
         prefs_path: Some(dir.join("prefs.json")),
         accounts_path: Some(dir.join("accounts.json")),
+        cwd: dir.to_path_buf(),
     }
 }
 
@@ -94,6 +95,10 @@ fn commands_with_the_window_closed() {
     assert!(o.err.contains("ventana"));
     let o = cli(d, &["--json", "--sample", "comando", "app.palette"]);
     assert_eq!(serde_json::from_str::<Value>(&o.out).unwrap()["status"], "window");
+    // `app.sync` (nuevo): el ejemplo no tiene cuentas y lo dice.
+    let o = cli(d, &["--sample", "comando", "app.sync"]);
+    assert_eq!(o.code, EXIT_OK, "{o:?}");
+    assert!(o.out.contains("No hay cuentas"), "{}", o.out);
     // La lista de comandos, filtrada.
     let o = cli(d, &["comandos", "duplicad"]);
     assert!(o.out.contains("contacts.merge_duplicates"), "{}", o.out);
@@ -137,5 +142,127 @@ fn with_the_window_open_everything_goes_through_it() {
     assert_eq!(o.code, EXIT_OK, "{o:?}");
     assert_eq!(o.out, "Se fusionaron 2 grupos\n");
     assert_eq!(got.lock().unwrap().len(), 3);
+    drop(bridge);
+}
+
+/// Enviar con la ventana cerrada: sale por la bandeja de salida (transporte sin red del ejemplo),
+/// con su adjunto, y queda en «Enviados».
+#[test]
+fn send_with_the_window_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // Sin ventana para deshacer (la prueba no espera 10 s).
+    std::fs::write(d.join("prefs.json"), r#"{"send_undo_secs": 0}"#).unwrap();
+    std::fs::write(d.join("acta.txt"), "acta").unwrap();
+    let o = cli(
+        d,
+        &[
+            "--sample",
+            "enviar",
+            "--para",
+            "ana@example.com",
+            "--asunto",
+            "Desde la CLI",
+            "--adjunto",
+            "acta.txt",
+            "Hola **Ana**",
+        ],
+    );
+    assert_eq!(o.code, EXIT_OK, "{o:?}");
+    assert!(o.out.contains("Enviado a ana@example.com"), "{}", o.out);
+    let o = cli(d, &["--json", "--sample", "buscar", "subject:\"Desde la CLI\"", "-n", "5"]);
+    let v: Value = serde_json::from_str(&o.out).unwrap();
+    let hit = &v["results"][0];
+    assert_eq!(hit["subject"], "Desde la CLI", "{v}");
+    assert_eq!(hit["has_attachments"], true);
+    // Sin destinatario: uso; adjunto que no existe o cuenta desconocida: error y nada sale.
+    assert_eq!(cli(d, &["--sample", "enviar", "--asunto", "x", "hola"]).code, EXIT_USAGE);
+    let o = cli(d, &["--sample", "enviar", "--para", "a@b.mx", "--adjunto", "no-existe.pdf", "hola"]);
+    assert_eq!(o.code, EXIT_ERROR, "{o:?}");
+    assert!(o.err.contains("no-existe.pdf"));
+    let o = cli(d, &["--sample", "enviar", "--para", "a@b.mx", "--cuenta", "nadie@x.mx", "hola"]);
+    assert_eq!(o.code, EXIT_ERROR, "{o:?}");
+    // El ejemplo no tiene cuentas que sincronizar: lo dice y termina.
+    let o = cli(d, &["--sample", "sync"]);
+    assert_eq!(o.code, EXIT_OK, "{o:?}");
+    assert!(o.out.contains("No hay cuentas"), "{}", o.out);
+}
+
+#[test]
+fn export_and_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let o = cli(d, &["--sample", "exportar", "contactos", "todos.vcf"]);
+    assert_eq!(o.code, EXIT_OK, "{o:?}");
+    let vcf = std::fs::read_to_string(d.join("todos.vcf")).unwrap();
+    let cards = vcf.matches("BEGIN:VCARD").count();
+    assert!(cards > 10, "{cards}");
+    assert_eq!(cards, vcf.matches("END:VCARD").count());
+    // No pisa lo que ya existe, salvo que se pida.
+    let o = cli(d, &["--sample", "exportar", "contactos", "todos.vcf"]);
+    assert_eq!(o.code, EXIT_ERROR);
+    assert!(o.err.contains("--sobrescribir"), "{o:?}");
+    assert_eq!(cli(d, &["--sample", "exportar", "contactos", "todos.vcf", "--sobrescribir"]).code, EXIT_OK);
+    // Calendario: un solo VCALENDAR, cada zona una vez, que se vuelve a leer.
+    assert_eq!(cli(d, &["--sample", "exportar", "calendario", "cal.ics"]).code, EXIT_OK);
+    let ics = std::fs::read_to_string(d.join("cal.ics")).unwrap();
+    assert_eq!(ics.matches("BEGIN:VCALENDAR").count(), 1);
+    let cal = iuredesk_dav::ICalendar::parse(&ics).unwrap();
+    assert!(cal.events().count() > 5);
+    let tz: Vec<_> = cal.vtimezones().iter().filter_map(|z| z.text("TZID")).collect();
+    let mut uniq = tz.clone();
+    uniq.dedup();
+    assert_eq!(tz.len(), uniq.len(), "{tz:?}");
+    // Correo: con dos cuentas hay que decir cuál; cada mensaje empieza con «From ».
+    let o = cli(d, &["--sample", "exportar", "correo", "env.mbox", "--de", "Enviados"]);
+    assert_eq!(o.code, EXIT_ERROR, "{o:?}");
+    assert!(o.err.contains("--cuenta"));
+    let labels = iuredesk_store::Store::open(d.join("sample")).unwrap().account_labels().unwrap();
+    let email = labels[0].email.clone();
+    let o = cli(d, &["--sample", "exportar", "correo", "env.mbox", "--de", "Enviados", "--cuenta", &email]);
+    assert_eq!(o.code, EXIT_OK, "{o:?}");
+    let mbox = std::fs::read(d.join("env.mbox")).unwrap();
+    assert!(mbox.starts_with(b"From MAILER-DAEMON "));
+    // Importar lo exportado: un .ics a un almacén nuevo.
+    let other = tempfile::tempdir().unwrap();
+    iuredesk_store::Store::open(other.path().join("store")).unwrap();
+    let path = d.join("cal.ics").display().to_string();
+    let o = cli(other.path(), &["--json", "importar", &path]);
+    assert_eq!(o.code, EXIT_OK, "{o:?}");
+    let v: Value = serde_json::from_str(&o.out).unwrap();
+    assert!(v["eventos"].as_u64().unwrap() > 5, "{v}");
+    assert_eq!(cli(d, &["--sample", "importar"]).code, EXIT_USAGE);
+    assert_eq!(cli(d, &["--sample", "importar", "no-existe.mbox"]).code, EXIT_ERROR);
+    assert_eq!(cli(d, &["--sample", "exportar", "fotos", "x.zip"]).code, EXIT_USAGE);
+}
+
+/// Con la ventana abierta: enviar lo hace ella; exportar corre en el puente sobre su almacén.
+#[test]
+fn send_and_export_through_the_open_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let store = Arc::new(iuredesk_store::sample::open_sample(d.join("sample")).unwrap());
+    let sent: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let sink = sent.clone();
+    let opts = iuredesk_mcp::BridgeOptions {
+        runtime_dir: Some(d.join("rt")),
+        on_send: Some(Arc::new(move |v: Value| {
+            sink.lock().unwrap().push(v);
+            json!({"status": "ok", "text": "Enviando a ana@example.com…"})
+        })),
+        ..Default::default()
+    };
+    let bridge = iuredesk_mcp::start_bridge(store, opts).unwrap();
+    std::fs::write(d.join("a.pdf"), "pdf").unwrap();
+    let o = cli(d, &["--sample", "enviar", "--para", "ana@example.com", "--adjunto", "a.pdf", "Hola"]);
+    assert_eq!(o.code, EXIT_OK, "{o:?}");
+    let got = sent.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["to"], "ana@example.com");
+    // La ruta va absoluta (la app tiene otra carpeta de trabajo).
+    assert_eq!(got[0]["attachments"][0], d.join("a.pdf").display().to_string());
+    let o = cli(d, &["--sample", "exportar", "contactos", "c.vcf"]);
+    assert_eq!(o.code, EXIT_OK, "{o:?}");
+    assert!(std::fs::read_to_string(d.join("c.vcf")).unwrap().contains("BEGIN:VCARD"));
     drop(bridge);
 }

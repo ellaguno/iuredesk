@@ -12,6 +12,9 @@ iuredesk-model = { workspace = true }
 iuredesk-store = { workspace = true }
 iuredesk-compose = { workspace = true }
 iuredesk-pim-sync = { workspace = true }
+# P.12: exportar (.vcf/.ics) e importar desde `iuredesk-cli`.
+iuredesk-dav = { workspace = true }
+iuredesk-import = { workspace = true }
 iurefficient-connect = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

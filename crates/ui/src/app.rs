@@ -718,6 +718,25 @@ impl DeskApp {
         }
     }
 
+    /// P.12: enviar un correo que pide la CLI (sale por la bandeja de salida de esta ventana, y
+    /// aquí se ve el aviso).
+    pub fn send_external(
+        &mut self,
+        ctx: &Context,
+        req: &iuredesk_engine::session::SendRequest,
+    ) -> iuredesk_engine::command_report::CommandReport {
+        use iuredesk_engine::command_report::ReportStatus;
+        let r = self.session.send_request(req);
+        let n = if r.status == ReportStatus::Ok {
+            Notice::info(r.text.en.clone(), r.text.es.clone())
+        } else {
+            Notice::error(r.text.clone())
+        };
+        self.notice(n);
+        ctx.request_repaint();
+        r
+    }
+
     /// P.11: ¿está abierta la revisión de duplicados? (pruebas)
     pub fn duplicates_open(&self) -> bool {
         crate::dedup_ui::is_open(self)
