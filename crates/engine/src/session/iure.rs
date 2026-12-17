@@ -119,6 +119,28 @@ pub struct LoginState {
     /// Falta el código de verificación en dos pasos.
     pub needs_totp: bool,
     pub error: Option<Text>,
+    /// F9.6: el último inicio de sesión terminó bien (la UI cierra el formulario).
+    pub done: bool,
+}
+
+/// F9.6: una instancia de Iurefficient de las conectadas o registradas, para Ajustes y la paleta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IureInstance {
+    /// `host[:puerto]`.
+    pub host: String,
+    pub email: String,
+    /// Alias que eligió el usuario; vacío = se muestra el host.
+    pub alias: String,
+    /// La principal: el panel, vincular y crear van a ella.
+    pub primary: bool,
+    pub status: IureStatus,
+}
+
+impl IureInstance {
+    /// Nombre para mostrar: el alias o, sin él, el host.
+    pub fn label(&self) -> &str {
+        if self.alias.trim().is_empty() { &self.host } else { self.alias.trim() }
+    }
 }
 
 /// Propuestas de lead en curso para un mensaje.
@@ -252,6 +274,9 @@ struct MinutesJob {
 
 /// F9.5: otras instancias conectadas a la vez como mucho (además de la principal).
 const MAX_EXTRAS: usize = 8;
+
+/// F9.6: instancias que se listan en Ajustes como mucho (las del registro incluidas).
+const MAX_ACCOUNTS_SHOWN: usize = 32;
 
 /// F9.5: una instancia conectada además de la principal. El panel y las acciones van a la
 /// principal; de estas se copian la agenda y las tareas y se leen los avisos, cada una con su
@@ -605,6 +630,186 @@ impl Session {
         }
     }
 
+    /// F9.6: otra instancia con sesión iniciada mientras la principal sigue conectada.
+    fn iure_add_other(&mut self, acc: Account, session: Arc<Remote>, email: String, name: Option<String>) {
+        let host = acc.host();
+        match &mut self.iure.setup {
+            Some(IureSetup::System) => {
+                if let Err(e) = iurefficient_connect::registry::add(&acc, APP) {
+                    self.notices.push(Notice::error(Text::new(
+                        format!("Signed in, but the instance could not be added to the list ({e})."),
+                        format!("Sesión iniciada, pero la instancia no se pudo agregar a la lista ({e})."),
+                    )));
+                }
+            }
+            Some(IureSetup::Several { accounts, .. }) => {
+                accounts.retain(|a| a.host() != host);
+                accounts.push(acc);
+            }
+            _ => {}
+        }
+        self.iure.extras.retain(|e| e.host != host);
+        if self.iure.extras.len() >= MAX_EXTRAS {
+            self.notices.push(Notice::error(Text::new(
+                format!("Signed in, but IureDesk follows at most {} instances at once.", MAX_EXTRAS + 1),
+                format!("Sesión iniciada, pero IureDesk sigue como mucho {} instancias a la vez.", MAX_EXTRAS + 1),
+            )));
+            return;
+        }
+        let status = IureStatus::Ready { host: host.clone(), email, name };
+        self.iure.extras.push(Extra::new(host.clone(), status, Some(session)));
+        self.data_gen = self.data_gen.wrapping_add(1);
+        self.notices.push(Notice::success(format!("Connected to {host} too"), format!("También conectado a {host}")));
+    }
+
+    /// F9.6: las instancias que IureDesk conoce (la principal primero): las conectadas y, en la
+    /// app, las del registro compartido aunque no se hayan podido conectar.
+    pub fn iure_instance_list(&self) -> Vec<IureInstance> {
+        let reg = matches!(self.iure.setup, Some(IureSetup::System)).then(iurefficient_connect::registry::load);
+        let alias = |h: &str| reg.as_ref().and_then(|r| r.find(h)).map(|e| e.alias.clone()).unwrap_or_default();
+        let mut v: Vec<IureInstance> = self
+            .iure_instances()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (host, status))| IureInstance {
+                email: status.email().map(str::to_string).unwrap_or_default(),
+                alias: alias(&host),
+                primary: i == 0,
+                host,
+                status,
+            })
+            .collect();
+        if let Some(r) = &reg {
+            let missing: Vec<_> = r.accounts.iter().filter(|e| !v.iter().any(|i| i.host == e.domain)).collect();
+            for e in missing {
+                v.push(IureInstance {
+                    host: e.domain.clone(),
+                    email: e.email.clone(),
+                    alias: e.alias.clone(),
+                    primary: false,
+                    status: IureStatus::NotConfigured,
+                });
+            }
+        }
+        // Con «Iurefficient» del correo de ejemplo o de las pruebas, el correo del estado.
+        if let Some(first) = v.first_mut()
+            && first.email.is_empty()
+            && let Some((_, e, _)) = &self.iure.who
+        {
+            first.email.clone_from(e);
+        }
+        v.truncate(MAX_ACCOUNTS_SHOWN);
+        v
+    }
+
+    fn iure_registered(&self, host: &str) -> Option<Account> {
+        match &self.iure.setup {
+            Some(IureSetup::System) => iurefficient_connect::registry::find(host),
+            Some(IureSetup::Several { accounts, .. }) => accounts.iter().find(|a| a.host() == host).cloned(),
+            Some(IureSetup::With { account, .. }) => (account.host() == host).then(|| account.clone()),
+            _ => None,
+        }
+    }
+
+    /// F9.6: hace de `host` la instancia principal (también para las demás apps de la suite) y
+    /// vuelve a conectar todas.
+    pub fn iure_make_primary(&mut self, host: &str) -> Result<(), Text> {
+        if self.iure_instance().as_deref() == Some(host) {
+            return Ok(());
+        }
+        let Some(acc) = self.iure_registered(host) else {
+            return Err(Text::new(
+                format!("{host} is not among your Iurefficient instances."),
+                format!("{host} no está entre tus instancias de Iurefficient."),
+            ));
+        };
+        match &mut self.iure.setup {
+            Some(IureSetup::System) => iurefficient_connect::registry::set_default(&acc).map_err(|e| {
+                Text::new(
+                    format!("The instance could not be changed ({e})."),
+                    format!("No se pudo cambiar la instancia ({e})."),
+                )
+            })?,
+            Some(IureSetup::Several { accounts, .. }) => {
+                accounts.retain(|a| a.host() != host);
+                accounts.insert(0, acc);
+            }
+            _ => return Err(Text::new("There is only one instance.", "Solo hay una instancia.")),
+        }
+        self.iure.who = None;
+        self.iure_connect();
+        self.data_gen = self.data_gen.wrapping_add(1);
+        Ok(())
+    }
+
+    /// F9.6: deja de usar la instancia `host` en IureDesk y en las demás apps de la suite. Lo ya
+    /// copiado (citas, tareas) se queda hasta borrarlo; la sesión guardada en el llavero también.
+    pub fn iure_forget(&mut self, host: &str) -> Result<(), Text> {
+        let Some(acc) = self.iure_registered(host) else { return Ok(()) };
+        let primary = self.iure_instance().as_deref() == Some(host);
+        match &mut self.iure.setup {
+            Some(IureSetup::System) => iurefficient_connect::registry::remove(&acc).map_err(|e| {
+                Text::new(
+                    format!("The instance could not be removed ({e})."),
+                    format!("No se pudo quitar la instancia ({e})."),
+                )
+            })?,
+            Some(IureSetup::Several { accounts, .. }) => accounts.retain(|a| a.host() != host),
+            _ => {
+                return Err(Text::new(
+                    "Sign out from Iurefficient instead.",
+                    "Mejor cierra la sesión de Iurefficient.",
+                ));
+            }
+        }
+        if primary {
+            self.iure.who = None;
+            self.iure_connect();
+        } else {
+            self.iure.extras.retain(|e| e.host != host);
+            self.iure_merge_feed();
+        }
+        self.data_gen = self.data_gen.wrapping_add(1);
+        Ok(())
+    }
+
+    /// F9.6: alias de la instancia (vacío = el host). También renombra su calendario y su lista.
+    pub fn iure_set_alias(&mut self, host: &str, alias: &str) -> Result<(), Text> {
+        let alias: String = alias.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+        if matches!(self.iure.setup, Some(IureSetup::System)) {
+            let Some(acc) = self.iure_registered(host) else {
+                return Err(Text::new(
+                    format!("{host} is not among your Iurefficient instances."),
+                    format!("{host} no está entre tus instancias de Iurefficient."),
+                ));
+            };
+            let color = iurefficient_connect::registry::load().get(&acc).and_then(|e| e.color.clone());
+            iurefficient_connect::registry::set_label(&acc, &alias, color.as_deref()).map_err(|e| {
+                Text::new(format!("The name could not be saved ({e})."), format!("No se pudo guardar el nombre ({e})."))
+            })?;
+        }
+        self.iure_rename_sources(host, &alias);
+        Ok(())
+    }
+
+    /// Nombre de calendario y lista de tareas de `host`: «Iurefficient · alias» (o el host).
+    fn iure_rename_sources(&mut self, host: &str, alias: &str) {
+        let name = format!("Iurefficient · {}", if alias.is_empty() { host } else { alias });
+        if let Ok(cals) = self.store.calendars() {
+            for mut c in cals.into_iter().filter(|c| c.remote_path == iure::calendar_path(host) && c.name != name) {
+                c.name.clone_from(&name);
+                let _ = self.store.put_calendar(&c);
+            }
+        }
+        if let Ok(lists) = self.store.task_lists() {
+            for mut l in lists.into_iter().filter(|l| l.remote_path == iure::tasks_path(host) && l.name != name) {
+                l.name.clone_from(&name);
+                let _ = self.store.put_task_list(&l);
+            }
+        }
+        self.iure_refresh_calendars();
+    }
+
     /// F9.5: las instancias conectadas (la principal primero) y su estado.
     pub fn iure_instances(&self) -> Vec<(String, IureStatus)> {
         let mut v = Vec::new();
@@ -721,7 +926,7 @@ impl Session {
     fn iure_vault(&self) -> Option<Arc<dyn SharedVault>> {
         match &self.iure.setup {
             Some(IureSetup::System) => Some(Arc::new(KeyringVault)),
-            Some(IureSetup::With { vault, .. }) => Some(Arc::clone(vault)),
+            Some(IureSetup::With { vault, .. } | IureSetup::Several { vault, .. }) => Some(Arc::clone(vault)),
             _ => None,
         }
     }
@@ -2015,15 +2220,15 @@ impl Session {
             }
             Msg::Login(LoginMsg::NeedsTotp { session, token }) => {
                 self.iure.pending_totp = Some((session, token));
-                self.iure.login = LoginState { busy: false, needs_totp: true, error: None };
+                self.iure.login = LoginState { busy: false, needs_totp: true, error: None, done: false };
             }
             Msg::Login(LoginMsg::Failed(t)) => {
                 let needs_totp = self.iure.pending_totp.is_some();
-                self.iure.login = LoginState { busy: false, needs_totp, error: Some(t) };
+                self.iure.login = LoginState { busy: false, needs_totp, error: Some(t), done: false };
             }
             Msg::Login(LoginMsg::Done { session, name, email }) => {
                 self.iure.pending_totp = None;
-                self.iure.login = LoginState::default();
+                self.iure.login = LoginState { done: true, ..Default::default() };
                 // Se recuerda la sesión (nunca la contraseña) para las demás apps de la suite.
                 let acc = session.account().clone();
                 if let Some(v) = self.iure_vault()
@@ -2035,10 +2240,24 @@ impl Session {
                         format!("Sesión iniciada, pero no se pudo recordar ({e})."),
                     )));
                 }
-                if matches!(self.iure.setup, Some(IureSetup::System)) {
-                    let _ = iurefficient_connect::account::set_active(&acc, APP);
-                }
                 let _ = shared_entry_user(&acc);
+                // F9.6: con la principal ya conectada a otra instancia, esta se agrega aparte.
+                let host = acc.host();
+                let other = self.iure.status.is_ready() && self.iure_instance().is_some_and(|h| h != host);
+                if other {
+                    self.iure_add_other(acc, session, email, name);
+                    return;
+                }
+                match &mut self.iure.setup {
+                    Some(IureSetup::System) => {
+                        let _ = iurefficient_connect::account::set_active(&acc, APP);
+                    }
+                    Some(IureSetup::Several { accounts, .. }) => {
+                        accounts.retain(|a| a.host() != host);
+                        accounts.insert(0, acc);
+                    }
+                    _ => {}
+                }
                 self.iure.generation = self.iure.generation.wrapping_add(1);
                 self.iure_set_ready(session, email, name);
                 self.notices.push(Notice::success("Connected to Iurefficient", "Conectado a Iurefficient"));
@@ -2218,7 +2437,16 @@ impl Session {
 
     /// Nombre de la fuente de `host`: «Iurefficient» si es la única; con varias, con su instancia.
     fn iure_source_name(&self, host: &str, others: bool) -> String {
-        if others { format!("Iurefficient · {host}") } else { "Iurefficient".into() }
+        // F9.6: con alias en el registro, ese nombre (aunque sea la única).
+        let alias = matches!(self.iure.setup, Some(IureSetup::System))
+            .then(|| iurefficient_connect::registry::load().find(host).map(|e| e.alias.trim().to_string()))
+            .flatten()
+            .filter(|a| !a.is_empty());
+        match alias {
+            Some(a) => format!("Iurefficient · {a}"),
+            None if others => format!("Iurefficient · {host}"),
+            None => "Iurefficient".into(),
+        }
     }
 
     /// Calendario «Iurefficient» de `host` en el almacén (lo crea si falta).
@@ -2625,6 +2853,64 @@ mod tests {
     fn remote(host: &str) -> Arc<Remote> {
         let acc = Account::new(host, "ana@despacho.mx").unwrap_or_else(|e| panic!("{e}"));
         Arc::new(Remote::new(acc, "IureDesk/prueba").unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    struct NoVault;
+
+    impl SharedVault for NoVault {
+        fn read(&self, _: &Account) -> Result<Option<String>, iuredesk_accounts::Error> {
+            Ok(None)
+        }
+        fn write(&self, _: &Account, _: &str) -> Result<(), iuredesk_accounts::Error> {
+            Ok(())
+        }
+    }
+
+    /// F9.6: iniciar sesión en otra instancia con la principal conectada la agrega aparte; se
+    /// renombra (su calendario también), se quita, y la paleta cambia la principal.
+    #[test]
+    fn instances_are_added_renamed_removed_and_switched() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let now = chrono::Utc::now();
+        let mut s = test_session(dir.path(), now);
+        let (a, b, c) = ("2.ds.iurefficient.com", "5.ds.iurefficient.com", "7.ds.iurefficient.com");
+        let acc = |h: &str| Account::new(h, "ana@despacho.mx").unwrap_or_else(|e| panic!("{e}"));
+        s.iure.setup = Some(IureSetup::Several { accounts: vec![acc(a), acc(b)], vault: Arc::new(NoVault) });
+        s.iure.status = ready(a);
+        s.iure.who = Some((a.into(), "ana@despacho.mx".into(), None));
+
+        s.iure_handle(Msg::Login(LoginMsg::Done { session: remote(c), name: None, email: "ana@despacho.mx".into() }));
+        assert!(s.iure_login_state().done, "la UI cierra el formulario");
+        assert_eq!(s.iure_instance().as_deref(), Some(a), "la principal no cambia");
+        let list = s.iure_instance_list();
+        assert_eq!(list.iter().map(|i| (i.host.as_str(), i.primary)).collect::<Vec<_>>(), [(a, true), (c, false)]);
+        assert!(list.iter().all(|i| i.email == "ana@despacho.mx"));
+        assert!(matches!(&s.iure.setup, Some(IureSetup::Several { accounts, .. }) if accounts.len() == 3));
+
+        // Alias: el calendario de c pasa a «Iurefficient · Cliente 7».
+        s.iure_handle(Msg::ExtraAgenda { host: c.into(), result: Ok(iure::sample::agenda(now)), user: None });
+        s.iure_set_alias(c, "  Cliente 7\n").unwrap_or_else(|e| panic!("{}", e.get()));
+        let cal = s.store.calendars().unwrap_or_default().into_iter().find(|x| x.remote_path == iure::calendar_path(c));
+        assert_eq!(cal.map(|x| x.name).as_deref(), Some("Iurefficient · Cliente 7"));
+
+        // Quitar c: deja de seguirse.
+        s.iure_forget(c).unwrap_or_else(|e| panic!("{}", e.get()));
+        assert_eq!(s.iure_instance_list().len(), 1);
+        assert!(matches!(&s.iure.setup, Some(IureSetup::Several { accounts, .. }) if accounts.len() == 2));
+
+        // La paleta: sin instancia la UI las lista; con una que no existe, un aviso de error.
+        assert!(matches!(s.run("iure.switch_instance"), Ok(Outcome::Assist(ref id)) if id == "iure.switch_instance"));
+        assert!(matches!(
+            s.run("iure.switch_instance:otra.example.org"),
+            Ok(Outcome::Notice(ref n)) if n.kind == super::super::NoticeKind::Error
+        ));
+        // Hacer principal a b: queda primera y se vuelve a conectar.
+        s.iure_make_primary(b).unwrap_or_else(|e| panic!("{}", e.get()));
+        assert!(
+            matches!(&s.iure.setup, Some(IureSetup::Several { accounts, .. }) if accounts.first().map(Account::host).as_deref() == Some(b))
+        );
+        assert!(matches!(s.iure.status, IureStatus::Connecting));
+        assert!(s.iure.extras.iter().any(|e| e.host == a), "la anterior sigue, como otra");
     }
 
     /// F9.5: otra instancia conectada copia su agenda a su propio calendario y lista (ids con su

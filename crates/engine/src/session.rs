@@ -43,7 +43,8 @@ pub use contacts::{contact_display_name, contact_is_empty};
 pub use history::{ContactHistory, HISTORY_MESSAGES, HistoryMessage};
 pub use invites::{InviteDelivery, InviteSummary};
 pub use iure::{
-    CommitmentsState, IURE_CALENDAR_PATH, IURE_TASKS_PATH, IurePanel, IureSetup, LeadSuggestions, LoginState,
+    CommitmentsState, IURE_CALENDAR_PATH, IURE_TASKS_PATH, IureInstance, IurePanel, IureSetup, LeadSuggestions,
+    LoginState,
 };
 pub use iuredesk_pim_sync::CalendarCaps;
 pub use live::{AccountSync, SyncStatus};
@@ -1505,6 +1506,14 @@ impl Session {
             "notes.toggle_edit" => Ok(Outcome::Assist("notes.toggle_edit".into())),
             "tasks.edit" => Ok(Outcome::Assist("tasks.edit".into())),
             "tasks.open_iure" | "tasks.open_project" => Ok(Outcome::Assist(base.to_string())),
+            // F9.6: sin instancia elegida, la UI las lista en la paleta.
+            "iure.switch_instance" => match arg.map(str::trim).filter(|a| !a.is_empty()) {
+                None => Ok(Outcome::Assist(base.to_string())),
+                Some(host) => Ok(Outcome::Notice(match self.iure_make_primary(host) {
+                    Ok(()) => Notice::success(format!("Switching to {host}…"), format!("Cambiando a {host}…")),
+                    Err(t) => Notice::error(t),
+                })),
+            },
             b if b.starts_with("tasks.view.") => {
                 if let Some(v) = b.strip_prefix("tasks.view.").and_then(crate::tasks_view::TaskView::from_key) {
                     self.set_task_view(v);

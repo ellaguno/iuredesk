@@ -1239,6 +1239,7 @@ impl DeskApp {
             Outcome::EditEvent(d) => crate::event_editor::open(self, *d),
             Outcome::Assist(id) if id == "app.check_updates" => crate::update_ui::check_now(self),
             Outcome::Assist(id) if id == "mail.label" => self.open_label_palette(),
+            Outcome::Assist(id) if id == "iure.switch_instance" => self.open_instance_palette(),
             Outcome::Assist(id) if id == "help.guide" => {
                 if !crate::open_url(&iuredesk_engine::update::guide_url(lang::lang() == lang::Lang::Es)) {
                     self.notice(Notice::error(iuredesk_engine::Text::new(
@@ -1630,6 +1631,35 @@ impl DeskApp {
         self.palette_items = items;
         self.palette_mode = PaletteMode::MoveTo;
         self.palette.placeholder = Some(pick("Move to folder…", "Mover a la carpeta…").to_string());
+        self.palette.open();
+    }
+
+    /// F9.6: la paleta con las instancias de Iurefficient (elegir una la hace la principal).
+    fn open_instance_palette(&mut self) {
+        let list = self.session.iure_instance_list();
+        if list.is_empty() {
+            self.notice(iuredesk_engine::Notice::info(
+                "Sign in to Iurefficient first (Settings → Iurefficient).",
+                "Primero inicia sesión en Iurefficient (Ajustes → Iurefficient).",
+            ));
+            return;
+        }
+        self.palette_items = list
+            .iter()
+            .map(|i| {
+                let hint = if i.primary {
+                    format!("✓ {}", pick("main", "principal"))
+                } else {
+                    i.status.label().get().to_string()
+                };
+                PaletteItem::new(format!("iure.switch_instance:{}", i.host), i.label().to_string())
+                    .hint(hint)
+                    .keywords(format!("{} {}", i.host, i.email))
+                    .icon(iurefficient_ui::Icon::Network)
+            })
+            .collect();
+        self.palette_mode = PaletteMode::MoveTo;
+        self.palette.placeholder = Some(pick("Switch to instance…", "Cambiar a la instancia…").to_string());
         self.palette.open();
     }
 

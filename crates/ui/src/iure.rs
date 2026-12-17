@@ -85,6 +85,12 @@ pub struct IureUi {
     pub dialog: Option<Dialog>,
     pub bell_open: bool,
     login_open: bool,
+    /// F9.6: el formulario agrega otra instancia (la principal sigue conectada).
+    adding: bool,
+    /// F9.6: alias que se está escribiendo (host, texto).
+    alias_edit: Option<(String, String)>,
+    /// F9.6: instancia por quitar, a la espera del segundo clic.
+    forget: Option<String>,
     domain: String,
     email: String,
     password: String,
@@ -1052,6 +1058,107 @@ pub fn today_items(app: &mut DeskApp, ui: &mut Ui) {
     }
 }
 
+/// F9.6: las instancias de Iurefficient (solo con más de una o alguna registrada sin conectar):
+/// estado, cuál es la principal, alias y quitar.
+fn instances(app: &mut DeskApp, ui: &mut Ui) {
+    let list = app.session.iure_instance_list();
+    if list.len() < 2 {
+        return;
+    }
+    let c = theme::colors(ui);
+    ui.label(RichText::new(pick("Instances", "Instancias")).color(c.text_muted));
+    let mut act: Option<(u8, String)> = None;
+    for i in &list {
+        egui::Frame::new()
+            .fill(c.surface_alt)
+            .stroke(Stroke::new(1.0, c.separator))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let editing = app.iure.alias_edit.as_ref().is_some_and(|(h, _)| *h == i.host);
+                    if editing {
+                        if let Some((_, text)) = app.iure.alias_edit.as_mut() {
+                            let r = ui.add(
+                                egui::TextEdit::singleline(text)
+                                    .desired_width(160.0)
+                                    .hint_text(pick("Short name", "Nombre corto")),
+                            );
+                            iurefficient_ui::a11y::label(&r, pick("Instance name", "Nombre de la instancia"));
+                            r.request_focus();
+                            if r.lost_focus() {
+                                act = Some((
+                                    if ui.input(|k| k.key_pressed(egui::Key::Escape)) { 4 } else { 3 },
+                                    i.host.clone(),
+                                ));
+                            }
+                        }
+                    } else {
+                        ui.label(RichText::new(i.label()).strong().color(c.text));
+                    }
+                    let who =
+                        if i.alias.trim().is_empty() { i.email.clone() } else { format!("{} · {}", i.host, i.email) };
+                    ui.label(small(ui, &who));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let sure = app.iure.forget.as_deref() == Some(i.host.as_str());
+                        let forget = if sure {
+                            pick("Remove? Click again", "¿Quitar? Otro clic")
+                        } else {
+                            pick("Remove", "Quitar")
+                        };
+                        if ui.small_button(forget).clicked() {
+                            act = Some((if sure { 1 } else { 5 }, i.host.clone()));
+                        }
+                        if !editing && ui.small_button(pick("Rename", "Renombrar")).clicked() {
+                            app.iure.alias_edit = Some((i.host.clone(), i.alias.clone()));
+                        }
+                        if i.primary {
+                            ui.label(RichText::new(format!("✓ {}", pick("Main", "Principal"))).color(c.accent));
+                        } else if ui.small_button(pick("Make main", "Hacer principal")).clicked() {
+                            act = Some((2, i.host.clone()));
+                        }
+                        let (txt, col) = if i.status.is_ready() {
+                            (pick("Connected", "Conectada").to_string(), c.success)
+                        } else {
+                            (i.status.label().get().to_string(), c.text_muted)
+                        };
+                        ui.label(RichText::new(txt).color(col).small());
+                    });
+                });
+            });
+        ui.add_space(3.0);
+    }
+    ui.label(small(ui, pick(
+        "The main instance is the one the side panel, linking and creating use; the others bring their agenda, tasks and notifications. The list is shared with the other Iurefficient apps.",
+        "La principal es la que usan el panel, vincular y crear; las demás traen su agenda, tareas y avisos. La lista se comparte con las demás apps de Iurefficient.",
+    )));
+    ui.add_space(6.0);
+    let Some((what, host)) = act else { return };
+    let r = match what {
+        1 => {
+            app.iure.forget = None;
+            app.session.iure_forget(&host)
+        }
+        2 => app.session.iure_make_primary(&host),
+        3 => {
+            let text = app.iure.alias_edit.take().map(|(_, t)| t).unwrap_or_default();
+            app.session.iure_set_alias(&host, &text)
+        }
+        4 => {
+            app.iure.alias_edit = None;
+            Ok(())
+        }
+        _ => {
+            app.iure.forget = Some(host);
+            Ok(())
+        }
+    };
+    if let Err(t) = r {
+        app.notice(iuredesk_engine::Notice::error(t));
+    }
+}
+
 /// Sección «Iurefficient» de Ajustes.
 pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
     let c = theme::colors(ui);
@@ -1085,6 +1192,7 @@ pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
         app.session.iure_retry();
     }
     ui.add_space(4.0);
+    instances(app, ui);
     if show_login && !app.iure.login_open && ui.button(pick("Sign in…", "Iniciar sesión…")).clicked() {
         app.iure.login_open = true;
         let (d, e) = app.session.iure_login_hint();
@@ -1092,7 +1200,21 @@ pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
         app.iure.email = e;
         app.session.iure_login_reset();
     }
-    if app.iure.login_open && !matches!(st, IureStatus::Ready { .. }) {
+    let ready = matches!(st, IureStatus::Ready { .. });
+    if ready && !app.iure.login_open && ui.button(pick("Add another instance…", "Agregar otra instancia…")).clicked()
+    {
+        app.iure.login_open = true;
+        app.iure.adding = true;
+        app.iure.domain.clear();
+        app.iure.email = app.session.iure_login_hint().1;
+        app.session.iure_login_reset();
+    }
+    if app.iure.login_open && app.session.iure_login_state().done {
+        app.iure.login_open = false;
+        app.iure.adding = false;
+        app.session.iure_login_reset();
+    }
+    if app.iure.login_open && (!ready || app.iure.adding) {
         let ls = app.session.iure_login_state().clone();
         egui::Frame::new()
             .fill(c.surface_alt)
@@ -1129,6 +1251,7 @@ pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
                         }
                         if ui.button(pick("Cancel", "Cancelar")).clicked() {
                             app.iure.login_open = false;
+                            app.iure.adding = false;
                             app.iure.password.clear();
                             app.session.iure_login_reset();
                         }
@@ -1142,8 +1265,10 @@ pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
                 }
             });
     }
-    if matches!(st, IureStatus::Ready { .. }) {
-        app.iure.login_open = false;
+    if ready {
+        if !app.iure.adding {
+            app.iure.login_open = false;
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new(pick("Check notifications every", "Consultar avisos cada")).color(c.text));
             let mut mins = app.session.prefs.iure_poll_secs / 60;

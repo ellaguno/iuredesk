@@ -456,6 +456,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         Group::Mail,
         "account cuenta ocultar mostrar filtro ojo visible",
     ),
+    // F9.6: con varias instancias de Iurefficient, cuál es la principal (la paleta las lista).
+    c(
+        "iure.switch_instance",
+        "Switch Iurefficient instance…",
+        "Cambiar instancia de Iurefficient…",
+        "network",
+        Group::View,
+        "iurefficient instance instancia cambiar switch servidor despacho",
+    ),
     c(
         "view.context_panel",
         "Show / hide the context panel",
