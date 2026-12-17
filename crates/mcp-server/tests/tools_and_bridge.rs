@@ -324,3 +324,51 @@ fn comandos_por_el_puente() {
     assert!(matches!(client.command("undo"), Err(iuredesk_mcp::bridge::BridgeCallError::Tool(_))));
     drop(bridge);
 }
+
+/// F9.7: `agenda` y `mis_tareas` dicen de qué instancia de Iurefficient viene cada cosa y
+/// filtran por `instance`.
+#[test]
+fn agenda_y_tareas_por_instancia() {
+    use iuredesk_store::iure_paths::{calendar_path, tasks_path};
+    let dir = tempfile::tempdir().unwrap();
+    let store = sample(dir.path());
+    let c = ctx();
+    let host = "2.ds.iurefficient.com";
+    let semana = json!({"desde": "2026-10-26", "hasta": "2026-11-02"});
+    let todas = data(dispatch(&store, "agenda", &semana, &c));
+    let total = todas["count"].as_u64().unwrap();
+    assert!(todas["events"].as_array().unwrap().iter().all(|e| e["instance"].is_null()));
+    // Un calendario y una lista pasan a ser de la instancia.
+    let first = todas["events"][0]["calendar"].as_str().unwrap().to_string();
+    let mut cal = store.calendars().unwrap().into_iter().find(|x| x.name == first).unwrap();
+    cal.remote_path = calendar_path(host);
+    store.put_calendar(&cal).unwrap();
+    let mut list = store.task_lists().unwrap().remove(0);
+    list.remote_path = tasks_path(host);
+    store.put_task_list(&list).unwrap();
+
+    let solo = data(dispatch(
+        &store,
+        "agenda",
+        &json!({"desde": "2026-10-26", "hasta": "2026-11-02", "instance": "https://2.DS.iurefficient.com/"}),
+        &c,
+    ));
+    let n = solo["count"].as_u64().unwrap();
+    assert!(n > 0 && n <= total, "{solo}");
+    assert!(
+        solo["events"].as_array().unwrap().iter().all(|e| e["instance"] == host && e["calendar"] == first.as_str())
+    );
+    let otra = data(dispatch(
+        &store,
+        "agenda",
+        &json!({"desde": "2026-10-26", "hasta": "2026-11-02", "instance": "5.ds.iurefficient.com"}),
+        &c,
+    ));
+    assert_eq!(otra["count"], json!(0));
+
+    let t = data(dispatch(&store, "mis_tareas", &json!({"incluir_terminadas": true, "instance": host}), &c));
+    let tasks = t["tasks"].as_array().unwrap();
+    assert!(!tasks.is_empty() && tasks.iter().all(|x| x["instance"] == host && x["list"] == list.name.as_str()), "{t}");
+    let all = data(dispatch(&store, "mis_tareas", &json!({"incluir_terminadas": true}), &c));
+    assert!(all["total"].as_u64().unwrap() >= t["total"].as_u64().unwrap());
+}

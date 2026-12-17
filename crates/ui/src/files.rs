@@ -250,7 +250,38 @@ pub fn show(app: &mut DeskApp, ui: &mut Ui) {
                 .color(c.text_muted),
             );
         }
+        // F9.7: con unidades de varias instancias de Iurefficient, agrupadas por instancia (la
+        // principal primero; el nombre, el alias que se le dio).
+        let mut hosts: Vec<String> = Vec::new();
         for m in &all {
+            let h = iuredesk_engine::iuredesk_integrations::mount_instance(m);
+            if !hosts.contains(&h) {
+                hosts.push(h);
+            }
+        }
+        let known = app.session.iure_instance_list();
+        hosts.sort_by_key(|h| known.iter().position(|i| i.host == *h).unwrap_or(usize::MAX));
+        let grouped = hosts.len() > 1;
+        let ordered: Vec<(String, &DavMount)> = hosts
+            .iter()
+            .flat_map(|h| {
+                all.iter()
+                    .filter(move |m| iuredesk_engine::iuredesk_integrations::mount_instance(m) == *h)
+                    .map(move |m| (h.clone(), m))
+            })
+            .collect();
+        let mut last: Option<&str> = None;
+        for (h, m) in &ordered {
+            if grouped && last != Some(h.as_str()) {
+                last = Some(h.as_str());
+                let title = known
+                    .iter()
+                    .find(|i| i.host == *h)
+                    .map(|i| i.label().to_string())
+                    .unwrap_or_else(|| if h.is_empty() { pick("Other", "Otras").to_string() } else { h.clone() });
+                ui.add_space(4.0);
+                ui.label(RichText::new(title).small().strong().color(c.text_muted)).on_hover_text(h.as_str());
+            }
             let on = Some(&m.id) == app.files.mount.as_ref();
             let state = match (m.mounted, m.writable) {
                 (false, _) => pick("not mounted", "sin montar"),
