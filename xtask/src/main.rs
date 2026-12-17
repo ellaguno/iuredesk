@@ -270,6 +270,7 @@ const LAYERS: &[(&str, u8)] = &[
     ("iuredesk-html-view", 5),
     ("iuredesk-ui", 6),
     ("iuredesk", 7),
+    ("iuredesk-cli", 7),
     ("xtask", 7),
 ];
 const UI_CRATES: &[&str] = &["egui", "eframe", "winit", "rfd", "egui-winit", "egui-wgpu"];

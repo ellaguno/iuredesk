@@ -30,6 +30,7 @@ members = [
     "crates/html-view",
     "crates/ui",
     "apps/iuredesk",
+    "apps/iuredesk-cli",
     "xtask",
 ]
 

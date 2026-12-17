@@ -37,6 +37,8 @@ iuredesk-desktop = { workspace = true }
 # R1.4: Apple Events de abrir enlace/archivo en macOS (no-op en los demás sistemas).
 iuredesk-macos-events = { workspace = true }
 png = { workspace = true }
+# P.12: respuestas del puente a `iuredesk-cli`.
+serde_json = { workspace = true }
 pollster = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -52,4 +54,3 @@ winresource = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-serde_json = { workspace = true }

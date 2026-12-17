@@ -700,6 +700,24 @@ impl DeskApp {
         &self.mail.search
     }
 
+    /// P.12: un comando por id que llega de fuera (la CLI por el puente). Nunca abre diálogos: lo
+    /// que pide una ventana o una confirmación vuelve contado; un aviso o un cambio de tema se
+    /// aplica aquí también, para que se vea en la ventana.
+    pub fn run_external(&mut self, ctx: &Context, id: &str) -> iuredesk_engine::command_report::CommandReport {
+        use iuredesk_engine::command_report::{CommandReport, applies_without_window, report};
+        match self.session.run(id) {
+            Ok(out) => {
+                let r = report(&out);
+                if applies_without_window(&out) {
+                    self.outcome(ctx, out);
+                }
+                ctx.request_repaint();
+                r
+            }
+            Err(e) => CommandReport::error(e.text()),
+        }
+    }
+
     /// P.11: ¿está abierta la revisión de duplicados? (pruebas)
     pub fn duplicates_open(&self) -> bool {
         crate::dedup_ui::is_open(self)

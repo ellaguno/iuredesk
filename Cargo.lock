@@ -4228,6 +4228,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iuredesk-cli"
+version = "0.1.0-beta.23"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "dirs",
+ "iuredesk-accounts",
+ "iuredesk-engine",
+ "iuredesk-mcp",
+ "iuredesk-store",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "iuredesk-compose"
 version = "0.1.0-beta.23"
 dependencies = [

@@ -89,7 +89,15 @@ fn data_dir() -> PathBuf {
 struct Wake {
     incoming: iuredesk_ui::Incoming,
     ctx: Arc<OnceLock<egui::Context>>,
+    /// P.12: comandos de `iuredesk-cli` por el puente, con quién espera la respuesta.
+    commands: Arc<std::sync::Mutex<Vec<(String, Reply)>>>,
 }
+
+/// Respuesta a un comando de la CLI.
+type Reply = std::sync::mpsc::SyncSender<iuredesk_engine::command_report::CommandReport>;
+
+/// Lo que espera el puente a que la ventana conteste un comando.
+const COMMAND_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 impl Wake {
     fn push(&self, args: Vec<String>) {
@@ -102,6 +110,39 @@ impl Wake {
         if let Some(ctx) = self.ctx.get() {
             ctx.request_repaint();
         }
+    }
+}
+
+impl Wake {
+    /// P.12: pasa un comando a la ventana y espera su respuesta (con tope: si la ventana está
+    /// ocupada o minimizada sin repintar, la CLI recibe un error claro y no se cuelga).
+    fn command(&self, id: String) -> serde_json::Value {
+        use iuredesk_engine::command_report::{CommandReport, ReportStatus};
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let queued = match self.commands.lock() {
+            Ok(mut q) if q.len() < 16 => {
+                q.push((id, tx));
+                true
+            }
+            _ => false,
+        };
+        if let Some(ctx) = self.ctx.get() {
+            ctx.request_repaint();
+        }
+        let r = if queued { rx.recv_timeout(COMMAND_WAIT).ok() } else { None };
+        let r = r.unwrap_or_else(|| {
+            CommandReport::error(iuredesk_engine::Text::new(
+                "The IureDesk window did not answer; try again.",
+                "La ventana de IureDesk no contestó; inténtalo de nuevo.",
+            ))
+        });
+        let mut v = serde_json::json!({"status": r.status.as_str(), "text": r.text.get()});
+        if r.status == ReportStatus::Confirm
+            && let Some(c) = r.confirm
+        {
+            v["confirm"] = serde_json::Value::String(c);
+        }
+        v
     }
 }
 
@@ -448,12 +489,15 @@ fn bridge(
 ) -> Option<iuredesk_mcp::BridgeHandle> {
     let flag = Arc::clone(changed);
     let w = wake.clone();
+    let w2 = wake.clone();
     iuredesk_mcp::start_bridge(
         Arc::clone(store),
         iuredesk_mcp::BridgeOptions {
             on_change: Some(Arc::new(move |_tool: &str| flag.store(true, Ordering::Release))),
             // R1.2: otra instancia nos pasa sus archivos y enlaces.
             on_open: Some(Arc::new(move |args: Vec<String>| w.push(args))),
+            // P.12: `iuredesk-cli comando …` con la ventana abierta.
+            on_command: Some(Arc::new(move |id: String| w2.command(id))),
             ..Default::default()
         },
     )
@@ -621,6 +665,12 @@ impl eframe::App for App {
             self.wake.push(from_os);
         }
         let ctx = ui.ctx().clone();
+        // P.12: comandos de la CLI (la respuesta vuelve al hilo del puente que espera).
+        let cmds: Vec<(String, Reply)> =
+            self.wake.commands.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        for (id, tx) in cmds {
+            let _ = tx.send(self.app.run_external(&ctx, &id));
+        }
         self.tray(&ctx);
         self.close_to_tray(&ctx);
         self.app.ui(ui);

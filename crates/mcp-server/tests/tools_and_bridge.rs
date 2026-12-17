@@ -263,3 +263,38 @@ fn segunda_instancia_reenvia_argumentos() {
     // App cerrada: no contesta (el segundo proceso arranca normalmente).
     assert!(BridgeClient::discover(&store_dir, Some(rt.path())).is_none());
 }
+
+/// P.12: la CLI ejecuta comandos por id en la app abierta; sin `on_command` la app lo rechaza.
+#[test]
+fn comandos_por_el_puente() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("store");
+    let store = Arc::new(Store::open(&store_dir).unwrap());
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let sink = seen.clone();
+    let opts = BridgeOptions {
+        runtime_dir: Some(rt.path().to_path_buf()),
+        on_command: Some(Arc::new(move |id: String| {
+            sink.lock().unwrap().push(id.clone());
+            json!({"status": "ok", "text": format!("hecho: {id}")})
+        })),
+        ..Default::default()
+    };
+    let bridge = start_bridge(store.clone(), opts).unwrap();
+    let client = BridgeClient::discover(&store_dir, Some(rt.path())).unwrap();
+    let v = client.command("contacts.merge_duplicates:yes").unwrap();
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["text"], "hecho: contacts.merge_duplicates:yes");
+    // Hostil: vacío o enorme no llega a la app.
+    assert!(client.command("").is_err());
+    assert!(client.command(&"x".repeat(10_000)).is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    drop(bridge);
+    let bridge =
+        start_bridge(store, BridgeOptions { runtime_dir: Some(rt.path().to_path_buf()), ..Default::default() })
+            .unwrap();
+    let client = BridgeClient::discover(&store_dir, Some(rt.path())).unwrap();
+    assert!(matches!(client.command("undo"), Err(iuredesk_mcp::bridge::BridgeCallError::Tool(_))));
+    drop(bridge);
+}

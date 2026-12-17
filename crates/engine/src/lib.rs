@@ -17,6 +17,7 @@ pub mod background;
 pub mod body;
 pub mod calendar;
 pub mod command;
+pub mod command_report;
 pub mod compose;
 pub mod contacts_dedup;
 pub mod context;

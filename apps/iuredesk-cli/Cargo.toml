@@ -1,0 +1,29 @@
+[package]
+name = "iuredesk-cli"
+description = "IureDesk desde la terminal: buscar y leer correo, agenda, contactos, tareas, notas, borradores y cualquier comando por id"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "iuredesk-cli"
+path = "src/main.rs"
+
+[dependencies]
+iuredesk-engine = { workspace = true }
+iuredesk-store = { workspace = true, features = ["sample"] }
+iuredesk-accounts = { workspace = true }
+# Las herramientas de consulta y el puente con la app abierta (redb es de un solo proceso).
+iuredesk-mcp = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+dirs = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

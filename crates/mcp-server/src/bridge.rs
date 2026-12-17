@@ -20,6 +20,11 @@
 //! la ventana abierta y termine: `{"v":1,"token":…,"open":["…", …]}` → `{"ok":true,"kind":"text",
 //! "value":"open"}`. La app recibe la lista por [`BridgeOptions::on_open`] (lista vacía = solo
 //! traer la ventana al frente).
+//!
+//! **Comandos (P.12):** `iuredesk-cli` ejecuta comandos por id en la app abierta:
+//! `{"v":1,"token":…,"command":"contacts.merge_duplicates:yes"}` → `{"ok":true,"kind":"command",
+//! "value":{"status":"ok"|"error"|"confirm"|"window","text":…}}`. Los atiende
+//! [`BridgeOptions::on_command`] (el hilo de la interfaz, que contesta).
 
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(not(unix))]
@@ -70,6 +75,13 @@ pub type ChangeHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// que solo encole y despierte a la interfaz.
 pub type OpenHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
+/// Quién ejecuta un comando por id (P.12) y devuelve `{"status":…,"text":…}`. Corre en el hilo
+/// del puente: que lo pase a la interfaz y espere su respuesta con un tope.
+pub type CommandHook = Arc<dyn Fn(String) -> Value + Send + Sync>;
+
+/// Largo máximo de un id de comando con su argumento.
+const MAX_COMMAND_LEN: usize = 4 * 1024;
+
 /// Opciones del puente.
 #[derive(Clone, Default)]
 pub struct BridgeOptions {
@@ -80,6 +92,8 @@ pub struct BridgeOptions {
     pub on_change: Option<ChangeHook>,
     /// Argumentos reenviados por otra instancia (`None` = no se aceptan).
     pub on_open: Option<OpenHook>,
+    /// Comandos por id desde la CLI (`None` = no se aceptan).
+    pub on_command: Option<CommandHook>,
     /// Contexto fijo (pruebas). `None` = [`ToolContext::system`] en cada llamada.
     pub context: Option<ToolContext>,
 }
@@ -424,6 +438,15 @@ fn handle(req: &Value, store: &Store, opts: &BridgeOptions, token: &str) -> Valu
         hook(args);
         return json!({"ok": true, "kind": "text", "value": "open"});
     }
+    if let Some(cmd) = req.get("command") {
+        let Some(hook) = &opts.on_command else {
+            return json!({"ok": false, "kind": "params", "error": "esta ventana no acepta comandos"});
+        };
+        let Some(cmd) = cmd.as_str().filter(|c| !c.is_empty() && c.len() <= MAX_COMMAND_LEN) else {
+            return json!({"ok": false, "kind": "params", "error": "command: se esperaba un id"});
+        };
+        return json!({"ok": true, "kind": "command", "value": hook(cmd.to_string())});
+    }
     let tool = req.get("tool").and_then(Value::as_str).unwrap_or("");
     let args = req.get("args").cloned().unwrap_or_else(|| json!({}));
     let ctx = opts.context.clone().unwrap_or_else(ToolContext::system);
@@ -498,6 +521,21 @@ impl BridgeClient {
                 let error = r.get("error").and_then(Value::as_str).unwrap_or("").to_string();
                 Err(BridgeCallError::Tool(ToolError::Failed(error)))
             }
+        }
+    }
+
+    /// P.12: ejecuta un comando por id en la app abierta; devuelve `{"status":…,"text":…}`.
+    pub fn command(&self, id: &str) -> Result<Value, BridgeCallError> {
+        let un = BridgeCallError::Unreachable;
+        let mut conn = self.endpoint.connect().map_err(|e| un(e.into()))?;
+        let req = json!({"v": BRIDGE_VERSION, "token": self.token, "command": id});
+        write_json_line(&mut conn, &req).map_err(|e| un(e.into()))?;
+        let r = read_json_line(&mut conn, MAX_RESPONSE).map_err(un)?;
+        let error = r.get("error").and_then(Value::as_str).unwrap_or("").to_string();
+        match (r.get("ok").and_then(Value::as_bool), r.get("kind").and_then(Value::as_str)) {
+            (Some(true), Some("command")) => Ok(r.get("value").cloned().unwrap_or(Value::Null)),
+            (Some(false), Some("params")) => Err(BridgeCallError::Tool(ToolError::Params(error))),
+            _ => Err(un(BridgeError::Protocol(format!("respuesta inesperada: {error}")))),
         }
     }
 
