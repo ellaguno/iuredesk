@@ -113,6 +113,26 @@ pub fn path_instance(path: &str) -> Option<&str> {
     path_host(path, CALENDAR_SUFFIX).or_else(|| path_host(path, TASKS_SUFFIX))
 }
 
+/// F9.5: id remoto de lo copiado de una instancia (cita o tarea): `iure:<host>|<id>`. Antes de
+/// F9.5 era `iure:<id>`, sin instancia; [`parse_remote_id`] lee los dos.
+pub fn remote_id(host: &str, id: &str) -> String {
+    format!("{REMOTE_ID_PREFIX}{host}{REMOTE_ID_SEP}{}", clip(id, 100))
+}
+
+/// `(instancia, id)` de un id remoto de [`remote_id`]; instancia `None` en los de antes de F9.5.
+pub fn parse_remote_id(rid: &str) -> Option<(Option<&str>, &str)> {
+    let rest = rid.strip_prefix(REMOTE_ID_PREFIX)?;
+    let (host, id) = match rest.split_once(REMOTE_ID_SEP) {
+        Some((h, id)) => (Some(h).filter(|h| !h.is_empty()), id),
+        None => (None, rest),
+    };
+    let id = id.trim();
+    (!id.is_empty()).then_some((host, id))
+}
+
+const REMOTE_ID_PREFIX: &str = "iure:";
+const REMOTE_ID_SEP: char = '|';
+
 fn path_host<'a>(path: &'a str, suffix: &str) -> Option<&'a str> {
     let host = path.strip_prefix(PATH_PREFIX)?.strip_suffix(suffix)?;
     (!host.is_empty() && !host.contains(char::is_whitespace)).then_some(host)
@@ -978,6 +998,8 @@ pub struct FeedItem {
     pub link: Option<String>,
     pub read: bool,
     pub created_at: Option<String>,
+    /// F9.5: instancia (`host[:puerto]`) del aviso, con varias conectadas. `None` = la principal.
+    pub instance: Option<String>,
 }
 
 /// Avisos y menciones.
@@ -1009,6 +1031,7 @@ pub async fn fetch_feed(sess: &Session) -> Result<Feed, IureError> {
             link: None,
             read: m.is_read,
             created_at: m.created_at.clone(),
+            instance: None,
         })
         .collect();
     items.extend(notes.iter().map(|n| FeedItem {
@@ -1019,6 +1042,7 @@ pub async fn fetch_feed(sess: &Session) -> Result<Feed, IureError> {
         link: n.link.clone().filter(|l| l.starts_with('/') || l.starts_with("https://")),
         read: n.is_read,
         created_at: n.created_at.clone(),
+        instance: None,
     }));
     items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     items.truncate(50);
@@ -1478,6 +1502,7 @@ pub mod sample {
                 link: None,
                 read: false,
                 created_at: Some("2026-10-21T10:05:00Z".into()),
+                instance: None,
             },
             FeedItem {
                 mention: false,
@@ -1487,6 +1512,7 @@ pub mod sample {
                 link: Some("/cases/1452".into()),
                 read: false,
                 created_at: Some("2026-10-21T09:12:00Z".into()),
+                instance: None,
             },
             FeedItem {
                 mention: false,
@@ -1496,6 +1522,7 @@ pub mod sample {
                 link: None,
                 read: true,
                 created_at: Some("2026-10-20T17:40:00Z".into()),
+                instance: None,
             },
         ];
         let unread = items.iter().filter(|i| !i.read).count() as u64;
@@ -1606,6 +1633,23 @@ pub mod sample {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F9.5: el id remoto lleva la instancia; los de antes, sin ella, se siguen leyendo.
+    #[test]
+    fn remote_ids_carry_their_instance() {
+        let r = remote_id("2.ds.iurefficient.com", "t-9");
+        assert_eq!(r, "iure:2.ds.iurefficient.com|t-9");
+        assert_eq!(parse_remote_id(&r), Some((Some("2.ds.iurefficient.com"), "t-9")));
+        assert_eq!(parse_remote_id("iure:t-9"), Some((None, "t-9")));
+        assert_eq!(parse_remote_id("iure:127.0.0.1:8099|x"), Some((Some("127.0.0.1:8099"), "x")));
+        assert_eq!(parse_remote_id("iure:h|  "), None);
+        assert_eq!(parse_remote_id("caldav:/x"), None);
+        assert_eq!(parse_remote_id("iure:|x"), Some((None, "x")));
+        assert!(is_calendar_path(&calendar_path("127.0.0.1:8099")));
+        assert_eq!(path_instance(&tasks_path("127.0.0.1:8099")), Some("127.0.0.1:8099"));
+        assert_eq!(path_instance(LEGACY_TASKS_PATH), None);
+        assert!(is_tasks_path(LEGACY_TASKS_PATH) && !is_tasks_path("iurefficient: x :tasks"));
+    }
 
     fn bp(name: &str, genre: &str, suggested: bool) -> api::BlueprintOption {
         api::BlueprintOption {

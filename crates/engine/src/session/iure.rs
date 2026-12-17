@@ -70,8 +70,6 @@ const ACCOUNT_KEY: &str = "iurefficient:account";
 /// F9.4: instancia que adoptó lo de antes de F9.4 (vínculos, calendario, lista y cuenta). Sin esta
 /// marca, la primera instancia que se conecta lo adopta.
 const LEGACY_OWNER_KEY: &str = "iurefficient:legacy-owner";
-/// Prefijo del id remoto de lo copiado de la instancia.
-const REMOTE_PREFIX: &str = "iure:";
 /// Color del calendario «Iurefficient».
 const IURE_COLOR: u32 = 0x0F766E;
 const APP: &str = "IureDesk";
@@ -85,6 +83,8 @@ pub enum IureSetup {
     With { account: Account, vault: Arc<dyn SharedVault> },
     /// Respuestas de ejemplo sin red (`--sample`, capturas).
     Sample,
+    /// F9.5: varias cuentas y un llavero dados (pruebas): la primera es la principal.
+    Several { accounts: Vec<Account>, vault: Arc<dyn SharedVault> },
 }
 
 impl std::fmt::Debug for IureSetup {
@@ -93,6 +93,9 @@ impl std::fmt::Debug for IureSetup {
             IureSetup::System => f.write_str("System"),
             IureSetup::With { account, .. } => write!(f, "With({})", account.host()),
             IureSetup::Sample => f.write_str("Sample"),
+            IureSetup::Several { accounts, .. } => {
+                write!(f, "Several({})", accounts.iter().map(Account::host).collect::<Vec<_>>().join(", "))
+            }
         }
     }
 }
@@ -211,6 +214,23 @@ enum Msg {
         doc: String,
         result: Result<u64, IureError>,
     },
+    /// F9.5: otra instancia (no la principal) restauró su sesión, o no pudo.
+    ExtraConnected {
+        host: String,
+        status: IurefficientStatus,
+        session: Option<Arc<Remote>>,
+    },
+    /// F9.5: avisos de otra instancia.
+    ExtraFeed {
+        host: String,
+        result: Result<Feed, IureError>,
+    },
+    /// F9.5: agenda y tareas de otra instancia.
+    ExtraAgenda {
+        host: String,
+        result: Result<Agenda, IureError>,
+        user: Option<String>,
+    },
     /// La minuta de una transcripción, redactada por la instancia.
     Minutes {
         note: iuredesk_model::NoteId,
@@ -228,6 +248,66 @@ struct MinutesJob {
     title: String,
     /// Encabezado de la transcripción (grabación, cita, participantes), si lo tiene.
     header: Option<String>,
+}
+
+/// F9.5: otras instancias conectadas a la vez como mucho (además de la principal).
+const MAX_EXTRAS: usize = 8;
+
+/// F9.5: una instancia conectada además de la principal. El panel y las acciones van a la
+/// principal; de estas se copian la agenda y las tareas y se leen los avisos, cada una con su
+/// propia espera tras fallos.
+struct Extra {
+    host: String,
+    status: IureStatus,
+    session: Option<Arc<Remote>>,
+    feed: Feed,
+    feed_next: Option<Instant>,
+    feed_busy: bool,
+    feed_failures: u32,
+    agenda_next: Option<Instant>,
+    agenda_busy: bool,
+    user_id: Option<String>,
+}
+
+impl Extra {
+    fn new(host: String, status: IureStatus, session: Option<Arc<Remote>>) -> Self {
+        let now = session.as_ref().map(|_| Instant::now());
+        Extra {
+            host,
+            status,
+            session,
+            feed: Feed::default(),
+            feed_next: now,
+            feed_busy: false,
+            feed_failures: 0,
+            agenda_next: now,
+            agenda_busy: false,
+            user_id: None,
+        }
+    }
+
+    fn live(&self) -> Option<Arc<Remote>> {
+        self.session.as_ref().filter(|_| self.status.is_ready()).map(Arc::clone)
+    }
+
+    /// Espera tras `failures` fallos seguidos (doble cada vez, con tope).
+    fn backoff(every: Duration, failures: u32) -> Duration {
+        every.saturating_mul(1u32 << failures.min(5)).min(MAX_BACKOFF)
+    }
+
+    /// Un error de esta instancia: sin red o con la sesión vencida deja de consultarse hasta
+    /// volver a conectar (la principal no se entera).
+    fn on_error(&mut self, e: &IureError) {
+        let email = self.status.email().unwrap_or_default().to_string();
+        match e {
+            IureError::Expired => {
+                self.status = IureStatus::Expired { host: self.host.clone(), email };
+                self.session = None;
+            }
+            IureError::Terms => self.status = IureStatus::TermsRequired { host: self.host.clone(), email },
+            IureError::Offline(_) | IureError::Server(_) => {}
+        }
+    }
 }
 
 /// Parte Iurefficient de la sesión.
@@ -267,6 +347,10 @@ pub(crate) struct Iure {
     minutes_busy: HashSet<iuredesk_model::NoteId>,
     /// Compromisos de la minuta que se están revisando (id del documento, estado).
     commitments: Option<(String, CommitmentsState)>,
+    /// F9.5: las otras instancias conectadas.
+    extras: Vec<Extra>,
+    /// F9.5: avisos de todas las instancias juntos (los de la principal primero).
+    merged: Feed,
 }
 
 /// Los compromisos de una minuta, para convertirlos en tareas.
@@ -362,6 +446,8 @@ impl Default for Iure {
             terms: None,
             minutes_busy: HashSet::new(),
             commitments: None,
+            extras: Vec::new(),
+            merged: Feed::default(),
         }
     }
 }
@@ -450,6 +536,7 @@ impl Session {
         iu.user_id = None;
         iu.feed_busy = false;
         iu.agenda_busy = false;
+        iu.extras.clear();
         match iu.setup.clone() {
             None => iu.status = IureStatus::Disabled,
             Some(IureSetup::Sample) => {
@@ -460,16 +547,40 @@ impl Session {
                     name: Some("Laura Méndez".into()),
                 };
                 iu.feed = iure::sample::feed();
+                self.iure_merge_feed();
                 let agenda = iure::sample::agenda(self.now());
                 self.iure_apply_agenda(&agenda);
             }
             Some(IureSetup::System) => {
                 iu.status = IureStatus::Connecting;
+                // F9.5: la predeterminada del registro es la principal; las demás registradas se
+                // conectan aparte, en segundo plano.
+                let reg = iurefficient_connect::registry::load();
+                let primary = reg.default_account();
+                let others: Vec<Account> = reg
+                    .accounts
+                    .iter()
+                    .filter_map(|e| e.account().ok())
+                    .filter(|a| primary.as_ref().is_none_or(|p| p.host() != a.host()))
+                    .take(MAX_EXTRAS)
+                    .collect();
                 self.iure_spawn(async move {
-                    let acc = iurefficient_connect::account::active().and_then(|a| a.account().ok());
-                    let s = iurefficient_session_with(acc, &KeyringVault).await;
+                    let s = iurefficient_session_with(primary, &KeyringVault).await;
                     Msg::Connected { status: s.status, session: s.session.map(Arc::new) }
                 });
+                self.iure_connect_extras(others, Arc::new(KeyringVault));
+            }
+            Some(IureSetup::Several { accounts, vault }) => {
+                iu.status = IureStatus::Connecting;
+                let mut it = accounts.into_iter();
+                let primary = it.next();
+                let others: Vec<Account> = it.take(MAX_EXTRAS).collect();
+                let v = Arc::clone(&vault);
+                self.iure_spawn(async move {
+                    let s = iurefficient_session_with(primary, &*v).await;
+                    Msg::Connected { status: s.status, session: s.session.map(Arc::new) }
+                });
+                self.iure_connect_extras(others, vault);
             }
             Some(IureSetup::With { account, vault }) => {
                 iu.status = IureStatus::Connecting;
@@ -478,6 +589,49 @@ impl Session {
                     Msg::Connected { status: s.status, session: s.session.map(Arc::new) }
                 });
             }
+        }
+    }
+
+    /// F9.5: restaura en segundo plano la sesión de cada una de las otras instancias.
+    fn iure_connect_extras(&mut self, accounts: Vec<Account>, vault: Arc<dyn SharedVault>) {
+        for acc in accounts {
+            let host = acc.host();
+            self.iure.extras.push(Extra::new(host.clone(), IureStatus::Connecting, None));
+            let v = Arc::clone(&vault);
+            self.iure_spawn(async move {
+                let s = iurefficient_session_with(Some(acc), &*v).await;
+                Msg::ExtraConnected { host, status: s.status, session: s.session.map(Arc::new) }
+            });
+        }
+    }
+
+    /// F9.5: las instancias conectadas (la principal primero) y su estado.
+    pub fn iure_instances(&self) -> Vec<(String, IureStatus)> {
+        let mut v = Vec::new();
+        if let Some(h) = self.iure_instance() {
+            v.push((h, self.iure.status.clone()));
+        }
+        v.extend(self.iure.extras.iter().map(|e| (e.host.clone(), e.status.clone())));
+        v
+    }
+
+    /// F9.5: sesión con la instancia `host` (`None` = la principal).
+    pub(crate) fn iure_remote_for(&self, host: Option<&str>) -> Option<Arc<Remote>> {
+        match host {
+            Some(h) if self.iure_instance().as_deref() != Some(h) => {
+                self.iure.extras.iter().find(|e| e.host == h).and_then(Extra::live)
+            }
+            _ => self.iure_remote(),
+        }
+    }
+
+    /// F9.5: página web de la instancia `host` (`None` = la principal).
+    pub fn iure_web_url_for(&self, host: Option<&str>) -> Option<String> {
+        match host {
+            Some(h) if self.iure_instance().as_deref() != Some(h) => {
+                Some(self.iure_remote_for(Some(h)).map_or_else(|| format!("https://{h}/"), |s| s.account().web_url()))
+            }
+            _ => self.iure_web_url(),
         }
     }
 
@@ -574,6 +728,15 @@ impl Session {
 
     fn iure_set_ready(&mut self, s: Arc<Remote>, email: String, name: Option<String>) {
         let host = s.account().host();
+        // F9.5: otra instancia como principal: lo consultado de la anterior no vale para esta.
+        if self.iure.who.as_ref().is_some_and(|(h, _, _)| *h != host) {
+            self.iure.contexts.clear();
+            self.iure.terms = None;
+            self.iure.user_id = None;
+            self.iure.feed = Feed::default();
+        }
+        // Si era una de las otras, deja de serlo (no se consulta dos veces).
+        self.iure.extras.retain(|e| e.host != host);
         self.iure.who = Some((host.clone(), email.clone(), name.clone()));
         self.iure_adopt_legacy(&host);
         self.iure.links_gen = self.iure.links_gen.wrapping_add(1);
@@ -1039,27 +1202,82 @@ impl Session {
             && self.iure.prefetch.tried.len() < PREFETCH_MAX;
         let prefetch =
             prefetching.then(|| self.iure.prefetch.next.map_or(Duration::ZERO, |t| t.saturating_duration_since(now)));
-        [want, feed, agenda, prefetch].into_iter().flatten().min()
+        let extras = self
+            .iure
+            .extras
+            .iter()
+            .filter(|e| e.live().is_some())
+            .flat_map(|e| {
+                [e.feed_next.filter(|_| !e.feed_busy), e.agenda_next.filter(|_| !e.agenda_busy)]
+                    .into_iter()
+                    .flatten()
+                    .map(|t| t.saturating_duration_since(now))
+            })
+            .min();
+        [want, feed, agenda, prefetch, extras].into_iter().flatten().min()
     }
 
     // ------------------------------------------------------------------ avisos
 
     /// Avisos y menciones de Iurefficient.
     pub fn iure_feed(&self) -> &Feed {
-        &self.iure.feed
+        &self.iure.merged
+    }
+
+    /// F9.5: junta los avisos de la principal y de las otras instancias (cada uno con la suya).
+    fn iure_merge_feed(&mut self) {
+        let primary = self.iure_instance();
+        let mut items: Vec<iure::FeedItem> = self
+            .iure
+            .feed
+            .items
+            .iter()
+            .cloned()
+            .map(|mut i| {
+                i.instance.clone_from(&primary);
+                i
+            })
+            .collect();
+        let mut unread = self.iure.feed.unread;
+        for e in self.iure.extras.iter().filter(|e| e.session.is_some()) {
+            items.extend(e.feed.items.iter().cloned().map(|mut i| {
+                i.instance = Some(e.host.clone());
+                i
+            }));
+            unread = unread.saturating_add(e.feed.unread);
+        }
+        items.truncate(500);
+        self.iure.merged = Feed { items, unread };
     }
 
     /// Marca un aviso (o mención) como leído.
     pub fn iure_mark_read(&mut self, mention: bool, id: &str) {
+        // F9.5: el aviso es de la instancia que lo trajo (el primero sin leer con ese id).
+        let host = self
+            .iure
+            .merged
+            .items
+            .iter()
+            .find(|i| i.id == id && i.mention == mention && !i.read)
+            .and_then(|i| i.instance.clone())
+            .filter(|h| self.iure_instance().as_deref() != Some(h.as_str()));
+        let feed = match host.as_deref() {
+            Some(h) => match self.iure.extras.iter_mut().find(|e| e.host == h) {
+                Some(e) => &mut e.feed,
+                None => return,
+            },
+            None => &mut self.iure.feed,
+        };
         let mut changed = false;
-        for i in self.iure.feed.items.iter_mut().filter(|i| i.id == id && i.mention == mention && !i.read) {
+        for i in feed.items.iter_mut().filter(|i| i.id == id && i.mention == mention && !i.read) {
             i.read = true;
             changed = true;
         }
         if changed {
-            self.iure.feed.unread = self.iure.feed.unread.saturating_sub(1);
+            feed.unread = feed.unread.saturating_sub(1);
         }
-        let Some(s) = self.iure_remote() else { return };
+        self.iure_merge_feed();
+        let Some(s) = self.iure_remote_for(host.as_deref()) else { return };
         let id = id.to_string();
         self.iure_spawn(async move { Msg::Plain(iure::mark_read(&s, mention, &id).await.map(|_| Text::default())) });
     }
@@ -1072,6 +1290,29 @@ impl Session {
             i.read = true;
         }
         self.iure.feed.unread = 0;
+        // F9.5: también las otras instancias.
+        let mut others = Vec::new();
+        for e in &mut self.iure.extras {
+            let ids: Vec<String> =
+                e.feed.items.iter().filter(|i| !i.read && i.mention).map(|i| i.id.clone()).take(100).collect();
+            for i in &mut e.feed.items {
+                i.read = true;
+            }
+            e.feed.unread = 0;
+            if let Some(s) = e.live() {
+                others.push((s, ids));
+            }
+        }
+        self.iure_merge_feed();
+        for (s, ids) in others {
+            self.iure_spawn(async move {
+                let r = iure::call(iurefficient_connect::pim::mark_all_notifications_read(&s)).await;
+                for id in &ids {
+                    let _ = iure::mark_read(&s, true, id).await;
+                }
+                Msg::Plain(r.map(|_| Text::default()))
+            });
+        }
         let Some(s) = self.iure_remote() else { return };
         self.iure_spawn(async move {
             let r = iure::call(iurefficient_connect::pim::mark_all_notifications_read(&s)).await;
@@ -1472,6 +1713,7 @@ impl Session {
             self.iure_handle(msg);
         }
         events.extend(self.iure.pending_compose.drain(..).map(|cd| Event::Compose(Box::new(cd))));
+        self.poll_iure_extras();
         if !matches!(self.iure.backend, Backend::Live(_)) {
             return;
         }
@@ -1532,11 +1774,109 @@ impl Session {
         }
     }
 
+    /// F9.5: avisos y agenda de las otras instancias, cada una a su ritmo.
+    fn poll_iure_extras(&mut self) {
+        let now = Instant::now();
+        let today = self.today();
+        let (from, to) = (
+            self.zone.day_start(today - chrono::Duration::days(AGENDA_PAST_DAYS)),
+            self.zone.day_start(today + chrono::Duration::days(AGENDA_FUTURE_DAYS)),
+        );
+        let mut spawn: Vec<std::pin::Pin<Box<dyn Future<Output = Msg> + Send>>> = Vec::new();
+        for e in &mut self.iure.extras {
+            let Some(s) = e.live() else { continue };
+            if !e.feed_busy && e.feed_next.is_some_and(|t| now >= t) {
+                e.feed_busy = true;
+                let (s, host) = (Arc::clone(&s), e.host.clone());
+                spawn.push(Box::pin(async move { Msg::ExtraFeed { host, result: iure::fetch_feed(&s).await } }));
+            }
+            if !e.agenda_busy && e.agenda_next.is_some_and(|t| now >= t) {
+                e.agenda_busy = true;
+                let (user, host) = (e.user_id.clone(), e.host.clone());
+                spawn.push(Box::pin(async move {
+                    let uid = match user {
+                        Some(u) => u,
+                        None => match iure::user_id(&s).await {
+                            Ok(u) => u,
+                            Err(e) => return Msg::ExtraAgenda { host, result: Err(e), user: None },
+                        },
+                    };
+                    let result = iure::fetch_agenda(&s, &uid, from, to).await;
+                    Msg::ExtraAgenda { host, result, user: Some(uid) }
+                }));
+            }
+        }
+        for f in spawn {
+            self.iure_spawn(f);
+        }
+    }
+
+    /// F9.5: respuesta de una de las otras instancias.
+    fn iure_handle_extra(&mut self, msg: Msg) {
+        let every = self.iure_poll_every();
+        match msg {
+            Msg::ExtraConnected { host, status, session } => {
+                let Some(e) = self.iure.extras.iter_mut().find(|e| e.host == host) else { return };
+                let (st, sess) = match (status, session) {
+                    (IurefficientStatus::Ready { host, email, name }, Some(s)) => {
+                        (IureStatus::Ready { host, email, name }, Some(s))
+                    }
+                    (IurefficientStatus::Ready { host, email, .. }, None) => {
+                        (IureStatus::Offline { host, email, reason: String::new() }, None)
+                    }
+                    (IurefficientStatus::NotConfigured, _) => (IureStatus::NotConfigured, None),
+                    (IurefficientStatus::Expired { host, email }, _) => (IureStatus::Expired { host, email }, None),
+                    (IurefficientStatus::Offline { host, email, reason }, _) => {
+                        (IureStatus::Offline { host, email, reason }, None)
+                    }
+                    (IurefficientStatus::TermsRequired { host, email }, _) => {
+                        (IureStatus::TermsRequired { host, email }, None)
+                    }
+                };
+                *e = Extra::new(host, st, sess);
+            }
+            Msg::ExtraFeed { host, result } => {
+                let Some(e) = self.iure.extras.iter_mut().find(|e| e.host == host) else { return };
+                e.feed_busy = false;
+                match result {
+                    Ok(f) => {
+                        e.feed = f;
+                        e.feed_failures = 0;
+                        e.feed_next = Some(Instant::now() + every);
+                    }
+                    Err(err) => {
+                        e.on_error(&err);
+                        e.feed_failures = e.feed_failures.saturating_add(1).min(6);
+                        e.feed_next = Some(Instant::now() + Extra::backoff(every, e.feed_failures));
+                    }
+                }
+                self.iure_merge_feed();
+            }
+            Msg::ExtraAgenda { host, result, user } => {
+                let Some(e) = self.iure.extras.iter_mut().find(|e| e.host == host) else { return };
+                e.agenda_busy = false;
+                e.agenda_next = Some(Instant::now() + AGENDA_EVERY);
+                if user.is_some() {
+                    e.user_id = user;
+                }
+                match result {
+                    Ok(a) => self.iure_apply_agenda_for(&host, &a),
+                    Err(err) => e.on_error(&err),
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn iure_poll_every(&self) -> Duration {
         Duration::from_secs(u64::from(self.prefs.iure_poll_secs.clamp(60, 3_600)))
     }
 
     fn iure_handle(&mut self, msg: Msg) {
+        if matches!(msg, Msg::ExtraConnected { .. } | Msg::ExtraFeed { .. } | Msg::ExtraAgenda { .. }) {
+            self.iure_handle_extra(msg);
+            return;
+        }
         match msg {
             Msg::Connected { status, session } => {
                 let st = match status {
@@ -1608,6 +1948,7 @@ impl Session {
                     Ok(f) => {
                         self.iure_on_success();
                         self.iure.feed = f;
+                        self.iure_merge_feed();
                         self.iure.feed_failures = 0;
                         self.iure.feed_next = Some(Instant::now() + self.iure_poll_every());
                     }
@@ -1757,6 +2098,7 @@ impl Session {
                     )));
                 }
             },
+            Msg::ExtraConnected { .. } | Msg::ExtraFeed { .. } | Msg::ExtraAgenda { .. } => {}
             Msg::Minutes { note, job, result } => {
                 self.iure.minutes_busy.remove(&note);
                 match result {
@@ -1923,8 +2265,30 @@ impl Session {
     /// toca `pim-sync`). Lo que ya no está en la instancia se quita.
     fn iure_apply_agenda(&mut self, a: &Agenda) {
         let Some(host) = self.iure_instance() else { return };
-        let mut changed = self.iure_adopt_legacy(&host);
+        // Solo la principal adopta lo de antes de F9.4.
+        if self.iure_adopt_legacy(&host) {
+            self.iure_refresh_calendars();
+        }
+        self.iure_apply_agenda_for(&host, a);
+    }
+
+    fn iure_refresh_calendars(&mut self) {
+        if let Ok(c) = self.store.calendars() {
+            self.calendars = c;
+        }
+        self.events_cache = None;
+        self.data_gen = self.data_gen.wrapping_add(1);
+    }
+
+    /// Copia la agenda y las tareas abiertas de la instancia `host` a su calendario y su lista.
+    fn iure_apply_agenda_for(&mut self, host: &str, a: &Agenda) {
+        let host = host.to_string();
+        let mut changed = false;
         let Some(account) = self.iure_account(&host) else { return };
+        // F9.5: se empareja por el id en la instancia, no por el id remoto entero: lo copiado antes
+        // (`iure:<id>`) se actualiza en su sitio con el id nuevo (`iure:<host>|<id>`) y conserva
+        // su id local (y lo que apunte a él).
+        let key = |rid: &str| iure::parse_remote_id(rid).map_or_else(|| rid.to_string(), |(_, id)| id.to_string());
         // BUG-IURECAL (2026-11-25): antes se leía con `events_between(MIN_UTC, MAX_UTC)`, que pasa
         // del rango máximo y daba error; el error se tomaba como «calendario vacío» y cada vez se
         // volvía a insertar toda la agenda (13 copias de una cita). Ahora se lee el calendario
@@ -1934,7 +2298,7 @@ impl Session {
         {
             let mut by_remote: HashMap<String, CalEvent> = HashMap::new();
             for e in old {
-                let Some(rid) = e.remote_id.clone() else { continue };
+                let Some(rid) = e.remote_id.as_deref().map(key) else { continue };
                 match by_remote.get(&rid) {
                     // Copia repetida de la misma cita: se borra y queda una.
                     Some(_) => {
@@ -1949,8 +2313,8 @@ impl Session {
             }
             let mut seen = HashSet::new();
             for e in a.events.iter().take(2_000) {
-                let Some(new) = event_from_remote(e, cal.id) else { continue };
-                let rid = new.remote_id.clone().unwrap_or_default();
+                let Some(new) = event_from_remote(e, cal.id, &host) else { continue };
+                let rid = key(new.remote_id.as_deref().unwrap_or_default());
                 seen.insert(rid.clone());
                 let mut new = new;
                 if let Some(cur) = by_remote.get(&rid) {
@@ -1972,19 +2336,20 @@ impl Session {
         if let Some(list) = self.iure_task_list(&host, account) {
             let old = self.store.tasks(list.id).unwrap_or_default();
             let by_remote: HashMap<String, Task> =
-                old.into_iter().filter_map(|t| t.remote_id.clone().map(|r| (r, t))).collect();
+                old.into_iter().filter_map(|t| t.remote_id.as_deref().map(key).map(|r| (r, t))).collect();
             let mut seen = HashSet::new();
             // S1.34: el caso de cada tarea (para verlas «por caso»), aparte de la tarea.
             let cases = self.task_cases();
             for t in a.tasks.iter().take(500) {
-                let Some(mut new) = task_from_remote(t, list.id) else { continue };
-                let rid = new.remote_id.clone().unwrap_or_default();
+                let Some(mut new) = task_from_remote(t, list.id, &host) else { continue };
+                let full = new.remote_id.clone().unwrap_or_default();
+                let rid = key(&full);
                 seen.insert(rid.clone());
                 let case = t.case_id.as_deref().filter(|c| !c.trim().is_empty()).map(|id| iuredesk_store::TaskCase {
                     id: id.to_string(),
                     title: t.case_title.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| id.to_string()),
                 });
-                if cases.get(&rid) != case.as_ref() && self.store.set_task_case(&rid, case.as_ref()).is_ok() {
+                if cases.get(&full) != case.as_ref() && self.store.set_task_case(&full, case.as_ref()).is_ok() {
                     changed = true;
                 }
                 if let Some(cur) = by_remote.get(&rid) {
@@ -2001,7 +2366,7 @@ impl Session {
             for (rid, t) in &by_remote {
                 // Terminada aquí y aún sin confirmar en la instancia: se deja hasta la próxima.
                 if !seen.contains(rid) && !t.is_done() && self.store.delete_task(t.id).is_ok() {
-                    let _ = self.store.set_task_case(rid, None);
+                    let _ = self.store.set_task_case(t.remote_id.as_deref().unwrap_or(rid), None);
                     changed = true;
                 }
             }
@@ -2018,16 +2383,18 @@ impl Session {
     /// Una tarea de la lista «Iurefficient» cambió aquí (terminada, reabierta o editada en el
     /// editor de UX-6): se lleva a la instancia solo lo que cambió.
     pub(crate) fn iure_task_changed(&mut self, old: &Task, t: &Task) {
-        let Some(rid) = t.remote_id.as_deref().and_then(|r| r.strip_prefix(REMOTE_PREFIX)) else { return };
+        let Some((_, rid)) = t.remote_id.as_deref().and_then(iure::parse_remote_id) else { return };
         let Some(list) = self.store.get_task_list(t.list).ok().flatten() else { return };
         if !iure::is_tasks_path(&list.remote_path) {
             return;
         }
+        // F9.5: a la instancia de su lista (la de antes de F9.4, sin instancia, es la principal).
+        let host = iure::path_instance(&list.remote_path).map(str::to_string);
         let input = iure_task_input(old, t);
         if input.is_none() {
             return;
         }
-        let Some(s) = self.iure_remote() else {
+        let Some(s) = self.iure_remote_for(host.as_deref()) else {
             // Nunca en silencio: sin conexión, la instancia no se entera (el ejemplo no tiene red).
             if matches!(self.iure.backend, Backend::None) {
                 self.notices.push(Notice::error(Text::new(
@@ -2086,6 +2453,7 @@ fn parse_day(s: &str) -> Option<NaiveDate> {
 fn event_from_remote(
     e: &iurefficient_connect::pim::CalendarEvent,
     cal: iuredesk_model::CalendarId,
+    host: &str,
 ) -> Option<CalEvent> {
     if e.id.trim().is_empty() {
         return None;
@@ -2127,7 +2495,7 @@ fn event_from_remote(
             .filter(|m| (0..=40_320).contains(m))
             .map(|m| vec![iuredesk_model::Reminder { minutes_before: m }])
             .unwrap_or_default(),
-        remote_id: Some(format!("{REMOTE_PREFIX}{}", iure::clip(&e.id, 100))),
+        remote_id: Some(iure::remote_id(host, &e.id)),
         updated: e.updated_at.as_deref().and_then(parse_instant),
         ..Default::default()
     })
@@ -2185,7 +2553,7 @@ pub(crate) fn iure_task_input(old: &Task, t: &Task) -> Option<iurefficient_conne
     any.then_some(i)
 }
 
-fn task_from_remote(t: &iurefficient_connect::pim::Task, list: TaskListId) -> Option<Task> {
+fn task_from_remote(t: &iurefficient_connect::pim::Task, list: TaskListId, host: &str) -> Option<Task> {
     if t.id.trim().is_empty() {
         return None;
     }
@@ -2224,7 +2592,7 @@ fn task_from_remote(t: &iurefficient_connect::pim::Task, list: TaskListId) -> Op
         },
         percent_complete: if status == TaskStatus::Completed { 100 } else { 0 },
         status,
-        remote_id: Some(format!("{REMOTE_PREFIX}{}", iure::clip(&t.id, 100))),
+        remote_id: Some(iure::remote_id(host, &t.id)),
         updated: t.updated_at.as_deref().and_then(parse_instant),
         ..Default::default()
     })
@@ -2252,6 +2620,133 @@ mod tests {
             transport: None,
         })
         .unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    fn remote(host: &str) -> Arc<Remote> {
+        let acc = Account::new(host, "ana@despacho.mx").unwrap_or_else(|e| panic!("{e}"));
+        Arc::new(Remote::new(acc, "IureDesk/prueba").unwrap_or_else(|e| panic!("{e}")))
+    }
+
+    /// F9.5: otra instancia conectada copia su agenda a su propio calendario y lista (ids con su
+    /// instancia), sus avisos se juntan con los de la principal marcados con la suya, y marcar uno
+    /// leído toca solo a la que lo trajo. Una sesión vencida de otra instancia no afecta a la
+    /// principal.
+    #[test]
+    fn other_instances_mirror_their_agenda_and_merge_their_feed() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let now = chrono::Utc::now();
+        let mut s = test_session(dir.path(), now);
+        let (a, b, c) = ("2.ds.iurefficient.com", "5.ds.iurefficient.com", "7.ds.iurefficient.com");
+        s.iure.status = ready(a);
+        s.iure.extras.push(Extra::new(b.into(), IureStatus::Connecting, None));
+        s.iure.extras.push(Extra::new(c.into(), IureStatus::Connecting, None));
+        s.iure_handle(Msg::ExtraConnected {
+            host: b.into(),
+            status: IurefficientStatus::Ready { host: b.into(), email: "ana@despacho.mx".into(), name: None },
+            session: Some(remote(b)),
+        });
+        s.iure_handle(Msg::ExtraConnected {
+            host: c.into(),
+            status: IurefficientStatus::Expired { host: c.into(), email: "ana@despacho.mx".into() },
+            session: None,
+        });
+        let inst = s.iure_instances();
+        assert_eq!(inst.iter().map(|(h, _)| h.as_str()).collect::<Vec<_>>(), [a, b, c]);
+        assert!(inst[1].1.is_ready());
+        assert!(matches!(inst[2].1, IureStatus::Expired { .. }));
+        assert!(s.iure_remote_for(Some(b)).is_some());
+        assert!(s.iure_remote_for(Some(c)).is_none(), "vencida: no se le habla");
+        assert!(s.iure_deadline().is_some(), "la de b tiene consultas pendientes");
+
+        // Agenda de b: su calendario y su lista, sin tocar la principal.
+        let agenda = iure::sample::agenda(now);
+        s.iure_handle(Msg::ExtraAgenda { host: b.into(), result: Ok(agenda.clone()), user: Some("u1".into()) });
+        let cals = s.store.calendars().unwrap_or_default();
+        let cb = cals.iter().find(|x| x.remote_path == iure::calendar_path(b)).unwrap_or_else(|| panic!("cal b"));
+        let evs = s.store.events_in_calendar(cb.id).unwrap_or_default();
+        assert_eq!(evs.len(), agenda.events.len());
+        assert!(
+            evs.iter().all(|e| e
+                .remote_id
+                .as_deref()
+                .and_then(iure::parse_remote_id)
+                .is_some_and(|(h, _)| h == Some(b)))
+        );
+        assert!(!cals.iter().any(|x| x.remote_path == iure::calendar_path(a)));
+        let lb = s
+            .store
+            .task_lists()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|l| l.remote_path == iure::tasks_path(b))
+            .unwrap_or_else(|| panic!("lista b"));
+        let tb = s.store.tasks(lb.id).unwrap_or_default();
+        assert!(!tb.is_empty());
+        let t0 = tb.first().cloned().unwrap_or_else(|| panic!("tarea"));
+        assert!(s.iure_task_id(&t0).is_some_and(|id| !id.contains('|')));
+        assert!(s.iure_task_url(&t0).is_some_and(|u| u.starts_with(&format!("https://{b}/"))));
+        assert!(s.iure.extras.iter().any(|e| e.host == b && e.user_id.as_deref() == Some("u1")));
+
+        // Avisos: los de la principal y los de b juntos, cada uno con su instancia.
+        s.iure.feed = iure::sample::feed();
+        s.iure_merge_feed();
+        let own = s.iure.feed.items.len();
+        let own_unread = s.iure.feed.unread;
+        s.iure_handle(Msg::ExtraFeed { host: b.into(), result: Ok(iure::sample::feed()) });
+        let f = s.iure_feed().clone();
+        assert_eq!(f.items.len(), own * 2);
+        assert_eq!(f.unread, own_unread * 2);
+        assert!(f.items.iter().take(own).all(|i| i.instance.as_deref() == Some(a)));
+        assert!(f.items.iter().skip(own).all(|i| i.instance.as_deref() == Some(b)));
+        // Mismo id en las dos: se marca la primera sin leer (la de la principal), luego la de b.
+        let first = f.items.iter().find(|i| !i.read).cloned().unwrap_or_else(|| panic!("sin leer"));
+        s.iure_mark_read(first.mention, &first.id);
+        s.iure_mark_read(first.mention, &first.id);
+        let read_in = |s: &Session, host: &str| {
+            s.iure_feed().items.iter().any(|i| i.id == first.id && i.instance.as_deref() == Some(host) && i.read)
+        };
+        assert!(read_in(&s, a) && read_in(&s, b));
+        assert_eq!(s.iure_feed().unread, own_unread * 2 - 2);
+
+        // Un error de sesión en b la apaga a ella sola.
+        s.iure_handle(Msg::ExtraFeed { host: b.into(), result: Err(IureError::Expired) });
+        assert!(s.iure_remote_for(Some(b)).is_none());
+        assert!(s.iure.status.is_ready());
+        // Sus avisos dejan de contarse (ya no hay sesión con ella).
+        assert_eq!(s.iure_feed().items.len(), own);
+    }
+
+    /// F9.5: las tareas copiadas antes (id `iure:<id>`, sin instancia) pasan al id con instancia en
+    /// su sitio: sin copias y con su id local, y la de antes sigue sabiendo su id en la instancia.
+    #[test]
+    fn legacy_remote_ids_are_replaced_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let now = chrono::Utc::now();
+        let mut s = test_session(dir.path(), now);
+        let a = "2.ds.iurefficient.com";
+        s.iure.status = ready(a);
+        let agenda = iure::sample::agenda(now);
+        s.iure_apply_agenda(&agenda);
+        let list = s
+            .store
+            .task_lists()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|l| l.remote_path == iure::tasks_path(a))
+            .unwrap_or_else(|| panic!("lista"));
+        // Se vuelven «de antes»: id sin instancia.
+        for mut t in s.store.tasks(list.id).unwrap_or_default() {
+            let id = t.remote_id.as_deref().and_then(iure::parse_remote_id).map(|(_, id)| id.to_string());
+            t.remote_id = id.map(|id| format!("iure:{id}"));
+            assert!(s.iure_task_id(&t).is_some(), "el id de antes también se lee");
+            s.store.put_task(&t).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let before: HashSet<TaskId> = s.store.tasks(list.id).unwrap_or_default().iter().map(|t| t.id).collect();
+        s.iure_apply_agenda(&agenda);
+        let tasks = s.store.tasks(list.id).unwrap_or_default();
+        assert_eq!(tasks.len(), agenda.tasks.len(), "sin copias");
+        assert_eq!(tasks.iter().map(|t| t.id).collect::<HashSet<_>>(), before, "conservan su id local");
+        assert!(tasks.iter().all(|t| t.remote_id.as_deref().is_some_and(|r| r.starts_with(&format!("iure:{a}|")))));
     }
 
     /// F9.4: lo de antes (una sola instancia, sin decir cuál) pasa entero a la primera que se
@@ -2426,9 +2921,11 @@ mod tests {
             end: "2026-10-27T15:00:00Z".into(),
             ..Default::default()
         };
-        let ev = event_from_remote(&e, iuredesk_model::CalendarId(3)).unwrap();
+        let ev = event_from_remote(&e, iuredesk_model::CalendarId(3), "h.test").unwrap();
         assert!(ev.end.to_utc() >= ev.start.to_utc());
-        assert!(event_from_remote(&iurefficient_connect::pim::CalendarEvent::default(), ev.calendar).is_none());
+        assert!(
+            event_from_remote(&iurefficient_connect::pim::CalendarEvent::default(), ev.calendar, "h.test").is_none()
+        );
         let all = iurefficient_connect::pim::CalendarEvent {
             id: "e2".into(),
             all_day: true,
@@ -2436,7 +2933,7 @@ mod tests {
             end: "2026-10-27".into(),
             ..Default::default()
         };
-        let ev = event_from_remote(&all, ev.calendar).unwrap();
+        let ev = event_from_remote(&all, ev.calendar, "h.test").unwrap();
         assert!(ev.start.is_all_day() && ev.end.to_utc() > ev.start.to_utc());
     }
 

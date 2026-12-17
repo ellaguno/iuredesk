@@ -220,7 +220,8 @@ fn task_status_changes_and_task_cases() {
     s.run("undo").unwrap();
     assert_eq!(s.task(local.id).unwrap().status, TaskStatus::InProcess);
     // S1.35: la página de una tarea de Iurefficient; una local no tiene.
-    let it = iure.iter().find(|t| t.remote_id.as_deref() == Some("iure:it-1")).unwrap();
+    // F9.5: el id remoto lleva la instancia (`iure:<host>|<id>`).
+    let it = iure.iter().find(|t| t.remote_id.as_deref() == Some("iure:demo.iurefficient.com|it-1")).unwrap();
     assert_eq!(
         s.iure_task_url(it).as_deref(),
         Some("https://demo.iurefficient.com/dashboard/tasks?taskId=it-1&view=list")

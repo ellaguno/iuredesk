@@ -372,15 +372,22 @@ impl Session {
         if !self.is_iure_task(t.list) {
             return None;
         }
-        let id = t.remote_id.as_deref()?.strip_prefix("iure:")?.trim();
-        (!id.is_empty()).then(|| id.to_string())
+        let (_, id) = crate::iure::parse_remote_id(t.remote_id.as_deref()?)?;
+        Some(id.to_string())
     }
 
     /// S1.35: la página de esa tarea en la web de Iurefficient (la lista de tareas, con ella
     /// marcada: la instancia no tiene una página por tarea).
     pub fn iure_task_url(&self, t: &Task) -> Option<String> {
         let id = self.iure_task_id(t)?;
-        let base = self.iure_web_url()?;
+        // F9.5: la web de la instancia de la tarea.
+        let host = self
+            .store
+            .get_task_list(t.list)
+            .ok()
+            .flatten()
+            .and_then(|l| crate::iure::path_instance(&l.remote_path).map(str::to_string));
+        let base = self.iure_web_url_for(host.as_deref())?;
         Some(format!("{}/dashboard/tasks?taskId={}&view=list", base.trim_end_matches('/'), url_component(&id)))
     }
 
