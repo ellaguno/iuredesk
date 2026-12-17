@@ -1494,7 +1494,7 @@ fn apply(app: &mut DeskApp, ctx: &egui::Context, a: Act) {
         }
         Act::Iure(it) => {
             app.session.iure_mark_read(it.mention, &it.id);
-            if let (Some(l), Some(base)) = (it.link.clone(), app.session.iure_web_url()) {
+            if let (Some(l), Some(base)) = (it.link.clone(), app.session.iure_web_url_for(it.instance.as_deref())) {
                 let url = if l.starts_with("https://") { l } else { format!("{}{}", base.trim_end_matches('/'), l) };
                 crate::open_url(&url);
             } else {

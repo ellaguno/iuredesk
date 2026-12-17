@@ -218,6 +218,10 @@ pub struct Prefs {
     /// Cada cuántos segundos se consultan los avisos y menciones de Iurefficient (60–3600).
     #[serde(default = "default_iure_poll")]
     pub iure_poll_secs: u32,
+    /// F9.6: instancia de Iurefficient elegida para el panel por cuenta de correo (correo en
+    /// minúsculas → `host`); sin entrada, la principal.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub iure_instance_by_account: std::collections::BTreeMap<String, String>,
     /// Vista del calendario.
     #[serde(default)]
     pub cal_view: crate::calendar::nav::CalView,
@@ -517,6 +521,7 @@ impl Default for Prefs {
             tray_icon: true,
             close_to_tray: false,
             iure_poll_secs: default_iure_poll(),
+            iure_instance_by_account: Default::default(),
             cal_view: crate::calendar::nav::CalView::default(),
             task_view: crate::tasks_view::TaskView::default(),
             hidden_calendars: Vec::new(),

@@ -165,6 +165,10 @@ pub struct IurePanel {
     pub links: Vec<EmailLink>,
     /// El mensaje tiene `Message-ID` (sin él no se puede vincular).
     pub linkable: bool,
+    /// F9.6: instancia a la que van el panel y sus acciones (`host`), con varias conectadas.
+    pub instance: Option<String>,
+    /// F9.6: instancias conectadas entre las que elegir (`host`, nombre); vacío con una sola.
+    pub instances: Vec<(String, String)>,
 }
 
 impl IurePanel {
@@ -275,6 +279,9 @@ struct MinutesJob {
 /// F9.5: otras instancias conectadas a la vez como mucho (además de la principal).
 const MAX_EXTRAS: usize = 8;
 
+/// F9.6: separa el host de la clave de contexto de otra instancia (`host#correo|casos`).
+const CTX_HOST_SEP: char = '#';
+
 /// F9.6: instancias que se listan en Ajustes como mucho (las del registro incluidas).
 const MAX_ACCOUNTS_SHOWN: usize = 32;
 
@@ -374,6 +381,8 @@ pub(crate) struct Iure {
     commitments: Option<(String, CommitmentsState)>,
     /// F9.5: las otras instancias conectadas.
     extras: Vec<Extra>,
+    /// F9.6: instancia elegida para el panel y sus acciones (`None` = la principal).
+    focus: Option<String>,
     /// F9.5: avisos de todas las instancias juntos (los de la principal primero).
     merged: Feed,
 }
@@ -472,6 +481,7 @@ impl Default for Iure {
             minutes_busy: HashSet::new(),
             commitments: None,
             extras: Vec::new(),
+            focus: None,
             merged: Feed::default(),
         }
     }
@@ -838,6 +848,72 @@ impl Session {
             }
             _ => self.iure_web_url(),
         }
+    }
+
+    /// F9.6: la otra instancia elegida para el panel, si sigue conectada (`None` = la principal).
+    fn iure_focus_extra(&self) -> Option<&Extra> {
+        let h = self.iure.focus.as_deref()?;
+        self.iure.extras.iter().find(|e| e.host == h && e.session.is_some())
+    }
+
+    /// F9.6: instancia a la que van el panel y sus acciones.
+    pub fn iure_focus_host(&self) -> Option<String> {
+        self.iure_focus_extra().map(|e| e.host.clone()).or_else(|| self.iure_instance())
+    }
+
+    /// F9.6: conexión de la instancia elegida para el panel (la principal si no hay otra).
+    fn iure_target(&self) -> Backend {
+        match self.iure_focus_extra().and_then(Extra::live) {
+            Some(s) => Backend::Live(s),
+            None => self.iure.backend.clone(),
+        }
+    }
+
+    /// F9.6: estado de la instancia elegida para el panel.
+    fn iure_target_status(&self) -> IureStatus {
+        self.iure_focus_extra().map_or_else(|| self.iure.status.clone(), |e| e.status.clone())
+    }
+
+    /// Clave del contexto en la caché: la de la principal sin más; la de otra, con su host.
+    fn iure_ctx_key(&self, q: &ContextQuery) -> String {
+        match self.iure_focus_extra() {
+            Some(e) => format!("{}{CTX_HOST_SEP}{}", e.host, q.key()),
+            None => q.key(),
+        }
+    }
+
+    /// F9.6: la instancia de un correo: la que se eligió para su cuenta de correo (si sigue
+    /// conectada) o la principal.
+    fn iure_focus_for(&mut self, env: &MessageEnvelope) {
+        let email = self.labels.iter().find(|l| l.id == env.account).map(|l| l.email.to_lowercase());
+        let chosen = email.and_then(|e| self.prefs.iure_instance_by_account.get(&e).cloned());
+        if chosen != self.iure.focus {
+            self.iure.focus = chosen;
+            self.iure.links_cache = None;
+            self.iure.targets = Default::default();
+        }
+    }
+
+    /// F9.6: elige la instancia del panel para el correo `id` y la recuerda para su cuenta de
+    /// correo (la principal o `None` olvida la elección).
+    pub fn iure_choose_instance(&mut self, id: MessageId, host: Option<&str>) {
+        let Some(env) = self.envelope(id).cloned() else { return };
+        let Some(email) = self.labels.iter().find(|l| l.id == env.account).map(|l| l.email.to_lowercase()) else {
+            return;
+        };
+        let primary = self.iure_instance();
+        match host.filter(|h| Some(*h) != primary.as_deref()) {
+            Some(h) if self.iure.extras.iter().any(|e| e.host == h) => {
+                self.prefs.iure_instance_by_account.insert(email, h.to_string());
+            }
+            Some(_) => return,
+            None => {
+                self.prefs.iure_instance_by_account.remove(&email);
+            }
+        }
+        self.save_prefs();
+        self.iure_focus_for(&env);
+        self.data_gen = self.data_gen.wrapping_add(1);
     }
 
     fn iure_spawn(&self, fut: impl Future<Output = Msg> + Send + 'static) {
@@ -1228,8 +1304,8 @@ impl Session {
         {
             return v.clone();
         }
-        // Solo los de la instancia conectada (y los de antes de F9.4, aún sin asignar).
-        let instance = self.iure_instance();
+        // Solo los de la instancia del panel (y los de antes de F9.4, aún sin asignar).
+        let instance = self.iure_focus_host();
         let mut v = self.store.email_links(&key).unwrap_or_default();
         v.retain(|l| l.is_from(instance.as_deref()));
         self.iure.links_cache = Some((key, self.iure.links_gen, v.clone()));
@@ -1322,21 +1398,35 @@ impl Session {
             return p;
         }
         let Some(env) = self.envelope(id).cloned() else { return p };
+        // F9.6: con varias conectadas, la instancia de la cuenta de correo (o la principal).
+        self.iure_focus_for(&env);
+        p.status = self.iure_target_status();
+        p.instance = self.iure_focus_host();
+        let live: Vec<String> =
+            self.iure.extras.iter().filter(|e| e.session.is_some()).map(|e| e.host.clone()).collect();
+        if !live.is_empty() {
+            let reg = matches!(self.iure.setup, Some(IureSetup::System)).then(iurefficient_connect::registry::load);
+            let name = |h: &str| {
+                reg.as_ref().and_then(|r| r.find(h)).map(|e| e.label().to_string()).unwrap_or_else(|| h.to_string())
+            };
+            p.instances =
+                self.iure_instance().into_iter().chain(live).map(|h| (name(&h), h)).map(|(n, h)| (h, n)).collect();
+        }
         if let Some(mid) = env.message_id.as_deref().filter(|m| !m.trim().is_empty()) {
             p.linkable = true;
             p.links = self.iure_links(mid);
         }
         let q = self.iure_query(&env);
-        match self.iure.backend.clone() {
+        let ckey = self.iure_ctx_key(&q);
+        match self.iure_target() {
             Backend::Sample => p.context = Some(iure::sample::context(&q)),
             Backend::None => {
-                if let Some(CtxEntry::Ready(c, _) | CtxEntry::Failed(Some(c), _, _)) = self.iure.contexts.get(&q.key())
-                {
+                if let Some(CtxEntry::Ready(c, _) | CtxEntry::Failed(Some(c), _, _)) = self.iure.contexts.get(&ckey) {
                     p.context = Some(c.clone());
                 }
             }
             Backend::Live(_) => {
-                let key = q.key();
+                let key = ckey;
                 let mut stale = true;
                 match self.iure.contexts.get(&key) {
                     Some(CtxEntry::Ready(c, at)) => {
@@ -1350,14 +1440,14 @@ impl Session {
                     }
                     None => {}
                 }
-                let ready = self.iure.status.is_ready();
+                let ready = p.status.is_ready();
                 if stale && ready {
                     p.loading = true;
                     if !self.iure.inflight.contains(&key) && self.iure.want.as_ref().is_none_or(|(k, _, _)| *k != key) {
                         self.iure.want = Some((key, q, Instant::now()));
                     }
                 } else if !ready {
-                    p.error.get_or_insert_with(|| self.iure.status.label());
+                    p.error.get_or_insert_with(|| p.status.label());
                 }
             }
         }
@@ -1484,7 +1574,12 @@ impl Session {
         self.iure_merge_feed();
         let Some(s) = self.iure_remote_for(host.as_deref()) else { return };
         let id = id.to_string();
-        self.iure_spawn(async move { Msg::Plain(iure::mark_read(&s, mention, &id).await.map(|_| Text::default())) });
+        let other = host.is_some();
+        self.iure_spawn(async move {
+            let r = iure::mark_read(&s, mention, &id).await.map(|_| Text::default());
+            // El de otra instancia no toca a la principal: la próxima consulta lo corrige.
+            Msg::Plain(if other { Ok(Text::default()) } else { r })
+        });
     }
 
     /// Marca todos los avisos como leídos.
@@ -1507,15 +1602,16 @@ impl Session {
             if let Some(s) = e.live() {
                 others.push((s, ids));
             }
+            // Un fallo aquí no es de la principal: la próxima consulta de avisos lo corrige.
         }
         self.iure_merge_feed();
         for (s, ids) in others {
             self.iure_spawn(async move {
-                let r = iure::call(iurefficient_connect::pim::mark_all_notifications_read(&s)).await;
+                let _ = iure::call(iurefficient_connect::pim::mark_all_notifications_read(&s)).await;
                 for id in &ids {
                     let _ = iure::mark_read(&s, true, id).await;
                 }
-                Msg::Plain(r.map(|_| Text::default()))
+                Msg::Plain(Ok(Text::default()))
             });
         }
         let Some(s) = self.iure_remote() else { return };
@@ -1536,7 +1632,7 @@ impl Session {
         if q == self.iure.targets.0 && !self.iure.targets.1.is_empty() {
             return;
         }
-        match self.iure.backend.clone() {
+        match self.iure_target() {
             Backend::Sample => self.iure.targets = (q.clone(), iure::sample::targets(&q), false),
             Backend::Live(s) => {
                 self.iure.targets = (q.clone(), Vec::new(), true);
@@ -1598,7 +1694,7 @@ impl Session {
             ));
         };
         let now = self.now();
-        match self.iure.backend.clone() {
+        match self.iure_target() {
             Backend::Sample => {
                 let links = sample(&digest, now);
                 self.iure_remember(&digest.message_id, &links);
@@ -1617,7 +1713,7 @@ impl Session {
     }
 
     fn iure_remember(&mut self, message_id: &str, links: &[EmailLink]) {
-        let instance = self.iure_instance();
+        let instance = self.iure_focus_host();
         for l in links.iter().take(10) {
             let mut l = l.clone();
             if l.instance.is_none() {
@@ -1666,7 +1762,7 @@ impl Session {
     /// Olvida un vínculo local (no borra nada en la instancia).
     pub fn iure_unlink(&mut self, id: MessageId, kind: &str, target: &str) {
         let Some(mid) = self.envelope(id).and_then(|e| e.message_id.clone()) else { return };
-        let instance = self.iure_instance();
+        let instance = self.iure_focus_host();
         let _ = self.store.remove_email_link(&mid, instance.as_deref(), kind, target);
         self.iure.links_gen = self.iure.links_gen.wrapping_add(1);
     }
@@ -1691,7 +1787,7 @@ impl Session {
             self.iure.leads = Some((id, LeadSuggestions::Ready(vec![sender])));
             return;
         };
-        match self.iure.backend.clone() {
+        match self.iure_target() {
             Backend::Live(s) => {
                 self.iure.leads = Some((id, LeadSuggestions::Loading));
                 self.iure_spawn(async move {
@@ -1818,7 +1914,7 @@ impl Session {
     /// «Responder vía la dirección de la oportunidad»: abre una respuesta con `Reply-To` y `Bcc`
     /// del buzón de ventas para que la instancia archive el envío y la contestación.
     pub fn iure_reply_via(&mut self, id: MessageId, opportunity: &str) {
-        match self.iure.backend.clone() {
+        match self.iure_target() {
             Backend::Sample => {
                 let addr = CrmReplyAddress {
                     reply_to: format!("ventas+opp-{opportunity}@demo.iurefficient.com"),
@@ -1874,7 +1970,23 @@ impl Session {
 
     // ------------------------------------------------------------------ fondo
 
+    /// Un error de lo que pidió el panel: va a su instancia (la principal u otra elegida).
     fn iure_on_error(&mut self, e: &IureError) {
+        let h = self.iure_focus_extra().map(|x| x.host.clone());
+        match h {
+            Some(h) => self.iure_on_error_of(&h, e),
+            None => self.iure_on_error_primary(e),
+        }
+    }
+
+    /// Un error de otra instancia: la apaga a ella sola.
+    fn iure_on_error_of(&mut self, host: &str, e: &IureError) {
+        if let Some(x) = self.iure.extras.iter_mut().find(|x| x.host == host) {
+            x.on_error(e);
+        }
+    }
+
+    fn iure_on_error_primary(&mut self, e: &IureError) {
         if !e.affects_status() {
             return;
         }
@@ -1928,7 +2040,7 @@ impl Session {
             if at.elapsed() < DEBOUNCE {
                 self.iure.want = Some((key, q, at));
             } else if self.iure.inflight.insert(key.clone())
-                && let Some(s) = self.iure_remote()
+                && let Some(s) = self.iure_remote_for(key.split_once(CTX_HOST_SEP).map(|(h, _)| h))
             {
                 self.iure_spawn(async move {
                     let result = iure::lookup(&s, &q).await;
@@ -2114,9 +2226,12 @@ impl Session {
                         self.iure.contexts.clear();
                     }
                 }
+                let primary = !key.contains(CTX_HOST_SEP);
                 match result {
                     Ok(c) => {
-                        self.iure_on_success();
+                        if primary {
+                            self.iure_on_success();
+                        }
                         let related = !c.is_empty();
                         self.iure.contexts.insert(key, CtxEntry::Ready(c, Instant::now()));
                         // UX-5: una relación nueva cambia la pestaña «Iurefficient» y su contador.
@@ -2125,7 +2240,13 @@ impl Session {
                         }
                     }
                     Err(e) => {
-                        self.iure_on_error(&e);
+                        match key.split_once(CTX_HOST_SEP) {
+                            Some((h, _)) => {
+                                let h = h.to_string();
+                                self.iure_on_error_of(&h, &e);
+                            }
+                            None => self.iure_on_error_primary(&e),
+                        }
                         let old = match self.iure.contexts.remove(&key) {
                             Some(CtxEntry::Ready(c, _) | CtxEntry::Failed(Some(c), _, _)) => Some(c),
                             _ => None,
@@ -2158,7 +2279,7 @@ impl Session {
                         self.iure.feed_next = Some(Instant::now() + self.iure_poll_every());
                     }
                     Err(e) => {
-                        self.iure_on_error(&e);
+                        self.iure_on_error_primary(&e);
                         self.iure.feed_failures = self.iure.feed_failures.saturating_add(1).min(6);
                         let wait = self
                             .iure_poll_every()
@@ -2180,7 +2301,7 @@ impl Session {
                         self.iure.agenda_next = Some(Instant::now() + AGENDA_EVERY);
                     }
                     Err(e) => {
-                        self.iure_on_error(&e);
+                        self.iure_on_error_primary(&e);
                         self.iure.agenda_next = Some(Instant::now() + AGENDA_EVERY);
                     }
                 }
@@ -2911,6 +3032,73 @@ mod tests {
         );
         assert!(matches!(s.iure.status, IureStatus::Connecting));
         assert!(s.iure.extras.iter().any(|e| e.host == a), "la anterior sigue, como otra");
+    }
+
+    /// F9.6: con varias conectadas, el panel ofrece elegir la instancia; la elección se recuerda
+    /// para la cuenta de correo, los vínculos y la consulta son de esa instancia, y un error suyo
+    /// no apaga a la principal.
+    #[test]
+    fn panel_instance_is_chosen_per_mail_account() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let now = chrono::Utc::now();
+        {
+            let store = iuredesk_store::Store::open(dir.path()).unwrap_or_else(|e| panic!("{e}"));
+            iuredesk_store::sample::populate(&store, iuredesk_store::sample::DEFAULT_SEED, now)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        let mut s = test_session(dir.path(), now);
+        let (a, c) = ("2.ds.iurefficient.com", "7.ds.iurefficient.com");
+        s.iure.status = ready(a);
+        s.iure.who = Some((a.into(), "ana@despacho.mx".into(), None));
+        s.iure.extras.push(Extra::new(c.into(), ready(c), Some(remote(c))));
+        let inbox =
+            s.folders.iter().find(|f| f.role == FolderRole::Inbox).map(|f| f.id).unwrap_or_else(|| panic!("bandeja"));
+        let env = s
+            .store
+            .list_envelopes(inbox, 0, 50)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.message_id.is_some())
+            .unwrap_or_else(|| panic!("correo con Message-ID"));
+        let mid = env.message_id.clone().unwrap_or_default();
+        let link = |h: &str, id: &str| EmailLink {
+            kind: "case".into(),
+            id: id.into(),
+            label: id.into(),
+            how: "linked".into(),
+            remote_ref: None,
+            created: now,
+            instance: Some(h.into()),
+        };
+        s.store.add_email_link(&mid, &link(a, "caso-a")).unwrap_or_else(|e| panic!("{e}"));
+        s.store.add_email_link(&mid, &link(c, "caso-c")).unwrap_or_else(|e| panic!("{e}"));
+        s.iure.links_gen = s.iure.links_gen.wrapping_add(1);
+
+        let p = s.iure_panel(env.id);
+        assert_eq!(p.instances.iter().map(|(h, _)| h.as_str()).collect::<Vec<_>>(), [a, c]);
+        assert_eq!(p.instance.as_deref(), Some(a));
+        assert_eq!(p.links.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["caso-a"]);
+
+        s.iure_choose_instance(env.id, Some(c));
+        assert_eq!(s.prefs.iure_instance_by_account.values().collect::<Vec<_>>(), [&c.to_string()]);
+        let p = s.iure_panel(env.id);
+        assert_eq!(p.instance.as_deref(), Some(c));
+        assert!(p.status.is_ready() && p.loading);
+        assert_eq!(p.links.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["caso-c"]);
+        assert!(s.iure.want.as_ref().is_some_and(|(k, _, _)| k.starts_with(&format!("{c}#"))), "consulta a c");
+        assert!(matches!(s.iure_target(), Backend::Live(ref r) if r.account().host() == c));
+
+        // Un error de lo pedido a c la apaga a ella sola.
+        s.iure_on_error(&IureError::Expired);
+        assert!(s.iure.status.is_ready());
+        assert!(s.iure.extras.iter().any(|e| e.host == c && matches!(e.status, IureStatus::Expired { .. })));
+        // Sin sesión con c, el panel vuelve a la principal.
+        let p = s.iure_panel(env.id);
+        assert_eq!(p.instance.as_deref(), Some(a));
+
+        // Elegir la principal olvida la elección.
+        s.iure_choose_instance(env.id, None);
+        assert!(s.prefs.iure_instance_by_account.is_empty());
     }
 
     /// F9.5: otra instancia conectada copia su agenda a su propio calendario y lista (ids con su

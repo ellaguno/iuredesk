@@ -202,6 +202,29 @@ pub fn panel(app: &mut DeskApp, ui: &mut Ui, id: MessageId, p: &IurePanel) {
             ui.add(egui::Spinner::new().size(12.0));
         }
     });
+    // F9.6: con varias instancias conectadas, a cuál van el panel y sus acciones (se recuerda
+    // para la cuenta de correo del mensaje).
+    if p.instances.len() > 1 {
+        let current = p.instance.clone().unwrap_or_default();
+        let name = |h: &str| p.instances.iter().find(|(x, _)| x == h).map_or(h, |(_, n)| n.as_str()).to_string();
+        let mut chosen = current.clone();
+        let l = ui.label(small(ui, pick("Instance", "Instancia")));
+        egui::ComboBox::from_id_salt("iure-panel-instance")
+            .selected_text(name(&current))
+            .width(ui.available_width().min(220.0))
+            .show_ui(ui, |ui| {
+                for (h, n) in &p.instances {
+                    ui.selectable_value(&mut chosen, h.clone(), n.as_str()).on_hover_text(h.as_str());
+                }
+            })
+            .response
+            .labelled_by(l.id);
+        if chosen != current {
+            let primary = p.instances.first().map(|(h, _)| h.as_str()) == Some(chosen.as_str());
+            app.session.iure_choose_instance(id, (!primary).then_some(chosen.as_str()));
+        }
+        ui.add_space(2.0);
+    }
     ui.add_space(4.0);
     match &p.status {
         IureStatus::TermsRequired { .. } => {
@@ -405,7 +428,8 @@ pub fn panel(app: &mut DeskApp, ui: &mut Ui, id: MessageId, p: &IurePanel) {
         Act::Unlink(k, t) => app.session.iure_unlink(id, &k, &t),
         Act::Retry => app.session.iure_retry(),
         Act::OpenWeb => {
-            if let Some(u) = app.session.iure_web_url() {
+            let host = app.session.iure_focus_host();
+            if let Some(u) = app.session.iure_web_url_for(host.as_deref()) {
                 crate::open_url(&u);
             }
         }
@@ -972,7 +996,7 @@ pub fn bell(app: &mut DeskApp, ctx: &Context) {
         return;
     }
     let mut open = true;
-    let mut mark: Option<(bool, String, Option<String>)> = None;
+    let mut mark: Option<(bool, String, Option<String>, Option<String>)> = None;
     let mut all = false;
     let feed = app.session.iure_feed().clone();
     egui::Window::new(pick("Iurefficient notifications", "Avisos de Iurefficient"))
@@ -1007,7 +1031,7 @@ pub fn bell(app: &mut DeskApp, ctx: &Context) {
                         .interact(egui::Sense::click());
                     iurefficient_ui::a11y::button(&r, &i.title);
                     if r.clicked() {
-                        mark = Some((i.mention, i.id.clone(), i.link.clone()));
+                        mark = Some((i.mention, i.id.clone(), i.link.clone(), i.instance.clone()));
                     }
                     ui.add_space(4.0);
                 }
@@ -1016,9 +1040,10 @@ pub fn bell(app: &mut DeskApp, ctx: &Context) {
                 all = true;
             }
         });
-    if let Some((mention, id, link)) = mark {
+    if let Some((mention, id, link, host)) = mark {
         app.session.iure_mark_read(mention, &id);
-        if let (Some(l), Some(base)) = (link, app.session.iure_web_url()) {
+        // F9.6: la web de la instancia del aviso.
+        if let (Some(l), Some(base)) = (link, app.session.iure_web_url_for(host.as_deref())) {
             let url = if l.starts_with("https://") { l } else { format!("{}{}", base.trim_end_matches('/'), l) };
             crate::open_url(&url);
         }
