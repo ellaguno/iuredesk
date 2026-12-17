@@ -463,6 +463,8 @@ impl DeskApp {
 
     fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // P.13: antes de pintar nada, fuera los galleys guardados de un atlas que egui ya rehízo.
+        crate::widgets::drop_stale_galleys(&ctx);
         self.panes_prev = std::mem::take(&mut self.panes);
         self.start(&ctx);
         theme::refresh(&ctx);
