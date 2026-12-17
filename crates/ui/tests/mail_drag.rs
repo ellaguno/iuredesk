@@ -90,18 +90,18 @@ fn press(h: &mut Harness<'_, DeskApp>, pos: egui::Pos2, pressed: bool) {
         pressed,
         modifiers: egui::Modifiers::NONE,
     });
-    h.run();
+    h.run_steps(2);
 }
 
 /// Arrastra de `from` a `to` en pasos, como una mano; `shot` toma la captura antes de soltar.
 fn drag(h: &mut Harness<'_, DeskApp>, from: egui::Pos2, to: egui::Pos2, shot: Option<&str>) {
     h.hover_at(from);
-    h.run();
+    h.run_steps(2);
     press(h, from, true);
     for k in 1..=12 {
         let t = k as f32 / 12.0;
         h.hover_at(from + (to - from) * t);
-        h.run();
+        h.run_steps(2);
     }
     if let (Some(name), Some(d)) = (shot, std::env::var_os("IUREDESK_SHOT_DIR")) {
         h.render().unwrap().save(std::path::Path::new(&d).join(name)).unwrap();

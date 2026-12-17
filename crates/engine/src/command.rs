@@ -744,6 +744,15 @@ pub const COMMANDS: &[CommandSpec] = &[
     ),
     c("cal.view.week", "Calendar: week", "Calendario: semana", "calendar", Group::Calendar, "week semana"),
     c("cal.view.month", "Calendar: month", "Calendario: mes", "calendar", Group::Calendar, "month mes"),
+    // P.10: un calendario junto a otro en día y semanas.
+    c(
+        "cal.side_by_side",
+        "Calendars side by side",
+        "Calendarios lado a lado",
+        "calendar",
+        Group::Calendar,
+        "side by side split compare columns lado a lado juntos comparar columnas multi calendario",
+    ),
     c(
         "cal.view.agenda",
         "Calendar: agenda",

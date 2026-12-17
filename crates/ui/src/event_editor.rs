@@ -106,7 +106,19 @@ pub(crate) fn open_occurrence(app: &mut DeskApp, o: &Occurrence) {
 
 /// Aviso de crear rápido para `[start, end)` (horas locales) junto a `pos`.
 pub(crate) fn quick_create(app: &mut DeskApp, start: NaiveDateTime, end: NaiveDateTime, all_day: bool, pos: Pos2) {
-    match app.session.new_event_draft(start, end, all_day) {
+    quick_create_in(app, None, start, end, all_day, pos);
+}
+
+/// Como [`quick_create`], en el calendario `cal` (la franja de la vista lado a lado, P.10).
+pub(crate) fn quick_create_in(
+    app: &mut DeskApp,
+    cal: Option<iuredesk_model::CalendarId>,
+    start: NaiveDateTime,
+    end: NaiveDateTime,
+    all_day: bool,
+    pos: Pos2,
+) {
+    match app.session.new_event_draft_in(cal, start, end, all_day) {
         Some(draft) => app.calendar.editor.quick = Some(Quick { draft, pos, focused: false }),
         None => app
             .notice(Notice::info("Add an account with a calendar first.", "Primero agrega una cuenta con calendario.")),

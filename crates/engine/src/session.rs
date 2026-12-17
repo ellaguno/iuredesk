@@ -38,7 +38,7 @@ mod wizard;
 mod wks;
 
 pub use accounts::{ConnectionTest, kind_label, servers_editable, validate_account};
-pub use cal::{CalState, PimBackend, occurrence_start};
+pub use cal::{CalState, MAX_SIDE_BY_SIDE, PimBackend, occurrence_start};
 pub use contacts::{contact_display_name, contact_is_empty};
 pub use history::{ContactHistory, HISTORY_MESSAGES, HistoryMessage};
 pub use invites::{InviteDelivery, InviteSummary};

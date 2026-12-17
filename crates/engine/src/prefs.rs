@@ -235,6 +235,9 @@ pub struct Prefs {
     /// demás duplicados se ocultan solos (BUG-DUP).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shown_duplicate_calendars: Vec<u64>,
+    /// P.10: calendarios lado a lado (una franja por calendario visible en día y semanas).
+    #[serde(default)]
+    pub cal_side_by_side: bool,
     /// Segunda zona horaria en la rejilla del calendario (IANA).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secondary_tz: Option<String>,
@@ -526,6 +529,7 @@ impl Default for Prefs {
             task_view: crate::tasks_view::TaskView::default(),
             hidden_calendars: Vec::new(),
             shown_duplicate_calendars: Vec::new(),
+            cal_side_by_side: false,
             secondary_tz: None,
             notify_reminders: true,
             native_decorations: false,

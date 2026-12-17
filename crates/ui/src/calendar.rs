@@ -1,7 +1,8 @@
 //! Calendario: día, semana laboral, semana, mes y agenda; mini mes para navegar, calendarios por
 //! cuenta con color y casilla de mostrar/ocultar, segunda zona horaria, fila de días completos,
 //! eventos que se solapan en columnas, la línea de «ahora» y arrastrar para crear, mover y
-//! estirar (pasos de 15 minutos). El editor y el aviso de crear rápido viven en
+//! estirar (pasos de 15 minutos). Lado a lado (P.10): en día y semanas, una franja por calendario
+//! visible, cada una con sus días; crear en una franja crea en ese calendario. El editor y el aviso de crear rápido viven en
 //! [`crate::event_editor`].
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
@@ -314,6 +315,16 @@ fn top_bar(app: &mut DeskApp, ui: &mut Ui, anchor: NaiveDate, today: NaiveDate) 
             if v != view {
                 app.run(&ctx, &format!("cal.view.{}", v.key()));
             }
+            // P.10: calendarios lado a lado (en día y semanas).
+            ui.add_space(6.0);
+            let on = app.session.prefs.cal_side_by_side && view.is_grid();
+            let r = ui.selectable_label(on, pick("Side by side", "Lado a lado")).on_hover_text(pick(
+                "One column per visible calendar, to compare them",
+                "Una franja por cada calendario visible, para compararlos",
+            ));
+            if r.clicked() {
+                app.run(&ctx, "cal.side_by_side");
+            }
         });
     });
 }
@@ -335,7 +346,20 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
         app.session.prefs.secondary_tz.as_deref().and_then(|t| t.parse().ok());
     let gutter = if second.is_some() { 104.0 } else { 62.0 };
     let avail = ui.available_rect_before_wrap();
-    let col_w = ((avail.width() - gutter - 8.0) / days as f32).max(40.0);
+    // P.10: franjas por calendario (una sola, sin calendario, en la vista de siempre). Las
+    // columnas van franja por franja: la `k` es el día `k % days` de la franja `k / days`.
+    let cals = app.session.side_by_side_calendars();
+    let nl = (cals.len() as i64).max(1);
+    let ncols = days * nl;
+    let side = cals.len() > 1;
+    let lane_of = |cal: iuredesk_model::CalendarId| -> i64 {
+        if side { cals.iter().position(|c| c.id == cal).map_or(0, |i| i as i64) } else { 0 }
+    };
+    let lane_cal = |col: i64| -> Option<iuredesk_model::CalendarId> {
+        if side { cals.get(usize::try_from(col / days).unwrap_or(0)).map(|c| c.id) } else { None }
+    };
+    let day_idx = |col: i64| col.rem_euclid(days.max(1));
+    let col_w = ((avail.width() - gutter - 8.0) / ncols as f32).max(if side { 24.0 } else { 40.0 });
     let hh = hour_height(ui);
     let pointer = ui.ctx().pointer_interact_pos();
     let released = ui.input(|i| i.pointer.any_released());
@@ -345,8 +369,28 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
     }
 
     // Encabezado de días.
-    let (head, _) = ui.allocate_exact_size(vec2(avail.width(), if days == 1 { 52.0 } else { 46.0 }), Sense::hover());
+    let band = if side { 24.0 } else { 0.0 };
+    let (head, _) =
+        ui.allocate_exact_size(vec2(avail.width(), band + if days == 1 { 52.0 } else { 46.0 }), Sense::hover());
     let p = ui.painter_at(head);
+    // P.10: el nombre y color de cada calendario sobre su franja.
+    for (l, cal) in cals.iter().enumerate().filter(|_| side) {
+        let x0 = head.left() + gutter + col_w * (l as i64 * days) as f32;
+        let r = Rect::from_min_size(pos2(x0 + 2.0, head.top() + 2.0), vec2(col_w * days as f32 - 4.0, band - 4.0));
+        let col = rgb(cal.color.unwrap_or(0x3B82F6));
+        p.rect_filled(r, 4.0, mix(c.surface, col, if ui.visuals().dark_mode { 0.30 } else { 0.16 }));
+        p.rect_filled(Rect::from_min_max(r.min, pos2(r.left() + 4.0, r.bottom())), 2.0, col);
+        p.with_clip_rect(r.shrink2(vec2(6.0, 0.0))).text(
+            pos2(r.left() + 10.0, r.center().y),
+            Align2::LEFT_CENTER,
+            &cal.name,
+            theme::bold_font(ui.ctx(), 12.0),
+            c.text,
+        );
+        let resp = ui.interact(r, ui.scope_id().with(("lane", cal.id.get())), Sense::hover());
+        iurefficient_ui::a11y::label(&resp, &cal.name);
+    }
+    let head_top = head.top() + band;
     if let Some(z) = second {
         p.text(
             pos2(head.left() + 4.0, head.bottom() - 8.0),
@@ -356,19 +400,19 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
             c.text_muted,
         );
     }
-    for d in 0..days {
-        let day = mon + Duration::days(d);
-        let x = head.left() + gutter + col_w * d as f32;
+    for k in 0..ncols {
+        let day = mon + Duration::days(day_idx(k));
+        let x = head.left() + gutter + col_w * k as f32;
         let is_today = day == today;
         let label = weekday_short(day).to_uppercase();
         p.text(
-            pos2(x + 10.0, head.top() + 12.0),
+            pos2(x + 10.0, head_top + 12.0),
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(11.0),
             if is_today { c.accent } else { c.text_muted },
         );
-        let num_pos = pos2(x + 10.0, head.top() + 31.0);
+        let num_pos = pos2(x + 10.0, head_top + 31.0);
         if is_today {
             let g = p.layout_no_wrap(day.day().to_string(), theme::bold_font(ui.ctx(), 17.0), c.on_accent);
             let r = Rect::from_min_size(num_pos - vec2(4.0, g.size().y / 2.0 + 1.0), g.size() + vec2(8.0, 2.0));
@@ -381,7 +425,19 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
 
     // Fila de días completos (se puede arrastrar para crear o mover).
     let all_day: Vec<&Occurrence> = occ.iter().filter(|o| o.all_day).collect();
-    let lanes = all_day.len().clamp(1, 3);
+    // Fila de cada evento dentro de su franja (cada franja apila los suyos).
+    let mut per_lane = vec![0usize; usize::try_from(nl).unwrap_or(1)];
+    let rows: Vec<usize> = all_day
+        .iter()
+        .map(|o| {
+            let slot = per_lane.get_mut(usize::try_from(lane_of(o.calendar)).unwrap_or(0));
+            slot.map_or(0, |n| {
+                *n += 1;
+                *n - 1
+            })
+        })
+        .collect();
+    let lanes = per_lane.iter().copied().max().unwrap_or(0).clamp(1, 3);
     let ad_h = 8.0 + 22.0 * lanes as f32;
     let (ad, ad_resp) = ui.allocate_exact_size(vec2(avail.width(), ad_h), Sense::click_and_drag());
     iurefficient_ui::a11y::area(&ad_resp, pick("All-day events", "Eventos de todo el día"));
@@ -394,23 +450,27 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
         FontId::proportional(10.5),
         c.text_muted,
     );
-    let col_of = |x: f32| column_at(x - ad.left() - gutter, col_w, days);
+    let col_of = |x: f32| column_at(x - ad.left() - gutter, col_w, ncols);
     if ad_resp.drag_started()
         && let Some(pt) = pointer
         && pt.x > ad.left() + gutter
     {
         app.calendar.drag = Some(Drag::AllDayCreate { col: col_of(pt.x) });
     }
-    for (lane, o) in all_day.iter().take(3).enumerate() {
+    for (o, lane) in all_day.iter().zip(rows.iter().copied()) {
+        if lane >= 3 {
+            continue;
+        }
         let Some((d0, d1)) = o.days else { continue };
         let (d0, d1) = match (&app.calendar.drag, pointer) {
             (Some(Drag::AllDayMove { occ, grab_col }), Some(pt)) if occ.id == o.id && occ.start == o.start => {
-                move_days(d0, d1, col_of(pt.x) - grab_col)
+                move_days(d0, d1, day_idx(col_of(pt.x)) - day_idx(*grab_col))
             }
             _ => (d0, d1),
         };
-        let s = (d0 - mon).num_days().clamp(0, days);
-        let e = (d1 - mon).num_days().clamp(0, days);
+        let off = lane_of(o.calendar) * days;
+        let s = (d0 - mon).num_days().clamp(0, days) + off;
+        let e = (d1 - mon).num_days().clamp(0, days) + off;
         if e <= s {
             continue;
         }
@@ -441,8 +501,9 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
         }
     }
     if let (Some(Drag::AllDayCreate { col }), Some(pt)) = (&app.calendar.drag, pointer) {
-        let (a, b) = (*col, col_of(pt.x));
-        let (s, e) = (a.min(b), a.max(b) + 1);
+        let off = col / days * days;
+        let (a, b) = (day_idx(*col), day_idx(col_of(pt.x)));
+        let (s, e) = (a.min(b) + off, a.max(b) + 1 + off);
         let r = Rect::from_min_max(
             pos2(ad.left() + gutter + col_w * s as f32 + 2.0, ad.top() + 4.0),
             pos2(ad.left() + gutter + col_w * e as f32 - 3.0, ad.top() + 23.0),
@@ -454,13 +515,14 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
             Some(Drag::AllDayCreate { col }) => {
                 app.calendar.drag = None;
                 let b = pointer.map_or(col, |pt| col_of(pt.x));
-                let (d0, d1) = day_span(mon + Duration::days(col), mon + Duration::days(b));
-                event_editor::quick_create(app, at_minutes(d0, 0), at_minutes(d1, 0), true, ad.center_top());
+                let (d0, d1) = day_span(mon + Duration::days(day_idx(col)), mon + Duration::days(day_idx(b)));
+                let cal = lane_cal(col);
+                event_editor::quick_create_in(app, cal, at_minutes(d0, 0), at_minutes(d1, 0), true, ad.center_top());
             }
             Some(Drag::AllDayMove { occ, grab_col }) => {
                 app.calendar.drag = None;
                 if let (Some(pt), Some((d0, d1))) = (pointer, occ.days) {
-                    let delta = col_of(pt.x) - grab_col;
+                    let delta = day_idx(col_of(pt.x)) - day_idx(grab_col);
                     if delta != 0 {
                         let (n0, n1) = move_days(d0, d1, delta);
                         event_editor::reschedule(app, &occ, EventTime::Date(n0), EventTime::Date(n1));
@@ -489,10 +551,10 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
         let top = grid.top() + 4.0;
         let cols_left = grid.left() + gutter;
         let minute_at = |y: f32| y_to_minutes(y - top, hh);
-        let col_at = |x: f32| column_at(x - cols_left, col_w, days);
+        let col_at = |x: f32| column_at(x - cols_left, col_w, ncols);
         // Fondo de hoy y fines de semana.
-        for d in 0..days {
-            let day = mon + Duration::days(d);
+        for d in 0..ncols {
+            let day = mon + Duration::days(day_idx(d));
             let x = cols_left + col_w * d as f32;
             let r = Rect::from_min_max(pos2(x, top), pos2(x + col_w, top + hh * 24.0));
             if day == today && days > 1 {
@@ -500,7 +562,9 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
             } else if day.weekday().num_days_from_monday() >= 5 {
                 p.rect_filled(r, 0.0, c.surface_alt);
             }
-            p.vline(x, r.y_range(), Stroke::new(1.0, c.separator));
+            // Entre franjas, una raya más marcada.
+            let w = if side && d > 0 && d % days == 0 { 2.0 } else { 1.0 };
+            p.vline(x, r.y_range(), Stroke::new(w, if w > 1.0 { c.text_muted } else { c.separator }));
         }
         let second_off = second.map(|z| {
             use chrono::Offset;
@@ -547,21 +611,25 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
             && let Some(pt) = pointer
             && pt.x > cols_left
         {
-            let day = mon + Duration::days(col_at(pt.x));
+            let day = mon + Duration::days(day_idx(col_at(pt.x)));
             let (s, e) = create_span(minute_at(pt.y), minute_at(pt.y));
             let anchor_pos = pos2(cols_left + col_w * (col_at(pt.x) as f32 + 1.0), top + hh * s as f32 / 60.0);
-            event_editor::quick_create(app, at_minutes(day, s), at_minutes(day, e), false, anchor_pos);
+            let cal = lane_cal(col_at(pt.x));
+            event_editor::quick_create_in(app, cal, at_minutes(day, s), at_minutes(day, e), false, anchor_pos);
         }
         // Eventos con hora, por día y en columnas si se solapan.
         let dragging_id = match &app.calendar.drag {
             Some(Drag::Move { occ, moved: true, .. }) | Some(Drag::Resize { occ }) => Some((occ.id, occ.start)),
             _ => None,
         };
-        for d in 0..days {
-            let day = mon + Duration::days(d);
+        for d in 0..ncols {
+            let day = mon + Duration::days(day_idx(d));
             let x = cols_left + col_w * d as f32;
-            let mut todays: Vec<&Occurrence> =
-                occ.iter().filter(|o| !o.all_day && local(app, o.start).date() == day).collect();
+            let lane = d / days;
+            let mut todays: Vec<&Occurrence> = occ
+                .iter()
+                .filter(|o| !o.all_day && local(app, o.start).date() == day && lane_of(o.calendar) == lane)
+                .collect();
             todays.sort_by_key(|o| o.start);
             let spans: Vec<(i64, i64)> = todays
                 .iter()
@@ -611,6 +679,8 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
             }
         }
         // Vista previa del arrastre.
+        // Columna del día `d` en la franja `l` (`-1` si el día cae fuera de la vista).
+        let in_lane = |l: i64, d: i64| if (0..days).contains(&d) { l * days + d } else { -1 };
         if let Some(pt) = pointer {
             let preview: Option<(i64, i64, i64, String, u32)> = match &mut app.calendar.drag {
                 Some(Drag::Create { col, press_min }) => {
@@ -619,13 +689,13 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
                 }
                 Some(Drag::Move { occ, grab_min, moved }) => {
                     let (s0, e0) = (zone.local(occ.start), zone.local(occ.end));
-                    let delta_days = (mon + Duration::days(col_at(pt.x)) - s0.date()).num_days();
+                    let delta_days = (mon + Duration::days(day_idx(col_at(pt.x))) - s0.date()).num_days();
                     let delta_min = minute_at(pt.y) - *grab_min - (s0.hour() * 60 + s0.minute()) as f32;
                     let (ns, ne) = move_times(s0, e0, delta_days, delta_min);
                     if ns != s0 {
                         *moved = true;
                     }
-                    let col = (ns.date() - mon).num_days();
+                    let col = in_lane(lane_of(occ.calendar), (ns.date() - mon).num_days());
                     let em = if ne.date() > ns.date() { DAY_MIN } else { minutes_of(ne) };
                     moved.then_some((col, minutes_of(ns), em, occ.summary.clone(), occ.color))
                 }
@@ -633,14 +703,14 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
                     let (s0, e0) = (zone.local(occ.start), zone.local(occ.end));
                     let cur_end = (minute_at(pt.y) - minutes_of(e0) as f32) + 0.0;
                     let ne = resize_end(s0, e0, cur_end);
-                    let col = (s0.date() - mon).num_days();
+                    let col = in_lane(lane_of(occ.calendar), (s0.date() - mon).num_days());
                     let em = if ne.date() > s0.date() { DAY_MIN } else { minutes_of(ne) };
                     Some((col, minutes_of(s0), em, occ.summary.clone(), occ.color))
                 }
                 _ => None,
             };
             if let Some((col, s, e, label, color)) = preview
-                && (0..days).contains(&col)
+                && (0..ncols).contains(&col)
             {
                 let x = cols_left + col_w * col as f32;
                 let (y0, y1) = block_y(s, e, hh);
@@ -669,14 +739,15 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
         if released && let Some(drag) = app.calendar.drag.take() {
             match (drag, pointer) {
                 (Drag::Create { col, press_min }, Some(pt)) => {
-                    let day = mon + Duration::days(col);
+                    let day = mon + Duration::days(day_idx(col));
                     let (s, e) = create_span(press_min, minute_at(pt.y));
                     let anchor_pos = pos2(cols_left + col_w * (col as f32 + 1.0), top + hh * s as f32 / 60.0);
-                    event_editor::quick_create(app, at_minutes(day, s), at_minutes(day, e), false, anchor_pos);
+                    let cal = lane_cal(col);
+                    event_editor::quick_create_in(app, cal, at_minutes(day, s), at_minutes(day, e), false, anchor_pos);
                 }
                 (Drag::Move { occ, grab_min, moved: true }, Some(pt)) => {
                     let (s0, e0) = (zone.local(occ.start), zone.local(occ.end));
-                    let delta_days = (mon + Duration::days(col_at(pt.x)) - s0.date()).num_days();
+                    let delta_days = (mon + Duration::days(day_idx(col_at(pt.x))) - s0.date()).num_days();
                     let delta_min = minute_at(pt.y) - grab_min - (s0.hour() * 60 + s0.minute()) as f32;
                     let (ns, ne) = move_times(s0, e0, delta_days, delta_min);
                     if ns != s0 {
@@ -704,10 +775,12 @@ fn week_view(app: &mut DeskApp, ui: &mut Ui, mon: NaiveDate, days: i64, today: N
         let nd = ln.date();
         if nd >= mon && nd < mon + Duration::days(days) {
             let d = (nd - mon).num_days();
-            let x = cols_left + col_w * d as f32;
             let y = top + hh * ((ln.hour() * 60 + ln.minute()) as f32 / 60.0);
-            p.hline(x..=(x + col_w), y, Stroke::new(2.0, c.danger));
-            p.circle_filled(pos2(x, y), 4.5, c.danger);
+            for l in 0..nl {
+                let x = cols_left + col_w * (l * days + d) as f32;
+                p.hline(x..=(x + col_w), y, Stroke::new(2.0, c.danger));
+                p.circle_filled(pos2(x, y), 4.5, c.danger);
+            }
         }
     });
 }

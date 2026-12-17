@@ -29,6 +29,9 @@ use crate::calendar::schedule::Availability;
 use crate::lang::Text;
 use crate::{EngineError, Result};
 
+/// P.10: calendarios como máximo en la vista lado a lado (más no caben legibles).
+pub const MAX_SIDE_BY_SIDE: usize = 6;
+
 /// Invitaciones en caché.
 const INVITE_CACHE: usize = 256;
 
@@ -236,6 +239,23 @@ impl Session {
             "cal.today" => self.cal.anchor = None,
             "cal.prev" => self.cal.anchor = Some(shift(self.prefs.cal_view, anchor, false)),
             "cal.next" => self.cal.anchor = Some(shift(self.prefs.cal_view, anchor, true)),
+            "cal.side_by_side" => {
+                // Lado a lado es de las rejillas de horas: desde el mes o la agenda se pasa al día
+                // (y se pone, si no lo estaba); en el día o las semanas, se alterna.
+                if self.prefs.cal_view.is_grid() {
+                    self.prefs.cal_side_by_side = !self.prefs.cal_side_by_side;
+                } else {
+                    self.prefs.cal_side_by_side = true;
+                    self.prefs.cal_view = CalView::Day;
+                }
+                self.save_prefs();
+                if self.prefs.cal_side_by_side && self.side_by_side_calendars().is_empty() {
+                    return Ok(Outcome::Notice(Notice::info(
+                        "Side by side needs at least two visible calendars.",
+                        "Lado a lado necesita al menos dos calendarios visibles.",
+                    )));
+                }
+            }
             "cal.new_event" => {
                 let today = self.today();
                 let start = if anchor == today {
@@ -322,6 +342,43 @@ impl Session {
     pub fn writable_calendars(&self) -> Vec<iuredesk_model::Calendar> {
         let shared = self.shared_calendars();
         self.calendars.iter().filter(|c| !c.read_only && !shared.is_duplicate(c.id)).cloned().collect()
+    }
+
+    /// P.10: las franjas de la vista lado a lado, en el orden de la barra lateral: los calendarios
+    /// visibles (sin duplicados; un duplicado mostrado cuenta como su primario, donde se funden
+    /// sus apariciones), hasta [`MAX_SIDE_BY_SIDE`]. Vacío si la vista no está puesta o hay menos
+    /// de dos: entonces la rejilla es la de siempre.
+    pub fn side_by_side_calendars(&self) -> Vec<iuredesk_model::Calendar> {
+        if !self.prefs.cal_side_by_side {
+            return Vec::new();
+        }
+        let shared = self.shared_calendars();
+        let shown_dup = |id: CalendarId| {
+            shared.duplicates_of(id).into_iter().any(|d| self.prefs.shown_duplicate_calendars.contains(&d.get()))
+        };
+        let lanes: Vec<_> = self
+            .calendars
+            .iter()
+            .filter(|c| !shared.is_duplicate(c.id) && (!self.calendar_hidden(c.id) || shown_dup(c.id)))
+            .take(MAX_SIDE_BY_SIDE)
+            .cloned()
+            .collect();
+        if lanes.len() < 2 { Vec::new() } else { lanes }
+    }
+
+    /// Formulario para un evento nuevo en el calendario `cal` (la franja donde se creó, P.10); si no
+    /// se puede escribir en él, en el de omisión.
+    pub fn new_event_draft_in(
+        &self,
+        cal: Option<CalendarId>,
+        start: NaiveDateTime,
+        end: NaiveDateTime,
+        all_day: bool,
+    ) -> Option<EventDraft> {
+        match cal.filter(|c| self.writable_calendars().iter().any(|w| w.id == *c)) {
+            Some(c) => Some(EventDraft::new_at(c, start, end, all_day)),
+            None => self.new_event_draft(start, end, all_day),
+        }
     }
 
     /// Calendario para eventos nuevos: el primero visible y escribible.
