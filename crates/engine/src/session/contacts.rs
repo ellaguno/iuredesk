@@ -15,11 +15,14 @@ use iuredesk_pim_sync::ops::PimOp;
 use iuredesk_store::PimRef;
 
 use super::{Inverse, Notice, NoticeKind, Outcome, Session, store_err};
+use crate::contacts_dedup::{DupGroup, MAX_MERGE, find_duplicates, group_key, keeper_cmp, merge};
 use crate::lang::Text;
 use crate::{EngineError, Result};
 
 /// Contactos que se borran de una vez, como mucho.
 const MAX_DELETE: usize = 5_000;
+/// P.11: grupos «no son duplicados» que se recuerdan como mucho.
+const MAX_IGNORED_DUPLICATES: usize = 2_000;
 /// Largo máximo de un campo de una línea, de las notas y número de correos/teléfonos/direcciones.
 const MAX_FIELD: usize = 512;
 const MAX_NOTES: usize = 20_000;
@@ -398,32 +401,7 @@ impl Session {
 
     /// Borra contactos (local primero; el servidor se entera por la cola) con deshacer.
     pub fn delete_contacts(&mut self, ids: &[ContactId]) -> Result<Outcome> {
-        let mut snaps = Vec::new();
-        let mut read_only: Vec<String> = Vec::new();
-        for &id in ids.iter().take(MAX_DELETE) {
-            let Some(contact) = self.store.get_contact(id).map_err(store_err)? else { continue };
-            let book = self.store.get_address_book(contact.address_book).map_err(store_err)?;
-            if book.as_ref().is_some_and(|b| b.read_only) {
-                let name = book.map(|b| b.name).unwrap_or_default();
-                if !read_only.contains(&name) {
-                    read_only.push(name);
-                }
-                continue;
-            }
-            let raw = self.store.raw_object_data(PimRef::Contact(id)).ok().flatten().map(|(r, d)| (d, r.href, r.etag));
-            let r = match &self.pim.handle {
-                Some(h) => h.delete_contact(id),
-                None => iuredesk_pim_sync::ops::delete_contact(&self.store, id),
-            };
-            match r {
-                Ok(()) => snaps.push(ContactSnap { contact, raw }),
-                Err(PimError::ReadOnly) => {}
-                Err(e) => {
-                    self.contacts_changed();
-                    return Err(pim_err(e));
-                }
-            }
-        }
+        let (snaps, read_only) = self.remove_contacts(ids)?;
         self.contacts_changed();
         self.contact_selection.retain(|id| !snaps.iter().any(|s| s.contact.id == *id));
         let books = read_only.join(", ");
@@ -455,6 +433,38 @@ impl Session {
         };
         self.push_undo(what, vec![(Inverse::Contacts(snaps), None)]);
         Ok(Outcome::Notice(Notice { kind: NoticeKind::Success, text, undo: true, secs: None }))
+    }
+
+    /// Quita contactos (sin deshacer propio): devuelve lo quitado, para deshacer, y las libretas
+    /// de solo lectura que se saltaron.
+    fn remove_contacts(&mut self, ids: &[ContactId]) -> Result<(Vec<ContactSnap>, Vec<String>)> {
+        let mut snaps = Vec::new();
+        let mut read_only: Vec<String> = Vec::new();
+        for &id in ids.iter().take(MAX_DELETE) {
+            let Some(contact) = self.store.get_contact(id).map_err(store_err)? else { continue };
+            let book = self.store.get_address_book(contact.address_book).map_err(store_err)?;
+            if book.as_ref().is_some_and(|b| b.read_only) {
+                let name = book.map(|b| b.name).unwrap_or_default();
+                if !read_only.contains(&name) {
+                    read_only.push(name);
+                }
+                continue;
+            }
+            let raw = self.store.raw_object_data(PimRef::Contact(id)).ok().flatten().map(|(r, d)| (d, r.href, r.etag));
+            let r = match &self.pim.handle {
+                Some(h) => h.delete_contact(id),
+                None => iuredesk_pim_sync::ops::delete_contact(&self.store, id),
+            };
+            match r {
+                Ok(()) => snaps.push(ContactSnap { contact, raw }),
+                Err(PimError::ReadOnly) => {}
+                Err(e) => {
+                    self.contacts_changed();
+                    return Err(pim_err(e));
+                }
+            }
+        }
+        Ok((snaps, read_only))
     }
 
     /// Deshace un borrado de contactos (desde `undo_last`): si el borrado aún no salió de la
@@ -551,8 +561,130 @@ impl Session {
         Ok(())
     }
 
+    /// P.11: grupos de contactos duplicados (se recalculan cuando cambian los contactos).
+    pub fn contact_duplicates(&mut self) -> Vec<DupGroup> {
+        if self.contacts_cache.is_none() || self.dup_cache.is_none() {
+            let all = self.contacts().to_vec();
+            let books = self.store.address_books().unwrap_or_default();
+            let writable = |b: iuredesk_model::AddressBookId| books.iter().any(|x| x.id == b && !x.read_only);
+            self.dup_cache = Some(find_duplicates(&all, writable, &self.prefs.ignored_duplicates));
+        }
+        self.dup_cache.clone().unwrap_or_default()
+    }
+
+    /// P.11: funde los contactos en uno (el más completo, que recibe lo que le falte) y quita los
+    /// demás. Con deshacer: vuelve todo a como estaba.
+    pub fn merge_contacts(&mut self, ids: &[ContactId]) -> Result<Outcome> {
+        let Some((name, n, steps)) = self.merge_inner(ids)? else {
+            return Ok(Outcome::Notice(Notice::info(
+                "Select at least two contacts (not groups, and not from read-only address books).",
+                "Selecciona al menos dos contactos (no grupos ni de libretas de solo lectura).",
+            )));
+        };
+        let text =
+            Text::new(format!("Merged {n} contacts into «{name}»"), format!("Se fusionaron {n} contactos en «{name}»"));
+        self.push_undo(text.clone(), steps);
+        Ok(Outcome::Notice(Notice { kind: NoticeKind::Success, text, undo: true, secs: None }))
+    }
+
+    /// P.11: funde todos los grupos de duplicados de una vez (un solo deshacer). Con más de un
+    /// grupo pide confirmación, salvo `contacts.merge_duplicates:yes`.
+    pub(crate) fn run_merge_duplicates(&mut self, arg: Option<&str>) -> Result<Outcome> {
+        let groups = self.contact_duplicates();
+        if groups.is_empty() {
+            return Ok(Outcome::Notice(Notice::info("No duplicate contacts.", "No hay contactos duplicados.")));
+        }
+        let g = groups.len();
+        if g > 1 && arg != Some("yes") {
+            return Ok(Outcome::Confirm {
+                text: Text::new(
+                    format!("Merge {g} groups of duplicate contacts? Nothing is lost and you can undo it right after."),
+                    format!(
+                        "¿Fusionar {g} grupos de contactos duplicados? No se pierde nada y puedes deshacerlo justo después."
+                    ),
+                ),
+                yes: Text::new(format!("Merge {g}"), format!("Fusionar {g}")),
+                command: "contacts.merge_duplicates:yes".into(),
+            });
+        }
+        let mut all_steps = Vec::new();
+        let mut merged = 0usize;
+        for grp in groups.iter().take(MAX_DELETE) {
+            if let Some((_, _, steps)) = self.merge_inner(&grp.ids)? {
+                all_steps.extend(steps);
+                merged = merged.saturating_add(1);
+            }
+        }
+        let text = Text::new(
+            format!("Merged {merged} groups of duplicate contacts"),
+            format!("Se fusionaron {merged} grupos de contactos duplicados"),
+        );
+        self.push_undo(text.clone(), all_steps);
+        Ok(Outcome::Notice(Notice { kind: NoticeKind::Success, text, undo: true, secs: None }))
+    }
+
+    /// Funde sin apuntar el deshacer: (nombre del que queda, cuántos eran, pasos para deshacer).
+    fn merge_inner(&mut self, ids: &[ContactId]) -> Result<Option<(String, usize, Vec<(Inverse, Option<u64>)>)>> {
+        let mut cs = Vec::new();
+        for &id in ids.iter().take(MAX_MERGE) {
+            let Some(c) = self.store.get_contact(id).map_err(store_err)? else { continue };
+            let writable = self.address_book_of(c.address_book).is_some_and(|b| !b.read_only);
+            if writable && !c.is_group() && !cs.iter().any(|x: &Contact| x.id == c.id) {
+                cs.push(c);
+            }
+        }
+        if cs.len() < 2 {
+            return Ok(None);
+        }
+        cs.sort_by(keeper_cmp);
+        let (keep, rest) = cs.split_at(1);
+        let Some(keep) = keep.first() else { return Ok(None) };
+        let merged = merge(keep, rest);
+        let mut steps = Vec::new();
+        if merged != *keep {
+            match &self.pim.handle {
+                Some(h) => h.save_contact(&merged, None),
+                None => iuredesk_pim_sync::ops::save_contact(&self.store, &merged, None),
+            }
+            .map_err(pim_err)?;
+            steps.push((Inverse::ContactEdit(Box::new(keep.clone())), None));
+        }
+        let gone: Vec<ContactId> = rest.iter().map(|c| c.id).collect();
+        let (snaps, _) = self.remove_contacts(&gone)?;
+        if !snaps.is_empty() {
+            steps.push((Inverse::Contacts(snaps), None));
+        }
+        self.contacts_changed();
+        self.contact_selection = vec![keep.id];
+        let name = contact_display_name(&merged).unwrap_or_default();
+        Ok(Some((name, cs.len(), steps)))
+    }
+
+    /// P.11: «no son duplicados»: el grupo ya no se propone (se recuerda en preferencias).
+    pub fn ignore_duplicates(&mut self, ids: &[ContactId]) -> Outcome {
+        let cs: Vec<Contact> =
+            ids.iter().take(MAX_MERGE).filter_map(|&id| self.store.get_contact(id).ok().flatten()).collect();
+        if cs.len() < 2 {
+            return Outcome::Done;
+        }
+        let key = group_key(&cs);
+        if !self.prefs.ignored_duplicates.contains(&key) {
+            self.prefs.ignored_duplicates.push(key);
+            // Acotado: los más viejos se olvidan.
+            let extra = self.prefs.ignored_duplicates.len().saturating_sub(MAX_IGNORED_DUPLICATES);
+            self.prefs.ignored_duplicates.drain(..extra);
+            self.save_prefs();
+        }
+        self.dup_cache = None;
+        Outcome::Notice(Notice::info(
+            "They won't be suggested as duplicates again.",
+            "Ya no se propondrán como duplicados.",
+        ))
+    }
+
     fn contacts_changed(&mut self) {
         self.contacts_cache = None;
+        self.dup_cache = None;
         self.data_gen = self.data_gen.wrapping_add(1);
     }
 }

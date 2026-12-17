@@ -18,6 +18,7 @@ pub mod body;
 pub mod calendar;
 pub mod command;
 pub mod compose;
+pub mod contacts_dedup;
 pub mod context;
 pub mod crash;
 pub mod iure;

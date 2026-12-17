@@ -217,6 +217,7 @@ pub fn command(app: &mut DeskApp, ctx: &Context, id: &str) {
         },
         "contacts.new" => crate::contact_editor::open_new(app),
         "contacts.new_group" => crate::contact_editor::open_new_group(app),
+        "contacts.duplicates" => crate::dedup_ui::open(app),
         "contacts.edit" => match app.session.contact_selection() {
             [id] => {
                 let id = *id;

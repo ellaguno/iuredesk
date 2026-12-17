@@ -492,6 +492,7 @@ impl DeskApp {
             || self.import.modal()
             || self.rules.modal()
             || self.attach.modal()
+            || crate::dedup_ui::is_open(self)
             || self.today.weather.setup_open
             || self.show_shortcuts
             || !self.crash.is_empty();
@@ -540,6 +541,7 @@ impl DeskApp {
         crate::event_editor::show(self, &ctx);
         crate::task_editor::show(self, &ctx);
         crate::contact_editor::show(self, &ctx);
+        crate::dedup_ui::show(self, &ctx);
         crate::shortcuts_ui::show(self, &ctx);
         crate::opened::frame(self, &ctx);
         crate::reminders::show(self, &ctx);
@@ -696,6 +698,11 @@ impl DeskApp {
     /// UX-24: texto del campo de búsqueda del correo (pruebas).
     pub fn mail_search(&self) -> &str {
         &self.mail.search
+    }
+
+    /// P.11: ¿está abierta la revisión de duplicados? (pruebas)
+    pub fn duplicates_open(&self) -> bool {
+        crate::dedup_ui::is_open(self)
     }
 
     /// UX-10: ¿está abierto el editor de contactos? (pruebas)

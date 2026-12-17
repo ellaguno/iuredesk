@@ -21,6 +21,7 @@ mod compose;
 mod compose_images;
 mod contact_editor;
 mod crash_ui;
+mod dedup_ui;
 mod diagnostics;
 mod diagram_ui;
 mod event_editor;

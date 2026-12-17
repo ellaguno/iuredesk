@@ -369,6 +369,31 @@ pub const COMMANDS: &[CommandSpec] = &[
         Group::App,
         "contact edit person editar contacto",
     ),
+    // P.11: contactos duplicados.
+    c(
+        "contacts.duplicates",
+        "Find duplicate contacts…",
+        "Buscar contactos duplicados…",
+        "contacts",
+        Group::App,
+        "duplicate dedup merge clean repeated duplicados repetidos fusionar limpiar unificar",
+    ),
+    c(
+        "contacts.merge",
+        "Merge selected contacts",
+        "Fusionar contactos seleccionados",
+        "contacts",
+        Group::App,
+        "merge combine join duplicate fusionar combinar unir duplicado",
+    ),
+    c(
+        "contacts.merge_duplicates",
+        "Merge all duplicate contacts",
+        "Fusionar todos los contactos duplicados",
+        "contacts",
+        Group::App,
+        "merge all duplicates dedup fusionar todos duplicados repetidos",
+    ),
     // F5.4: imprimir / PDF y correo seguro (los atiende la UI).
     c("print.message", "Print…", "Imprimir…", "print", Group::Mail, "print imprimir impresora"),
     c("print.message_pdf", "Save as PDF…", "Guardar como PDF…", "export", Group::Mail, "pdf export exportar guardar"),

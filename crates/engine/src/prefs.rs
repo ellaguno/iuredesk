@@ -269,6 +269,9 @@ pub struct Prefs {
     /// Mostrar en Contactos los contactos sin ningún dato.
     #[serde(default)]
     pub show_empty_contacts: bool,
+    /// P.11: grupos marcados «no son duplicados» (los UID de cada grupo, ordenados).
+    #[serde(default)]
+    pub ignored_duplicates: Vec<Vec<String>>,
     /// S1.12: revisar la ortografía al escribir (redactor, notas, eventos).
     #[serde(default = "yes")]
     pub spell_check: bool,
@@ -540,6 +543,7 @@ impl Default for Prefs {
             text_scale_pct: default_text_scale(),
             crisp_text: false,
             show_empty_contacts: false,
+            ignored_duplicates: Vec::new(),
             spell_check: true,
             spell_languages: default_spell_languages(),
             today_background: Default::default(),

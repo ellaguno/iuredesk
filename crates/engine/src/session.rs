@@ -477,6 +477,8 @@ pub struct Session {
     contacts_cache: Option<Vec<Contact>>,
     /// UX-28: dirección (minúsculas) → foto del contacto; se rehace con `contacts_cache`.
     photo_index: HashMap<String, iuredesk_model::BlobHash>,
+    /// P.11: grupos de duplicados (se borra cuando cambian los contactos).
+    dup_cache: Option<Vec<crate::contacts_dedup::DupGroup>>,
     /// Contactos seleccionados en la lista.
     contact_selection: Vec<iuredesk_model::ContactId>,
     /// Nota enfocada (F7.1).
@@ -582,6 +584,7 @@ impl Session {
             shared_add: None,
             contacts_cache: None,
             photo_index: HashMap::new(),
+            dup_cache: None,
             contact_selection: Vec::new(),
             note_focus: None,
             notes_available: true,
@@ -1384,6 +1387,7 @@ impl Session {
             b if b.starts_with("tasks.view.") => self.module == Module::Tasks,
             "tasks.open_iure" | "tasks.open_project" => self.module == Module::Tasks,
             "contacts.edit" => self.contact_selection.len() == 1,
+            "contacts.merge" => self.contact_selection.len() >= 2,
             "mail.delete" | "contacts.delete" if self.module == Module::Contacts || base == "contacts.delete" => {
                 !self.contact_selection.is_empty()
             }
@@ -1427,6 +1431,10 @@ impl Session {
                 "contacts.delete" | "contacts.edit" => {
                     Notice::info("Select a contact first.", "Primero selecciona un contacto.")
                 }
+                "contacts.merge" => Notice::info(
+                    "Select the contacts to merge (two or more).",
+                    "Selecciona los contactos que quieres fusionar (dos o más).",
+                ),
                 "mail.delete" if self.module == Module::Contacts => {
                     Notice::info("Select a contact first.", "Primero selecciona un contacto.")
                 }
@@ -1451,6 +1459,13 @@ impl Session {
                 Ok(Outcome::Assist("contacts.new".into()))
             }
             "contacts.edit" => Ok(Outcome::Assist("contacts.edit".into())),
+            // P.11: duplicados (la revisión la abre la UI; fusionar va por aquí).
+            "contacts.duplicates" => Ok(Outcome::Assist("contacts.duplicates".into())),
+            "contacts.merge" => {
+                let ids = self.contact_selection.clone();
+                self.merge_contacts(&ids)
+            }
+            "contacts.merge_duplicates" => self.run_merge_duplicates(arg),
             // F5.1: grupo nuevo (lista de distribución); el editor lo abre la UI.
             "contacts.new_group" => Ok(Outcome::Assist("contacts.new_group".into())),
             // «Nuevo» en Notas es una nota.
@@ -2351,6 +2366,7 @@ impl Session {
                 .filter(|(e, _)| !e.is_empty())
                 .collect();
             self.contacts_cache = Some(all);
+            self.dup_cache = None;
         }
         self.contacts_cache.as_deref().unwrap_or(&[])
     }

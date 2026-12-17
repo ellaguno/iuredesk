@@ -45,6 +45,8 @@ pub struct PimState {
     /// UX-10: editor de contactos y contacto que la lista debe seleccionar y mostrar.
     pub(crate) contact_editor: Option<crate::contact_editor::ContactEditor>,
     pub(crate) reveal_contact: Option<ContactId>,
+    /// P.11: revisión de contactos duplicados abierta.
+    pub(crate) dup_open: bool,
     /// S1.37: caso al que «Por caso» debe llevar la vista (desde la tarjeta «Proyectos»).
     pub(crate) reveal_case: Option<String>,
     /// P.3: carpeta de notas de una cuenta de correo (iCloud) abierta en Notas, y su nota elegida.
@@ -118,6 +120,23 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
                 }
             });
         });
+        // P.11: si hay duplicados, un aviso discreto que abre la revisión.
+        let dups = app.session.contact_duplicates().len();
+        if dups > 0 {
+            let c = theme::colors(ui);
+            let text = if dups == 1 {
+                pick("1 possible duplicate · Review", "1 posible duplicado · Revisar").to_string()
+            } else {
+                format!("{dups} {}", pick("possible duplicates · Review", "posibles duplicados · Revisar"))
+            };
+            let r = ui.add(
+                egui::Button::new(RichText::new(text).color(c.accent).size(theme::density(&ctx).small_size()))
+                    .frame(false),
+            );
+            if r.clicked() {
+                app.run(&ctx, "contacts.duplicates");
+            }
+        }
         ui.add_space(6.0);
         if app.pim.contact_cols.is_empty() {
             app.pim.contact_cols = vec![Column::new(pick("Name", "Nombre"), 200.0).grow()];
@@ -540,10 +559,17 @@ fn contact_menu(app: &mut DeskApp, resp: &egui::Response) {
     let ctx = resp.ctx.clone();
     let mut delete = false;
     let mut edit = false;
+    let mut merge = false;
     let n = app.pim.contact_list.selection.len();
     egui::Popup::context_menu(resp).show(|ui| {
         if n == 1 && icons::menu_item(ui, Some(Icon::Rename), pick("Edit…", "Editar…")).clicked() {
             edit = true;
+            ui.close();
+        }
+        if n > 1
+            && icons::menu_item(ui, Some(Icon::Contacts), &format!("{} ({n})", pick("Merge", "Fusionar"))).clicked()
+        {
+            merge = true;
             ui.close();
         }
         let label = if n > 1 {
@@ -561,6 +587,13 @@ fn contact_menu(app: &mut DeskApp, resp: &egui::Response) {
     }
     if edit {
         app.run(&ctx, "contacts.edit");
+    }
+    if merge {
+        app.run(&ctx, "contacts.merge");
+        if let Some(&keep) = app.session.contact_selection().first() {
+            app.pim.reveal_contact = Some(keep);
+            app.pim.contact_list.selection.clear();
+        }
     }
 }
 
