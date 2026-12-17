@@ -365,7 +365,7 @@ pub(crate) fn my_cases(app: &DeskApp) -> Vec<CaseLine> {
             });
             let line = by.entry(case.id.clone()).or_insert(CaseLine { case, pending: 0, overdue: 0, next_due: None });
             line.pending += 1;
-            if due.is_some_and(|d| d < today) {
+            if t.is_overdue(app.session.now(), today) {
                 line.overdue += 1;
             }
             if let Some(d) = due.filter(|d| *d >= today) {
