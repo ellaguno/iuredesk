@@ -2392,12 +2392,13 @@ impl Session {
 
     /// Tareas pendientes que vencen hoy o antes (panel «Hoy»).
     pub fn due_tasks(&self) -> Vec<Task> {
-        let end = self.zone.day_start(self.today() + Duration::days(1));
+        // P.13: por fecha local (la de una tarea de día completo es la suya, no su medianoche UTC).
+        let today = self.today();
         let mut out: Vec<Task> = self
             .task_lists()
             .into_iter()
             .flat_map(|l| self.store.tasks(l.id).unwrap_or_default())
-            .filter(|t| !t.is_done() && t.due.as_ref().is_some_and(|d| d.to_utc() < end))
+            .filter(|t| !t.is_done() && t.due.as_ref().is_some_and(|d| crate::today::due_date(d, self.zone) <= today))
             .collect();
         out.sort_by_key(|t| t.due.as_ref().map(|d| d.to_utc()));
         out

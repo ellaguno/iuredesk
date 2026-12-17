@@ -1835,15 +1835,16 @@ pub(crate) fn task_row(app: &mut DeskApp, ui: &mut Ui, t: &Task, writable: bool)
     let x = box_r.right() + 12.0;
     let mut right = rect.right() - 8.0;
     if let Some(due) = &t.due {
-        let local = zone.local(due.to_utc());
-        let dd = local.date();
+        // P.13: la fecha de una tarea de día completo es la suya, no la de su medianoche UTC
+        // pasada a la zona local (en México eso la corría un día atrás).
+        let dd = iuredesk_engine::today::due_date(due, zone);
         let time = match due {
-            iuredesk_model::EventTime::DateTime { .. } => format!(" {}", local.format("%H:%M")),
+            iuredesk_model::EventTime::DateTime { utc, .. } => format!(" {}", zone.local(*utc).format("%H:%M")),
             iuredesk_model::EventTime::Date(_) => String::new(),
         };
         let (txt, col) = if done {
             (dd.format("%d/%m").to_string(), c.text_muted)
-        } else if dd < today {
+        } else if t.is_overdue(app.session.now(), today) {
             (format!("{} · {}", pick("Overdue", "Vencida"), dd.format("%d/%m")), c.danger)
         } else if dd == today {
             (format!("{}{time}", pick("Today", "Hoy")), c.accent)

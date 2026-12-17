@@ -28,6 +28,32 @@ fn data(out: Result<ToolOutput, ToolError>) -> Value {
     }
 }
 
+/// P.13: en una zona detrás de UTC, de noche (en UTC ya es mañana), la tarea que vence hoy (solo
+/// fecha) no sale vencida; la de ayer, sí. `iuredesk-cli tareas` mostraba «!» en las de hoy.
+#[test]
+fn mis_tareas_vencida_por_dia_local() {
+    use iuredesk_model::{EventTime, Task, TaskList};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let list = store.put_task_list(&TaskList { name: "L".into(), ..TaskList::default() }).unwrap();
+    let day = |d| EventTime::Date(chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap());
+    for (title, d) in [("hoy", 17), ("ayer", 16)] {
+        store.put_task(&Task { list, summary: title.into(), due: Some(day(d)), ..Task::default() }).unwrap();
+    }
+    // 21:00 del 17 en Ciudad de México = 03:00 del 18 en UTC.
+    let c = ToolContext {
+        now: Utc.with_ymd_and_hms(2026, 12, 18, 3, 0, 0).unwrap(),
+        spanish: true,
+        zone: "America/Mexico_City".parse().unwrap(),
+    };
+    let r = data(dispatch(&store, "mis_tareas", &json!({}), &c));
+    let overdue = |title: &str| {
+        r["tasks"].as_array().unwrap().iter().find(|t| t["title"] == title).map(|t| t["overdue"].clone()).unwrap()
+    };
+    assert_eq!(overdue("hoy"), json!(false), "{r}");
+    assert_eq!(overdue("ayer"), json!(true), "{r}");
+}
+
 #[test]
 fn herramientas_sobre_el_buzon_de_ejemplo() {
     let dir = tempfile::tempdir().unwrap();

@@ -876,7 +876,7 @@ fn today_panel(app: &mut DeskApp, ui: &mut Ui) {
     if !tasks.is_empty() {
         ui.add_space(4.0);
         for t in tasks.iter().take(3) {
-            let overdue = t.due.as_ref().is_some_and(|d| d.to_utc() < zone.day_start(today));
+            let overdue = t.is_overdue(app.session.now(), today);
             let resp = ui
                 .horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
