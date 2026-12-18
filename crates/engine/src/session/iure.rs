@@ -730,6 +730,22 @@ impl Session {
         self.notices.push(Notice::success(format!("Connected to {host} too"), format!("También conectado a {host}")));
     }
 
+    /// F9: el nombre (alias o host) de cada instancia conectada, `(host, nombre)`, para decir en
+    /// «Mi día» y en «Por caso» de cuál viene cada cosa. Vacío con menos de dos conectadas.
+    pub fn iure_instance_labels(&self) -> Vec<(String, String)> {
+        let ready: Vec<IureInstance> = self.iure_instance_list().into_iter().filter(|i| i.status.is_ready()).collect();
+        if ready.len() < 2 {
+            return Vec::new();
+        }
+        ready
+            .into_iter()
+            .map(|i| {
+                let label = iure::clip(i.label(), 40);
+                (i.host, label)
+            })
+            .collect()
+    }
+
     /// F9.6: las instancias que IureDesk conoce (la principal primero): las conectadas y, en la
     /// app, las del registro compartido aunque no se hayan podido conectar.
     pub fn iure_instance_list(&self) -> Vec<IureInstance> {
@@ -2678,7 +2694,7 @@ impl Session {
     // ------------------------------------------------------------------ agenda en el almacén
 
     /// Instancia conectada (`host[:puerto]`): la de la sesión o, sin ella, la del estado.
-    pub(crate) fn iure_instance(&self) -> Option<String> {
+    pub fn iure_instance(&self) -> Option<String> {
         match &self.iure.backend {
             Backend::Live(s) => Some(s.account().host()),
             _ => self.iure.status.host().map(str::to_string),
@@ -2964,6 +2980,36 @@ impl Session {
     /// ¿La tarea es de la lista «Iurefficient»?
     pub fn is_iure_task(&self, list: TaskListId) -> bool {
         self.store.get_task_list(list).ok().flatten().is_some_and(|l| iure::is_tasks_path(&l.remote_path))
+    }
+
+    /// Captura y pruebas: con el Iurefficient de ejemplo, una segunda instancia «conectada» con la
+    /// agenda y los avisos de ejemplo (mismos ids de caso que la principal, a propósito).
+    #[doc(hidden)]
+    pub fn iure_demo_second_instance(&mut self, host: &str, email: &str) {
+        let status = IureStatus::Ready { host: host.to_string(), email: email.to_string(), name: None };
+        let mut extra = Extra::new(host.to_string(), status, None);
+        extra.feed = iure::sample::feed();
+        let items: Vec<iure::FeedItem> = extra
+            .feed
+            .items
+            .iter()
+            .take(2)
+            .cloned()
+            .map(|mut i| {
+                i.id = format!("{host}-{}", i.id);
+                i.instance = Some(host.to_string());
+                i
+            })
+            .collect();
+        let unread = items.iter().filter(|i| !i.read).count() as u64;
+        self.iure.extras.push(extra);
+        self.iure_apply_agenda_for(host, &iure::sample::agenda(self.now()));
+        let mut merged = self.iure.merged.items.clone();
+        for (n, i) in items.into_iter().enumerate() {
+            merged.insert(n.saturating_mul(2).min(merged.len()), i);
+        }
+        self.iure.merged = Feed { items: merged, unread: self.iure.merged.unread.saturating_add(unread) };
+        self.data_gen = self.data_gen.wrapping_add(1);
     }
 
     /// Mensaje de prueba: ¿hay consulta del panel esperando? (pruebas).

@@ -100,7 +100,7 @@ impl Session {
                 let feed = self.iure_feed();
                 let mut items: Vec<_> = feed.items.iter().filter(|i| !i.read).take(6).cloned().collect();
                 items.extend(feed.items.iter().filter(|i| i.read).take(6usize.saturating_sub(items.len())).cloned());
-                Some(IureDigest { host: host.clone(), unread: feed.unread, items })
+                Some(IureDigest { host: host.clone(), unread: feed.unread, items, labels: self.iure_instance_labels() })
             }
             _ => None,
         };
@@ -125,6 +125,8 @@ impl Session {
             calendars: self.calendars.clone(),
             hidden: self.hidden_calendar_ids(),
             iure,
+            iure_labels: self.iure_instance_labels(),
+            iure_primary: self.iure_instance(),
         }
     }
 

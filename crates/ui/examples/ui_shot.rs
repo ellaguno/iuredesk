@@ -4,6 +4,7 @@
 //!  [--module today|mail|calendar|contacts|notes|tasks|assistant|onboarding|provider|manual|duplicate] [--at HH:MM] [--palette[=texto]]
 //!  [--html] [--month] [--view day|agenda|week|work_week|month] [--editor] [--invite] [--compose] [--send-warning] [--contact-photos] [--contact-group[=edit]] [--sig-logo] [--quick-steps] [--lang en|es] [--size 1440x900] [--ppp 1]
 //!  [--ai reading|datascope|compose|triage|chat|minutes|panel] [--weather] [--today-edit] [--no-ai] [--import]
+//!  [--two-instances]
 //!  [--native-decorations | --chrome adwaita|windows|macos] [--hc] [--crop-height N]
 //!  [--reader] [--focus] [--context-collapsed] [--strip] [--attachments [--attachments-menu]] [--emoji]
 //!  [--note] [--contact-editor[=new]] [--meeting[=email]] [--google-description] [--today-bg color|gradient|image|commons-demo|commons]`
@@ -255,6 +256,11 @@ fn main() -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(10));
     }
     session.poll();
+    // F9: `--two-instances`: una segunda instancia de Iurefficient conectada (para «Mi día»).
+    if args.iter().any(|a| a == "--two-instances") {
+        session.iure_demo_second_instance("notaria.iurefficient.com", "ana@notaria.mx");
+        session.poll();
+    }
     if session.module == Module::Mail && !onboarding {
         let html = args.iter().any(|a| a == "--html");
         // UX-5: avisos de la propia instancia (`demo.iurefficient.com` en el ejemplo) para la

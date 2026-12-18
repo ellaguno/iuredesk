@@ -335,7 +335,10 @@ pub fn card(app: &mut DeskApp, ui: &mut Ui) {
     let es = iuredesk_engine::lang::spanish();
     let waiting = app.today.projects.data.is_empty() && app.today.projects.asked.is_some();
     let data = app.today.projects.data.clone();
-    let case_urls: Vec<Option<String>> = cases.iter().map(|l| app.session.iure_case_url(&l.case.id)).collect();
+    // F9: cada caso se abre en la web de su instancia y, con varias, dice de cuál es.
+    let case_urls: Vec<Option<String>> =
+        cases.iter().map(|l| app.session.iure_case_url_in(&l.case.id, l.instance.as_deref())).collect();
+    let labels = app.session.iure_instance_labels();
     let plan_urls: Vec<Option<String>> = app
         .today
         .projects
@@ -375,7 +378,11 @@ pub fn card(app: &mut DeskApp, ui: &mut Ui) {
                             }
                         }
                         let ink = if l.overdue > 0 { c.danger } else { c.text_muted };
-                        ui.label(RichText::new(case_counts(l)).color(ink).size(theme::density(ui.ctx()).small_size()));
+                        let counts = match iuredesk_engine::iure::instance_label(&labels, None, l.instance.as_deref()) {
+                            Some(name) => format!("{name} · {}", case_counts(l)),
+                            None => case_counts(l),
+                        };
+                        ui.label(RichText::new(counts).color(ink).size(theme::density(ui.ctx()).small_size()));
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let name = ui
                                 .add(

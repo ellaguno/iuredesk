@@ -213,8 +213,9 @@ pub(crate) fn board(
     let mut acts = Vec::new();
     let cols = columns(in_progress);
     let cases = app.session.task_cases();
-    let known = known_cases(&cases);
-    let case_of = |t: &Task| case_for(t, &cases, &known).map(|c| c.title);
+    let primary = app.session.iure_instance();
+    let known = known_cases(&cases, primary.as_deref());
+    let case_of = |t: &Task| case_for(t, &cases, &known, primary.as_deref()).map(|c| c.case.title);
     let (cancelled, active): (Vec<Task>, Vec<Task>) =
         tasks.into_iter().partition(|t| t.status == TaskStatus::Cancelled && !t.is_done());
     // Teclado: Alt+← / Alt+→ mueve la tarea elegida de columna.
@@ -317,22 +318,41 @@ fn mentions(text: &str, number: &str) -> bool {
 pub(crate) fn case_for(
     t: &Task,
     cases: &HashMap<String, iuredesk_store::TaskCase>,
-    known: &[iuredesk_store::TaskCase],
-) -> Option<iuredesk_store::TaskCase> {
-    if let Some(c) = t.remote_id.as_ref().and_then(|r| cases.get(r)) {
-        return Some(c.clone());
+    known: &[CaseRef],
+    primary: Option<&str>,
+) -> Option<CaseRef> {
+    if let Some((rid, c)) = t.remote_id.as_ref().and_then(|r| cases.get_key_value(r)) {
+        return Some(CaseRef { instance: case_instance(rid, primary), case: c.clone() });
     }
     known
         .iter()
-        .find(|c| mentions(&t.summary, case_number(&c.title)) || mentions(&t.description, case_number(&c.title)))
+        .find(|c| {
+            mentions(&t.summary, case_number(&c.case.title)) || mentions(&t.description, case_number(&c.case.title))
+        })
         .cloned()
 }
 
-/// Los casos conocidos (los de las tareas de Iurefficient), sin repetir.
-pub(crate) fn known_cases(cases: &HashMap<String, iuredesk_store::TaskCase>) -> Vec<iuredesk_store::TaskCase> {
-    let mut v: Vec<iuredesk_store::TaskCase> = cases.values().cloned().collect();
-    v.sort_by(|a, b| a.id.cmp(&b.id));
-    v.dedup_by(|a, b| a.id == b.id);
+/// F9: un caso y la instancia de Iurefficient de la que viene: dos instancias pueden repetir el
+/// id de un caso, y no son el mismo.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CaseRef {
+    /// `host[:puerto]`; `None` solo sin ninguna instancia conocida.
+    pub instance: Option<String>,
+    pub case: iuredesk_store::TaskCase,
+}
+
+/// La instancia del id remoto de una tarea; los de antes de F9.5 (sin ella) son de la principal.
+fn case_instance(remote_id: &str, primary: Option<&str>) -> Option<String> {
+    iuredesk_engine::iure::parse_remote_id(remote_id).and_then(|(h, _)| h).or(primary).map(str::to_string)
+}
+
+/// Los casos conocidos (los de las tareas de Iurefficient), sin repetir el mismo caso de la misma
+/// instancia.
+pub(crate) fn known_cases(cases: &HashMap<String, iuredesk_store::TaskCase>, primary: Option<&str>) -> Vec<CaseRef> {
+    let mut v: Vec<CaseRef> =
+        cases.iter().map(|(rid, c)| CaseRef { instance: case_instance(rid, primary), case: c.clone() }).collect();
+    v.sort_by(|a, b| a.case.id.cmp(&b.case.id).then_with(|| a.instance.cmp(&b.instance)));
+    v.dedup_by(|a, b| a.case.id == b.case.id && a.instance == b.instance);
     v
 }
 
@@ -340,6 +360,8 @@ pub(crate) fn known_cases(cases: &HashMap<String, iuredesk_store::TaskCase>) -> 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CaseLine {
     pub case: iuredesk_store::TaskCase,
+    /// F9: instancia del caso (`host[:puerto]`).
+    pub instance: Option<String>,
     pub pending: usize,
     pub overdue: usize,
     pub next_due: Option<chrono::NaiveDate>,
@@ -352,18 +374,26 @@ pub(crate) fn my_cases(app: &DeskApp) -> Vec<CaseLine> {
     if cases.is_empty() {
         return Vec::new();
     }
-    let known = known_cases(&cases);
+    let primary = app.session.iure_instance();
+    let known = known_cases(&cases, primary.as_deref());
     let today = app.session.today();
     let zone = app.session.zone();
-    let mut by: HashMap<String, CaseLine> = HashMap::new();
+    // F9: por caso **y** por instancia.
+    let mut by: HashMap<(Option<String>, String), CaseLine> = HashMap::new();
     for l in app.session.task_lists() {
         for t in app.session.tasks(l.id).into_iter().filter(|t| !t.is_done() && t.status != TaskStatus::Cancelled) {
-            let Some(case) = case_for(&t, &cases, &known) else { continue };
+            let Some(CaseRef { instance, case }) = case_for(&t, &cases, &known, primary.as_deref()) else { continue };
             let due = t.due.as_ref().map(|d| match d {
                 iuredesk_model::EventTime::Date(d) => *d,
                 iuredesk_model::EventTime::DateTime { utc, .. } => zone.local(*utc).date(),
             });
-            let line = by.entry(case.id.clone()).or_insert(CaseLine { case, pending: 0, overdue: 0, next_due: None });
+            let line = by.entry((instance.clone(), case.id.clone())).or_insert(CaseLine {
+                case,
+                instance,
+                pending: 0,
+                overdue: 0,
+                next_due: None,
+            });
             line.pending += 1;
             if t.is_overdue(app.session.now(), today) {
                 line.overdue += 1;
@@ -402,19 +432,23 @@ pub(crate) fn by_case(app: &mut DeskApp, ui: &mut Ui) -> Vec<BoardAct> {
     let mut acts = Vec::new();
     let lists = app.session.task_lists();
     let cases = app.session.task_cases();
-    let known = known_cases(&cases);
-    let mut groups: HashMap<Option<iuredesk_store::TaskCase>, Vec<(Task, bool)>> = HashMap::new();
+    let primary = app.session.iure_instance();
+    let known = known_cases(&cases, primary.as_deref());
+    let labels = app.session.iure_instance_labels();
+    let mut groups: HashMap<Option<CaseRef>, Vec<(Task, bool)>> = HashMap::new();
     for l in &lists {
         let writable = app.session.iure_can_write() || !app.session.is_iure_task(l.id);
         for t in app.session.tasks(l.id).into_iter().filter(|t| !t.is_done() && t.status != TaskStatus::Cancelled) {
-            let case = case_for(&t, &cases, &known);
+            let case = case_for(&t, &cases, &known, primary.as_deref());
             groups.entry(case).or_default().push((t, writable));
         }
     }
-    let mut keys: Vec<Option<iuredesk_store::TaskCase>> = groups.keys().cloned().collect();
+    let mut keys: Vec<Option<CaseRef>> = groups.keys().cloned().collect();
     // Los casos por nombre; «Sin caso» al final.
     keys.sort_by(|a, b| match (a, b) {
-        (Some(x), Some(y)) => x.title.to_lowercase().cmp(&y.title.to_lowercase()),
+        (Some(x), Some(y)) => {
+            x.case.title.to_lowercase().cmp(&y.case.title.to_lowercase()).then_with(|| x.instance.cmp(&y.instance))
+        }
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => std::cmp::Ordering::Equal,
@@ -433,9 +467,14 @@ pub(crate) fn by_case(app: &mut DeskApp, ui: &mut Ui) -> Vec<BoardAct> {
             ui.add_space(10.0);
             let head = ui.horizontal(|ui| {
                 match &key {
-                    Some(case) => {
+                    Some(r) => {
                         badge(ui, &terms.0, BadgeKind::Accent);
-                        ui.label(RichText::new(&case.title).strong().color(c.text));
+                        ui.label(RichText::new(&r.case.title).strong().color(c.text));
+                        // F9: con varias instancias, de cuál es.
+                        if let Some(name) = iuredesk_engine::iure::instance_label(&labels, None, r.instance.as_deref())
+                        {
+                            badge(ui, name, BadgeKind::Neutral);
+                        }
                     }
                     None => {
                         ui.label(
@@ -448,15 +487,15 @@ pub(crate) fn by_case(app: &mut DeskApp, ui: &mut Ui) -> Vec<BoardAct> {
                 ui.label(RichText::new(items.len().to_string()).color(c.text_muted));
             });
             // S1.37: venir desde «Mi día» a este caso: la vista llega hasta él.
-            if let Some(case) = &key
-                && app.pim.reveal_case.as_deref() == Some(case.id.as_str())
+            if let Some(r) = &key
+                && app.pim.reveal_case.as_deref() == Some(r.case.id.as_str())
             {
                 head.response.scroll_to_me(Some(egui::Align::TOP));
                 app.pim.reveal_case = None;
             }
             // El plan de IureProject de este caso (si se sigue): su estado y abrirlo.
-            if let Some(case) = &key {
-                for (file, line) in crate::today_projects::plans_for_case(app, &case.id) {
+            if let Some(r) = &key {
+                for (file, line) in crate::today_projects::plans_for_case(app, &r.case.id) {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                         icons::paint(ui.painter(), r, Icon::Gantt, c.text_muted, c.accent);
@@ -491,11 +530,34 @@ mod tests {
     fn a_task_that_names_a_case_number_joins_it() {
         let c = iuredesk_store::TaskCase { id: "c-241".into(), title: "241/2026 · Arrendamiento".into() };
         let cases: HashMap<String, iuredesk_store::TaskCase> = [("iure:1".to_string(), c.clone())].into();
-        let known = known_cases(&cases);
+        let known = known_cases(&cases, Some("a.mx"));
         let t = |s: &str| Task { summary: s.into(), ..Default::default() };
-        assert_eq!(case_for(&t("Presentar escrito caso 241/2026"), &cases, &known), Some(c.clone()));
-        assert_eq!(case_for(&t("Ver 1241/2026"), &cases, &known), None, "otro número");
-        assert_eq!(case_for(&t("Ver 241/20267"), &cases, &known), None);
-        assert_eq!(case_for(&t("Comprar pan"), &cases, &known), None);
+        let found = CaseRef { instance: Some("a.mx".into()), case: c.clone() };
+        assert_eq!(case_for(&t("Presentar escrito caso 241/2026"), &cases, &known, Some("a.mx")), Some(found));
+        assert_eq!(case_for(&t("Ver 1241/2026"), &cases, &known, Some("a.mx")), None, "otro número");
+        assert_eq!(case_for(&t("Ver 241/20267"), &cases, &known, Some("a.mx")), None);
+        assert_eq!(case_for(&t("Comprar pan"), &cases, &known, Some("a.mx")), None);
+    }
+
+    /// F9: dos instancias con el mismo id de caso son dos casos (antes se juntaban en uno).
+    #[test]
+    fn the_same_case_id_in_two_instances_is_two_cases() {
+        let a = iuredesk_store::TaskCase { id: "c1".into(), title: "Arrendamiento".into() };
+        let b = iuredesk_store::TaskCase { id: "c1".into(), title: "Sucesión".into() };
+        let cases: HashMap<String, iuredesk_store::TaskCase> = [
+            (iuredesk_engine::iure::remote_id("a.mx", "t1"), a.clone()),
+            (iuredesk_engine::iure::remote_id("b.mx", "t1"), b.clone()),
+            // De antes de F9.5, sin instancia: de la principal.
+            ("iure:t9".to_string(), a.clone()),
+        ]
+        .into();
+        let known = known_cases(&cases, Some("a.mx"));
+        assert_eq!(known.len(), 2, "{known:?}");
+        let task =
+            |host: &str| Task { remote_id: Some(iuredesk_engine::iure::remote_id(host, "t1")), ..Default::default() };
+        let in_a = case_for(&task("a.mx"), &cases, &known, Some("a.mx"));
+        let in_b = case_for(&task("b.mx"), &cases, &known, Some("a.mx"));
+        assert_eq!(in_a, Some(CaseRef { instance: Some("a.mx".into()), case: a }));
+        assert_eq!(in_b, Some(CaseRef { instance: Some("b.mx".into()), case: b }));
     }
 }

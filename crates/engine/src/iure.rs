@@ -80,8 +80,21 @@ pub enum IureStatus {
 // F9.4: las rutas de lo copiado de cada instancia viven en el almacén (también las lee el
 // servidor MCP, que no depende del motor).
 pub use iuredesk_store::iure_paths::{
-    LEGACY_CALENDAR_PATH, LEGACY_TASKS_PATH, calendar_path, is_calendar_path, is_tasks_path, path_instance, tasks_path,
+    LEGACY_CALENDAR_PATH, LEGACY_TASKS_PATH, calendar_path, is_calendar_path, is_tasks_path, iure_source,
+    path_instance, tasks_path,
 };
+
+/// F9: nombre para mostrar de la instancia `host` (`None` = lo de antes de F9.4, que es de la
+/// principal) entre `labels` (`(host, nombre)`, de `Session::iure_instance_labels`). `None` si
+/// no está, y siempre con una sola instancia conectada (`labels` vacío): no hace falta decirlo.
+pub fn instance_label<'a>(
+    labels: &'a [(String, String)],
+    primary: Option<&str>,
+    host: Option<&str>,
+) -> Option<&'a str> {
+    let host = host.or(primary)?;
+    labels.iter().find(|(h, _)| h == host).map(|(_, l)| l.as_str())
+}
 
 /// F9.5: id remoto de lo copiado de una instancia (cita o tarea): `iure:<host>|<id>`. Antes de
 /// F9.5 era `iure:<id>`, sin instancia; [`parse_remote_id`] lee los dos.

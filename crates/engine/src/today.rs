@@ -115,6 +115,8 @@ pub struct AgendaItem {
     pub join: Option<MeetingLink>,
     /// Viene del calendario «Iurefficient».
     pub iurefficient: bool,
+    /// F9: con varias instancias, el nombre de la suya.
+    pub iure_label: Option<String>,
 }
 
 /// Estado de la próxima cita respecto a «ahora».
@@ -205,6 +207,16 @@ pub struct IureDigest {
     pub unread: u64,
     /// Sin leer primero; luego los recientes (hasta 6).
     pub items: Vec<FeedItem>,
+    /// F9: `(host, nombre)` de cada instancia conectada; vacío con una sola. Con varias, los
+    /// avisos son de todas y cada uno dice de cuál viene.
+    pub labels: Vec<(String, String)>,
+}
+
+impl IureDigest {
+    /// F9: nombre de la instancia de un aviso (`None` con una sola instancia).
+    pub fn label_of(&self, item: &FeedItem) -> Option<&str> {
+        crate::iure::instance_label(&self.labels, Some(&self.host), item.instance.as_deref())
+    }
 }
 
 /// El resumen del día.
@@ -387,6 +399,10 @@ pub struct DayInput {
     /// (contacto, nombre, fecha de nacimiento).
     pub birthdays: Vec<(ContactId, String, NaiveDate)>,
     pub iure: Option<IureDigest>,
+    /// F9: `(host, nombre)` de las instancias conectadas (vacío con una) y la principal, para la
+    /// insignia de las tareas de cada una.
+    pub iure_labels: Vec<(String, String)>,
+    pub iure_primary: Option<String>,
 }
 
 /// Cómo se ve un sobre de entrada desde la bandeja.
@@ -443,7 +459,14 @@ pub fn build(i: &DayInput) -> DaySummary {
         };
         let google = list.is_some_and(|l| l.remote_path.starts_with(iuredesk_pim_sync::GOOGLE_TASKS_LIST_PREFIX));
         let badge = match &source {
-            TaskSource::Iurefficient => "Iurefficient".to_string(),
+            // F9: con varias instancias, también de cuál («Iurefficient · Notaría»).
+            TaskSource::Iurefficient => match list.and_then(|l| {
+                let host = crate::iure::iure_source(&l.remote_path).flatten();
+                crate::iure::instance_label(&i.iure_labels, i.iure_primary.as_deref(), host)
+            }) {
+                Some(name) => format!("Iurefficient · {name}"),
+                None => "Iurefficient".to_string(),
+            },
             // F7.1: Google Tasks (la lista suele llamarse «Mis tareas», como las demás).
             _ if google && !list_name.is_empty() => format!("Google · {list_name}"),
             _ if google => "Google".to_string(),
@@ -485,6 +508,10 @@ pub fn build(i: &DayInput) -> DaySummary {
             calendar: cal(o.calendar).map(|c| c.name.clone()).unwrap_or_default(),
             join: meeting_link(&[&o.location, text]),
             iurefficient: cal(o.calendar).is_some_and(|c| crate::iure::is_calendar_path(&c.remote_path)),
+            iure_label: cal(o.calendar)
+                .and_then(|c| crate::iure::iure_source(&c.remote_path))
+                .and_then(|host| crate::iure::instance_label(&i.iure_labels, i.iure_primary.as_deref(), host))
+                .map(str::to_string),
         }
     };
     let (day_start, day_end, next_end) = (
@@ -780,6 +807,9 @@ pub struct GatherArgs {
     /// Calendarios ocultos por el usuario.
     pub hidden: Vec<u64>,
     pub iure: Option<IureDigest>,
+    /// Ver [`DayInput::iure_labels`].
+    pub iure_labels: Vec<(String, String)>,
+    pub iure_primary: Option<String>,
 }
 
 /// Lee del almacén lo que necesita [`build`]. Lento (segundo plano); nunca falla: lo que no se
@@ -899,6 +929,8 @@ pub fn gather(store: &Store, a: GatherArgs) -> DayInput {
         class,
         birthdays,
         iure: a.iure,
+        iure_labels: a.iure_labels,
+        iure_primary: a.iure_primary,
     }
 }
 
@@ -1025,6 +1057,51 @@ mod tests {
         assert_eq!(s.tasks.upcoming[0].badge, "Google · Mis tareas", "F7.1: insignia de Google Tasks");
         assert_eq!(s.tasks.upcoming[1].source, TaskSource::Local);
         assert!(!s.tasks.is_empty());
+    }
+
+    /// F9: con dos instancias conectadas, la insignia dice de cuál viene la tarea; con una, no.
+    #[test]
+    fn iurefficient_tasks_name_their_instance_when_there_are_several() {
+        let mut i = input();
+        i.lists = vec![
+            list(1, "Iurefficient", Some(98), IURE_TASKS_PATH),
+            list(2, "Iurefficient", Some(99), &crate::iure::tasks_path("notaria.mx")),
+        ];
+        i.tasks = vec![
+            task(1, 1, "De la principal", Some(d(2026, 10, 27)), 1),
+            task(2, 2, "De la otra", Some(d(2026, 10, 27)), 5),
+        ];
+        let badges = |i: &DayInput| {
+            let s = build(i);
+            s.tasks.today.iter().map(|t| (t.task.id, t.badge.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(badges(&i), vec![(TaskId(1), "Iurefficient".into()), (TaskId(2), "Iurefficient".into())]);
+        i.iure_primary = Some("despacho.mx".into());
+        i.iure_labels = vec![("despacho.mx".into(), "Despacho".into()), ("notaria.mx".into(), "Notaría".into())];
+        assert_eq!(
+            badges(&i),
+            vec![(TaskId(1), "Iurefficient · Despacho".into()), (TaskId(2), "Iurefficient · Notaría".into())]
+        );
+    }
+
+    /// F9: cada aviso dice su instancia (sin ella, la principal); con una sola, nada.
+    #[test]
+    fn notices_name_their_instance_when_there_are_several() {
+        let item = |instance: Option<&str>| FeedItem {
+            mention: false,
+            id: "n1".into(),
+            title: "Nuevo comentario".into(),
+            message: None,
+            link: None,
+            read: false,
+            created_at: None,
+            instance: instance.map(str::to_string),
+        };
+        let mut d = IureDigest { host: "despacho.mx".into(), ..Default::default() };
+        assert_eq!(d.label_of(&item(Some("notaria.mx"))), None);
+        d.labels = vec![("despacho.mx".into(), "Despacho".into()), ("notaria.mx".into(), "Notaría".into())];
+        assert_eq!(d.label_of(&item(None)), Some("Despacho"));
+        assert_eq!(d.label_of(&item(Some("notaria.mx"))), Some("Notaría"));
     }
 
     #[test]

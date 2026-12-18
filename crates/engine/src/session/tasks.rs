@@ -393,11 +393,16 @@ impl Session {
 
     /// UX-29: la página de un caso (proyecto) en la web de Iurefficient.
     pub fn iure_case_url(&self, case_id: &str) -> Option<String> {
+        self.iure_case_url_in(case_id, None)
+    }
+
+    /// F9: el caso en la web de su instancia (`None` = la principal).
+    pub fn iure_case_url_in(&self, case_id: &str, instance: Option<&str>) -> Option<String> {
         let id = case_id.trim();
         if id.is_empty() {
             return None;
         }
-        let base = self.iure_web_url()?;
+        let base = self.iure_web_url_for(instance)?;
         Some(format!("{}/dashboard/cases/{}", base.trim_end_matches('/'), url_component(id)))
     }
 

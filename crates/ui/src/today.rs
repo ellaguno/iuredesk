@@ -1045,7 +1045,12 @@ fn timeline_row(app: &DeskApp, ui: &mut Ui, e: &AgendaItem, now: DateTime<Utc>) 
         right -= w + 26.0;
     }
     if e.iurefficient {
-        right -= tag(ui, pos2(right, rect.top() + 5.0), "Iurefficient", crate::widgets::rgb(IURE_COLOR)) + 6.0;
+        // F9: con varias instancias, también de cuál.
+        let name = match &e.iure_label {
+            Some(l) => format!("Iurefficient · {l}"),
+            None => "Iurefficient".to_string(),
+        };
+        right -= tag(ui, pos2(right, rect.top() + 5.0), &name, crate::widgets::rgb(IURE_COLOR)) + 6.0;
     }
     let title_font =
         if past { theme::body_font(&ctx) } else { theme::medium_font(&ctx, theme::density(&ctx).body_size()) };
@@ -1353,7 +1358,13 @@ fn iure_card(ui: &mut Ui, s: &DaySummary, now: DateTime<Utc>, acts: &mut Vec<Act
         .flat_map(|l| l.iter())
         .filter(|t| t.source == TaskSource::Iurefficient)
         .count();
-    let go = card(ui, Icon::Bell, "Iurefficient", &iu.host, Some(pick("Open", "Abrir")), |ui| {
+    // F9: con varias instancias los avisos son de todas: la cabecera las cuenta en vez de nombrar
+    // solo la principal, y cada aviso dice de cuál viene.
+    let detail = match iu.labels.len() {
+        0 | 1 => iu.host.clone(),
+        n => format!("{n} {}", pick("instances", "instancias")),
+    };
+    let go = card(ui, Icon::Bell, "Iurefficient", &detail, Some(pick("Open", "Abrir")), |ui| {
         let c = theme::colors(ui);
         let ctx = ui.ctx().clone();
         if iure_events + iure_tasks > 0 {
@@ -1374,7 +1385,8 @@ fn iure_card(ui: &mut Ui, s: &DaySummary, now: DateTime<Utc>, acts: &mut Vec<Act
             return;
         }
         for it in iu.items.iter().take(4) {
-            let (rect, resp) = row(ui, if it.message.is_some() { 40.0 } else { 26.0 }, &it.title);
+            let two_lines = it.message.is_some() || iu.label_of(it).is_some();
+            let (rect, resp) = row(ui, if two_lines { 40.0 } else { 26.0 }, &it.title);
             let ir = Rect::from_min_size(pos2(rect.left(), rect.top() + 5.0), vec2(16.0, 16.0));
             let ic = if it.mention { Icon::Comment } else { Icon::Bell };
             icons::paint(ui.painter(), ir, ic, if it.read { c.text_muted } else { c.accent }, c.accent);
@@ -1392,7 +1404,13 @@ fn iure_card(ui: &mut Ui, s: &DaySummary, now: DateTime<Utc>, acts: &mut Vec<Act
                 if it.read { c.text_muted } else { c.text },
                 rect.right() - x,
             );
-            if let Some(m) = &it.message {
+            let from = iu.label_of(it);
+            let second = match (from, &it.message) {
+                (Some(f), Some(m)) => Some(format!("{f} · {m}")),
+                (Some(f), None) => Some(f.to_string()),
+                (None, m) => m.clone(),
+            };
+            if let Some(m) = &second {
                 text_at(ui, pos2(x, rect.top() + 21.0), m, theme::small_font(&ctx), c.text_muted, rect.right() - x);
             }
             if !it.read {
