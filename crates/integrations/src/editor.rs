@@ -3,8 +3,9 @@
 //! Deep links que entiende IureEditor (ver `iureditor/src-tauri/src/lib.rs`):
 //! - `iureditor://open?path=<ruta absoluta>`
 //! - `iureditor://insert?text=<texto>&path=<ruta opcional>`: inserta en el cursor del documento.
-//! - `iureditor://iurefficient/doc?case=<id>&doc=<id>&name=<archivo>&title=<proyecto>`: abre un
-//!   documento de la instancia (IureEditor lo baja como espejo local).
+//! - `iureditor://iurefficient/doc?case=<id>&doc=<id>&name=<archivo>&title=<proyecto>&instance=<host>`:
+//!   abre un documento de la instancia (IureEditor lo baja como espejo local y guarda las
+//!   versiones en esa instancia). Sin `instance`, la del panel de IureEditor.
 //!
 //! El enlace se abre con el manejador del SO; si eso falla (esquema sin registrar) y la app está
 //! instalada, se lanza el ejecutable con el enlace como argumento, que IureEditor también acepta.
@@ -50,6 +51,8 @@ pub enum EditorTarget {
         file_name: Option<String>,
         /// Título del caso/proyecto.
         case_title: Option<String>,
+        /// F9.9: instancia (`host[:puerto]`) del documento; `None` = la de IureEditor.
+        instance: Option<String>,
     },
 }
 
@@ -89,7 +92,7 @@ pub fn editor_link(target: &EditorTarget) -> Result<String> {
             }
             "insert"
         }
-        EditorTarget::IurefficientDoc { case_id, doc_id, file_name, case_title } => {
+        EditorTarget::IurefficientDoc { case_id, doc_id, file_name, case_title, instance } => {
             if doc_id.trim().is_empty() {
                 return Err(IntegrationError::InvalidInput("falta el id del documento".into()));
             }
@@ -102,6 +105,9 @@ pub fn editor_link(target: &EditorTarget) -> Result<String> {
             }
             if let Some(t) = case_title {
                 q.append_pair("title", t);
+            }
+            if let Some(h) = instance.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+                q.append_pair("instance", h);
             }
             "iurefficient/doc"
         }
@@ -168,9 +174,20 @@ mod tests {
             doc_id: "99".into(),
             file_name: Some("demanda.md".into()),
             case_title: Some("Pérez".into()),
+            instance: None,
         })
         .unwrap();
         assert_eq!(l, "iureditor://iurefficient/doc?case=12&doc=99&name=demanda.md&title=P%C3%A9rez");
+        // F9.9: con la instancia del documento.
+        let l = editor_link(&EditorTarget::IurefficientDoc {
+            case_id: None,
+            doc_id: "99".into(),
+            file_name: None,
+            case_title: None,
+            instance: Some("5.ds.iurefficient.com".into()),
+        })
+        .unwrap();
+        assert_eq!(l, "iureditor://iurefficient/doc?doc=99&instance=5.ds.iurefficient.com");
         // El enlace se puede volver a leer como lo hace IureEditor.
         let u = url::Url::parse(&l).unwrap();
         assert_eq!(format!("{}{}", u.host_str().unwrap_or(""), u.path()), "iurefficient/doc");
@@ -182,8 +199,13 @@ mod tests {
         assert!(editor_link(&EditorTarget::Insert { text: String::new(), path: None }).is_err());
         let big = "x".repeat(MAX_INSERT_CHARS + 1);
         assert!(editor_link(&EditorTarget::Insert { text: big, path: None }).is_err());
-        let doc =
-            EditorTarget::IurefficientDoc { case_id: None, doc_id: " ".into(), file_name: None, case_title: None };
+        let doc = EditorTarget::IurefficientDoc {
+            case_id: None,
+            doc_id: " ".into(),
+            file_name: None,
+            case_title: None,
+            instance: None,
+        };
         assert!(editor_link(&doc).is_err());
     }
 }

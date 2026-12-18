@@ -313,7 +313,13 @@ fn iureditor_por_deep_link() {
     // Sin manejador del esquema: se lanza el ejecutable con el enlace.
     let rec = Arc::new(Recorder { fail_urls: true, ..Recorder::default() });
     let s = s.with_opener(rec.clone());
-    let doc = EditorTarget::IurefficientDoc { case_id: None, doc_id: "7".into(), file_name: None, case_title: None };
+    let doc = EditorTarget::IurefficientDoc {
+        case_id: None,
+        doc_id: "7".into(),
+        file_name: None,
+        case_title: None,
+        instance: None,
+    };
     assert!(s.open_in_iureditor(&doc).unwrap().is_ready());
     let launched = rec.launched.lock().unwrap();
     let (prog, args) = launched.first().unwrap();
