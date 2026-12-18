@@ -600,6 +600,11 @@ mod tests {
         ] {
             assert!(rel.contains(want), "falta {want} en release.yml");
         }
+        // Fallos de la publicación de 0.1.0-beta.24/25: `grep -q` en tubería con pipefail, rutas
+        // del .deb sin «./» (cargo-packager) y el DisplayName leído de dos Application a la vez.
+        assert!(!rel.contains("| grep -q"), "grep -q en tubería con pipefail en release.yml");
+        assert!(!rel.contains("'./usr/bin/"), "el .deb de cargo-packager no lleva «./»");
+        assert!(rel.contains("Where-Object { $_.Id -eq 'IureDesk' }"), "DisplayName de la app principal");
     }
 
     /// El identificador del paquete es el AUMID y el `CFBundleIdentifier` que usa la app.

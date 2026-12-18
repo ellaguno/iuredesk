@@ -197,11 +197,12 @@ jobs:
         run: |
           set -euo pipefail
           # La lista va a un archivo: con pipefail, `grep -q` cierra la tubería al primer acierto
-          # y tar/dpkg-deb fallan por «write error» aunque el archivo esté.
+          # y tar/dpkg-deb fallan por «write error» aunque el archivo esté. cargo-packager guarda
+          # las rutas del .deb sin «./» delante (usr/bin/…).
           tar -tzf dist/iuredesk-*-x86_64-linux.tar.gz > "$RUNNER_TEMP/tgz.txt"
           dpkg-deb -c dist/*-linux-x64.deb > "$RUNNER_TEMP/deb.txt"
           grep -q '/iuredesk-cli$' "$RUNNER_TEMP/tgz.txt" || { echo "::error::falta iuredesk-cli en el .tar.gz"; exit 1; }
-          grep -q './usr/bin/iuredesk-cli$' "$RUNNER_TEMP/deb.txt" || { echo "::error::falta iuredesk-cli en el .deb"; exit 1; }
+          grep -qE '(^|[ /])usr/bin/iuredesk-cli$' "$RUNNER_TEMP/deb.txt" || { echo "::error::falta iuredesk-cli en el .deb"; exit 1; }
       # P.12: `iuredesk-cli` va dentro del .app, junto a la app (Contents/MacOS), y responde.
       - name: Comprobar el .app
         if: matrix.os == 'macos'
@@ -324,7 +325,7 @@ jobs:
           if ($manifest -match '@[A-Z_]+@') { throw "quedó un marcador sin sustituir: $($Matches[0])" }
           # XML bien formado antes de empaquetar (p. ej. nada de «--» dentro de un comentario).
           try { $xml = [xml]$manifest } catch { throw "AppxManifest.xml no es XML válido: $_" }
-          if ($xml.Package.Properties.DisplayName -ne 'IureDesk' -or $xml.Package.Applications.Application.VisualElements.DisplayName -ne 'IureDesk') {
+          if ($xml.Package.Properties.DisplayName -ne 'IureDesk' -or ($xml.Package.Applications.Application | Where-Object { $_.Id -eq 'IureDesk' }).VisualElements.DisplayName -ne 'IureDesk') {
             throw 'el DisplayName debe ser exactamente «IureDesk»'
           }
           Set-Content "$root\AppxManifest.xml" $manifest -Encoding utf8
