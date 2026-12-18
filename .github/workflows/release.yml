@@ -196,8 +196,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tar -tzf dist/iuredesk-*-x86_64-linux.tar.gz | grep -q '/iuredesk-cli$' || { echo "::error::falta iuredesk-cli en el .tar.gz"; exit 1; }
-          dpkg-deb -c dist/*-linux-x64.deb | grep -q './usr/bin/iuredesk-cli$' || { echo "::error::falta iuredesk-cli en el .deb"; exit 1; }
+          # La lista va a un archivo: con pipefail, `grep -q` cierra la tubería al primer acierto
+          # y tar/dpkg-deb fallan por «write error» aunque el archivo esté.
+          tar -tzf dist/iuredesk-*-x86_64-linux.tar.gz > "$RUNNER_TEMP/tgz.txt"
+          dpkg-deb -c dist/*-linux-x64.deb > "$RUNNER_TEMP/deb.txt"
+          grep -q '/iuredesk-cli$' "$RUNNER_TEMP/tgz.txt" || { echo "::error::falta iuredesk-cli en el .tar.gz"; exit 1; }
+          grep -q './usr/bin/iuredesk-cli$' "$RUNNER_TEMP/deb.txt" || { echo "::error::falta iuredesk-cli en el .deb"; exit 1; }
       # P.12: `iuredesk-cli` va dentro del .app, junto a la app (Contents/MacOS), y responde.
       - name: Comprobar el .app
         if: matrix.os == 'macos'

@@ -887,6 +887,15 @@ mod tests {
         ] {
             assert!(text.contains(want), "falta {want} en el manifiesto");
         }
+        // MakeAppx rechaza dos windows.appExecutionAlias en la misma Application (falló la
+        // publicación de 0.1.0-beta.24): la CLI va en la suya, fuera del menú Inicio.
+        for app in text.split("<Application ").skip(1) {
+            let app = app.split("</Application>").next().unwrap_or_default();
+            let n = app.matches("Category=\"windows.appExecutionAlias\"").count();
+            assert!(n <= 1, "una Application con {n} alias de ejecución");
+        }
+        assert!(text.contains("<Application Id=\"IureDeskCli\" Executable=\"iuredesk-cli.exe\""));
+        assert!(text.contains("AppListEntry=\"none\""));
         assert!(!text.contains("Name=\"unvirtualizedResources\""));
         assert!(!text.contains("Name=\"microphone\""), "IureDesk no graba");
         for f in [
