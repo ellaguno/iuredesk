@@ -328,6 +328,11 @@ pub fn on_transcript(app: &mut DeskApp, m: &MeetingResult) {
         en.push_str(&format!(" No minutes: {}", p.en));
         es.push_str(&format!(" Sin minuta: {}", p.es));
     }
+    // UX-41: dónde está la minuta de Iurefficient (no se veía al terminar de transcribir).
+    if app.session.iure_can_write() {
+        en.push_str(" For the minutes in an Iurefficient project: \"Minutes with Iurefficient\", above the note.");
+        es.push_str(" Para la minuta en un proyecto de Iurefficient: «Minuta con Iurefficient», arriba de la nota.");
+    }
     let n = if m.docs_problem.is_some() { Notice::info(en, es) } else { Notice::success(en, es) };
     app.notice(n);
 }

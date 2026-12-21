@@ -223,6 +223,10 @@ enum Msg {
     },
     Targets {
         query: String,
+        /// F9: de qué búsqueda es (la del panel, todas las instancias o una).
+        scope: String,
+        /// F9: instancia que contesta (`None` = la del panel).
+        host: Option<String>,
         result: Result<Vec<LinkTarget>, IureError>,
     },
     Feed(Result<Feed, IureError>),
@@ -252,6 +256,11 @@ enum Msg {
         result: Result<Option<CrmReplyAddress>, IureError>,
     },
     Plain(Result<Text, IureError>),
+    /// F9: como `Plain`, de algo que se pidió a la instancia `host` (`None` = la principal).
+    PlainOf {
+        host: Option<String>,
+        result: Result<Text, IureError>,
+    },
     /// UX-32: cómo llama la instancia a los casos («proyecto», «expediente»…).
     Terms(Result<(String, String), IureError>),
     /// Compromisos de una minuta.
@@ -298,7 +307,16 @@ struct MinutesJob {
     title: String,
     /// Encabezado de la transcripción (grabación, cita, participantes), si lo tiene.
     header: Option<String>,
+    /// F9: instancia que redacta la minuta (ahí quedan el documento y sus compromisos).
+    instance: Option<String>,
 }
+
+/// F9: destinos que se guardan de una búsqueda en varias instancias como mucho.
+const MAX_TARGETS: usize = 120;
+/// F9: búsqueda de destinos del panel de un correo (la instancia elegida para su cuenta).
+const SCOPE_FOCUS: &str = "focus";
+/// F9: búsqueda de destinos en todas las instancias conectadas.
+const SCOPE_ALL: &str = "all";
 
 /// F9.5: otras instancias conectadas a la vez como mucho (además de la principal).
 const MAX_EXTRAS: usize = 8;
@@ -407,6 +425,12 @@ pub(crate) struct Iure {
     minutes_busy: HashSet<iuredesk_model::NoteId>,
     /// Compromisos de la minuta que se están revisando (id del documento, estado).
     commitments: Option<(String, CommitmentsState)>,
+    /// F9: instancia de la minuta cuyos compromisos se revisan (`None` = la principal).
+    commitments_host: Option<String>,
+    /// F9: de qué búsqueda son los destinos ([`SCOPE_FOCUS`], [`SCOPE_ALL`] o `host:<h>`).
+    targets_scope: String,
+    /// F9: instancias que aún no contestan la búsqueda de destinos.
+    targets_left: usize,
     /// F9.5: las otras instancias conectadas.
     extras: Vec<Extra>,
     /// F9.6: instancia elegida para el panel y sus acciones (`None` = la principal).
@@ -512,6 +536,9 @@ impl Default for Iure {
             terms: None,
             minutes_busy: HashSet::new(),
             commitments: None,
+            commitments_host: None,
+            targets_scope: String::new(),
+            targets_left: 0,
             extras: Vec::new(),
             focus: None,
             reg_cache: std::sync::Mutex::new(None),
@@ -916,6 +943,60 @@ impl Session {
         }
     }
 
+    /// F9: conexión de la instancia `host` (`None` o la principal = la principal) para lo que no
+    /// sale del panel de un correo (subir una nota, la minuta, los compromisos). Si no está
+    /// conectada, el porqué en palabras: nunca se manda a otra instancia.
+    fn iure_backend_of(&self, host: Option<&str>) -> Result<Backend, Text> {
+        let Some(h) = host.filter(|h| self.iure_instance().as_deref() != Some(*h)) else {
+            return match self.iure.backend.clone() {
+                Backend::None => Err(self.iure.status.label()),
+                b => Ok(b),
+            };
+        };
+        let not_connected = || {
+            Text::new(
+                format!("{h} is not connected on this computer. Sign in to it in Settings → Iurefficient."),
+                format!("{h} no está conectada en este equipo. Inicia sesión en ella en Ajustes → Iurefficient."),
+            )
+        };
+        match self.iure.extras.iter().find(|e| e.host == h) {
+            Some(e) if e.status.is_ready() => match e.live() {
+                Some(s) => Ok(Backend::Live(s)),
+                // La segunda instancia del buzón de ejemplo no tiene sesión.
+                None if matches!(self.iure.backend, Backend::Sample) => Ok(Backend::Sample),
+                None => Err(not_connected()),
+            },
+            Some(e) => Err(e.status.label()),
+            None => Err(not_connected()),
+        }
+    }
+
+    /// F9: nombre (alias o host) de la instancia `host` si hay dos o más conectadas.
+    pub fn iure_instance_name(&self, host: Option<&str>) -> Option<String> {
+        let labels = self.iure_instance_labels();
+        iure::instance_label(&labels, self.iure_instance().as_deref(), host).map(str::to_string)
+    }
+
+    /// F9: ¿`host` es otra instancia (no la principal)?
+    fn iure_is_other(&self, host: Option<&str>) -> bool {
+        host.is_some_and(|h| self.iure_instance().as_deref() != Some(h))
+    }
+
+    /// F9: un error de algo que se pidió a la instancia `host` (`None` = la principal).
+    fn iure_on_error_at(&mut self, host: Option<&str>, e: &IureError) {
+        match host.filter(|h| self.iure_is_other(Some(*h))) {
+            Some(h) => self.iure_on_error_of(h, e),
+            None => self.iure_on_error_primary(e),
+        }
+    }
+
+    /// F9: algo que se pidió a la instancia `host` salió bien.
+    fn iure_on_success_at(&mut self, host: Option<&str>) {
+        if !self.iure_is_other(host) {
+            self.iure_on_success();
+        }
+    }
+
     /// F9.5: página web de la instancia `host` (`None` = la principal).
     pub fn iure_web_url_for(&self, host: Option<&str>) -> Option<String> {
         match host {
@@ -1126,18 +1207,22 @@ impl Session {
         let file_name = format!("{}.md", crate::notes_fs::file_stem(&title));
         let bytes = format!("# {title}\n\n{}\n", n.body.trim_end()).into_bytes();
         let kind = target.kind.label();
+        // F9: la nota va a la instancia del destino elegido, y el aviso lo dice.
+        let host = target.instance.clone();
+        let at = self.iure_instance_name(host.as_deref()).map(|n| format!(" ({n})")).unwrap_or_default();
         let done = Text::new(
-            format!("Note uploaded to {} {}", kind.en.to_lowercase(), target.label),
-            format!("Nota subida a {} {}", kind.es.to_lowercase(), target.label),
+            format!("Note uploaded to {} {}{at}", kind.en.to_lowercase(), target.label),
+            format!("Nota subida a {} {}{at}", kind.es.to_lowercase(), target.label),
         );
-        match self.iure.backend.clone() {
+        match self.iure_backend_of(host.as_deref())? {
             Backend::Sample => {
                 self.notices.push(Notice { kind: super::NoticeKind::Success, text: done, undo: false, secs: None });
                 Ok(())
             }
             Backend::Live(s) => {
                 self.iure_spawn(async move {
-                    Msg::Plain(iure::upload_note(&s, &target, &title, &file_name, bytes).await.map(|()| done))
+                    let result = iure::upload_note(&s, &target, &title, &file_name, bytes).await.map(|()| done);
+                    Msg::PlainOf { host, result }
                 });
                 Ok(())
             }
@@ -1148,7 +1233,14 @@ impl Session {
     /// Redacta con el motor de Iurefficient la minuta de una nota de transcripción (en el proyecto
     /// `case`, o sin proyecto), como el botón de IureTranscribe. Tarda minutos: al terminar, la
     /// minuta queda como nota nueva en la carpeta de la transcripción y llega un aviso.
-    pub fn iure_compose_minutes(&mut self, id: iuredesk_model::NoteId, case: Option<LinkTarget>) -> Result<(), Text> {
+    /// F9: la redacta la instancia del proyecto elegido; sin proyecto, `instance` (`None` = la
+    /// principal).
+    pub fn iure_compose_minutes(
+        &mut self,
+        id: iuredesk_model::NoteId,
+        case: Option<LinkTarget>,
+        instance: Option<&str>,
+    ) -> Result<(), Text> {
         if case.as_ref().is_some_and(|c| c.kind != iure::TargetKind::Case) {
             return Err(Text::new("The minutes can only go to a project.", "La minuta solo puede ir a un proyecto."));
         }
@@ -1183,9 +1275,16 @@ impl Session {
             .next()
             .filter(|p| p.contains("**Grabación:**") || p.contains("**Recording:**"))
             .map(|p| p.trim().to_string());
-        let job = MinutesJob { folder: self.note_folder(&n), title: title.clone(), header };
+        let host = case.as_ref().and_then(|c| c.instance.clone()).or_else(|| instance.map(str::to_string));
+        let backend = self.iure_backend_of(host.as_deref())?;
+        let job = MinutesJob {
+            folder: self.note_folder(&n),
+            title: title.clone(),
+            header,
+            instance: host.or_else(|| self.iure_instance()),
+        };
         let case_id = case.map(|c| c.id);
-        match self.iure.backend.clone() {
+        match backend {
             Backend::Sample => {
                 let doc = iure::sample::minutes(&title, &attendees);
                 self.iure.minutes_busy.insert(id);
@@ -1208,13 +1307,16 @@ impl Session {
     }
 
     /// Pide a la instancia los compromisos de la minuta `doc` (se ven en el diálogo de
-    /// compromisos con [`Session::iure_commitments`]).
-    pub fn iure_load_commitments(&mut self, doc: &str) -> Result<(), Text> {
+    /// compromisos con [`Session::iure_commitments`]). F9: `instance` es la de la minuta (la dice
+    /// su enlace; `None` = la principal).
+    pub fn iure_load_commitments(&mut self, doc: &str, instance: Option<&str>) -> Result<(), Text> {
         if !iure::valid_doc_id(doc) {
             return Err(Text::new("Unknown document.", "Documento desconocido."));
         }
         let doc = doc.to_string();
-        match self.iure.backend.clone() {
+        let backend = self.iure_backend_of(instance)?;
+        self.iure.commitments_host = instance.map(str::to_string);
+        match backend {
             Backend::Sample => {
                 self.iure.commitments = Some((doc.clone(), CommitmentsState::Loading));
                 self.iure_spawn(async move { Msg::Commitments { doc, result: Ok(iure::sample::commitments()) } });
@@ -1236,9 +1338,16 @@ impl Session {
         self.iure.commitments.as_ref().map(|(d, s)| (d.as_str(), s))
     }
 
+    /// F9: instancia de la minuta cuyos compromisos se revisan (`None` = la principal): ahí se
+    /// busca el proyecto y se crean las tareas.
+    pub fn iure_commitments_instance(&self) -> Option<&str> {
+        self.iure.commitments_host.as_deref()
+    }
+
     /// Cierra la revisión de compromisos.
     pub fn iure_close_commitments(&mut self) {
         self.iure.commitments = None;
+        self.iure.commitments_host = None;
     }
 
     /// Crea en el proyecto `case_id` una tarea por compromiso elegido.
@@ -1263,7 +1372,8 @@ impl Session {
             ));
         }
         let doc = doc.to_string();
-        match self.iure.backend.clone() {
+        let host = self.iure.commitments_host.clone();
+        match self.iure_backend_of(host.as_deref())? {
             Backend::Sample => {
                 let n = items.len() as u64;
                 self.iure.commitments = Some((doc.clone(), CommitmentsState::Applying));
@@ -1279,6 +1389,25 @@ impl Session {
             Backend::None => return Err(self.iure.status.label()),
         }
         Ok(())
+    }
+
+    /// UX-41: la transcripción de la que sale la minuta de la nota `id`: ella misma si lo es o,
+    /// si no, la de su carpeta (la de la reunión, donde IureTranscribe deja también su resumen y
+    /// su minuta: al terminar de transcribir queda abierta una de esas, no la transcripción).
+    pub fn transcript_note_for(&self, id: iuredesk_model::NoteId) -> Option<iuredesk_model::NoteId> {
+        let n = self.store.get_note(id).ok().flatten()?;
+        if n.body.contains(crate::transcript::PLAY_LINK) {
+            return Some(id);
+        }
+        let folder = self.note_folder(&n);
+        if folder.is_empty() {
+            return None;
+        }
+        let all = self.store.notes().ok()?;
+        all.iter()
+            .take(10_000)
+            .find(|o| self.note_folder(o) == folder && o.body.contains(crate::transcript::PLAY_LINK))
+            .map(|o| o.id)
     }
 
     /// ¿La instancia está redactando la minuta de esta nota?
@@ -1298,9 +1427,9 @@ impl Session {
         }
         if let Some(d) = doc.document_id.as_deref().filter(|d| iure::valid_doc_id(d)) {
             links.push(format!(
-                "[{}]({}{d})",
+                "[{}]({})",
                 crate::lang::pick("Turn commitments into tasks", "Convertir compromisos en tareas"),
-                iure::COMMITMENTS_LINK
+                iure::commitments_link(d, job.instance.as_deref())
             ));
         }
         if !links.is_empty() {
@@ -1702,22 +1831,73 @@ impl Session {
 
     // ------------------------------------------------------------------ vincular y crear
 
-    /// Busca destinos para «Vincular a…» (resultado en [`Session::iure_targets`]).
+    /// Busca destinos para «Vincular a…» (resultado en [`Session::iure_targets`]) en la instancia
+    /// del panel del correo.
     pub fn iure_search_targets(&mut self, q: &str) {
+        let b = self.iure_target();
+        self.iure_search(q, SCOPE_FOCUS.to_string(), vec![(None, b)]);
+    }
+
+    /// F9: busca destinos en **todas** las instancias conectadas (subir una nota, la minuta: no
+    /// hay correo que diga cuál). Cada resultado dice de cuál es (`LinkTarget::instance`).
+    pub fn iure_search_targets_all(&mut self, q: &str) {
+        let sample = matches!(self.iure.backend, Backend::Sample);
+        let mut v = Vec::new();
+        if !matches!(self.iure.backend, Backend::None) {
+            v.push((self.iure_instance(), self.iure.backend.clone()));
+        }
+        for e in self.iure.extras.iter().filter(|e| e.status.is_ready()) {
+            match e.live() {
+                Some(s) => v.push((Some(e.host.clone()), Backend::Live(s))),
+                None if sample => v.push((Some(e.host.clone()), Backend::Sample)),
+                None => {}
+            }
+        }
+        self.iure_search(q, SCOPE_ALL.to_string(), v);
+    }
+
+    /// F9: busca destinos solo en la instancia `host` (`None` = la principal): lo que tiene que
+    /// quedar donde ya vive otra cosa (las tareas de una minuta).
+    pub fn iure_search_targets_in(&mut self, q: &str, host: Option<&str>) {
+        let b = self.iure_backend_of(host).unwrap_or(Backend::None);
+        let h = host.map(str::to_string).or_else(|| self.iure_instance());
+        let scope = format!("host:{}", h.as_deref().unwrap_or_default());
+        self.iure_search(q, scope, vec![(h, b)]);
+    }
+
+    fn iure_search(&mut self, q: &str, scope: String, backends: Vec<(Option<String>, Backend)>) {
         let q = q.trim().to_string();
-        if q == self.iure.targets.0 && !self.iure.targets.1.is_empty() {
+        if q == self.iure.targets.0 && scope == self.iure.targets_scope && !self.iure.targets.1.is_empty() {
             return;
         }
-        match self.iure_target() {
-            Backend::Sample => self.iure.targets = (q.clone(), iure::sample::targets(&q), false),
-            Backend::Live(s) => {
-                self.iure.targets = (q.clone(), Vec::new(), true);
-                self.iure_spawn(async move {
-                    let result = iure::search_targets(&s, &q).await;
-                    Msg::Targets { query: q, result }
-                });
+        self.iure.targets = (q.clone(), Vec::new(), false);
+        self.iure.targets_scope.clone_from(&scope);
+        self.iure.targets_left = 0;
+        let primary = self.iure_instance();
+        for (host, b) in backends.into_iter().take(MAX_EXTRAS.saturating_add(1)) {
+            match b {
+                Backend::Sample => {
+                    let mut v = if host.is_some() && host != primary {
+                        iure::sample::targets_second(&q)
+                    } else {
+                        iure::sample::targets(&q)
+                    };
+                    for t in &mut v {
+                        t.instance.clone_from(&host);
+                    }
+                    self.iure.targets.1.extend(v);
+                }
+                Backend::Live(s) => {
+                    self.iure.targets_left = self.iure.targets_left.saturating_add(1);
+                    self.iure.targets.2 = true;
+                    let (q, scope) = (q.clone(), scope.clone());
+                    self.iure_spawn(async move {
+                        let result = iure::search_targets(&s, &q).await;
+                        Msg::Targets { query: q, scope, host, result }
+                    });
+                }
+                Backend::None => {}
             }
-            Backend::None => self.iure.targets = (q, Vec::new(), false),
         }
     }
 
@@ -2444,16 +2624,39 @@ impl Session {
                     }
                 }
             }
-            Msg::Targets { query, result } => {
-                if query != self.iure.targets.0 {
+            Msg::Targets { query, scope, host, result } => {
+                if query != self.iure.targets.0 || scope != self.iure.targets_scope {
                     return;
                 }
+                self.iure.targets_left = self.iure.targets_left.saturating_sub(1);
+                self.iure.targets.2 = self.iure.targets_left > 0;
                 match result {
-                    Ok(v) => self.iure.targets = (query, v, false),
+                    Ok(mut v) => {
+                        for t in &mut v {
+                            t.instance.clone_from(&host);
+                        }
+                        // La principal primero; las demás, juntas por instancia.
+                        let primary = self.iure_instance();
+                        self.iure.targets.1.extend(v);
+                        self.iure
+                            .targets
+                            .1
+                            .sort_by_key(|t| (t.instance.is_some() && t.instance != primary, t.instance.clone()));
+                        self.iure.targets.1.truncate(MAX_TARGETS);
+                    }
+                    // Una instancia que falla no esconde lo que encontraron las demás.
                     Err(e) => {
-                        self.iure_on_error(&e);
-                        self.iure.targets = (query, Vec::new(), false);
-                        self.notices.push(Notice::error(e.text()));
+                        if scope == SCOPE_FOCUS {
+                            self.iure_on_error(&e);
+                        } else {
+                            self.iure_on_error_at(host.as_deref(), &e);
+                        }
+                        let t = e.text();
+                        let text = match self.iure_instance_name(host.as_deref()).filter(|_| scope != SCOPE_FOCUS) {
+                            Some(n) => Text::new(format!("{n}: {}", t.en), format!("{n}: {}", t.es)),
+                            None => t,
+                        };
+                        self.notices.push(Notice::error(text));
                     }
                 }
             }
@@ -2610,13 +2813,14 @@ impl Session {
             }
             Msg::Commitments { doc, result } => {
                 if self.iure.commitments.as_ref().is_some_and(|(d, _)| *d == doc) {
+                    let host = self.iure.commitments_host.clone();
                     let st = match result {
                         Ok((items, case_id)) => {
-                            self.iure_on_success();
+                            self.iure_on_success_at(host.as_deref());
                             CommitmentsState::Ready { items, case_id }
                         }
                         Err(e) => {
-                            self.iure_on_error(&e);
+                            self.iure_on_error_at(host.as_deref(), &e);
                             CommitmentsState::Failed(e.text())
                         }
                     };
@@ -2625,19 +2829,28 @@ impl Session {
             }
             Msg::CommitmentsApplied { doc, result } => match result {
                 Ok(n) => {
-                    self.iure_on_success();
+                    let host = self.iure.commitments_host.clone();
+                    self.iure_on_success_at(host.as_deref());
                     if self.iure.commitments.as_ref().is_some_and(|(d, _)| *d == doc) {
                         self.iure.commitments = Some((doc, CommitmentsState::Applied(n)));
                     }
-                    // Las tareas nuevas llegan con la agenda.
-                    self.iure.agenda_next = Some(Instant::now());
+                    // Las tareas nuevas llegan con la agenda (la de su instancia).
+                    match host.filter(|h| self.iure_is_other(Some(h.as_str()))) {
+                        Some(h) => {
+                            if let Some(x) = self.iure.extras.iter_mut().find(|x| x.host == h) {
+                                x.agenda_next = Some(Instant::now());
+                            }
+                        }
+                        None => self.iure.agenda_next = Some(Instant::now()),
+                    }
                     self.notices.push(Notice::success(
                         format!("{n} tasks created in Iurefficient from the minutes."),
                         format!("{n} tareas creadas en Iurefficient con la minuta."),
                     ));
                 }
                 Err(e) => {
-                    self.iure_on_error(&e);
+                    let host = self.iure.commitments_host.clone();
+                    self.iure_on_error_at(host.as_deref(), &e);
                     let t = e.text();
                     if self.iure.commitments.as_ref().is_some_and(|(d, _)| *d == doc) {
                         self.iure.commitments = Some((doc, CommitmentsState::Failed(t.clone())));
@@ -2653,7 +2866,7 @@ impl Session {
                 self.iure.minutes_busy.remove(&note);
                 match result {
                     Ok(doc) => {
-                        self.iure_on_success();
+                        self.iure_on_success_at(job.instance.as_deref());
                         match self.iure_save_minutes(&job, &doc) {
                             Ok(()) => {
                                 let where_ =
@@ -2667,7 +2880,7 @@ impl Session {
                         }
                     }
                     Err(e) => {
-                        self.iure_on_error(&e);
+                        self.iure_on_error_at(job.instance.as_deref(), &e);
                         let t = e.text();
                         self.notices.push(Notice::error(Text::new(
                             format!("No minutes: {}", t.en),
@@ -2676,6 +2889,18 @@ impl Session {
                     }
                 }
             }
+            Msg::PlainOf { host, result } => match result {
+                Ok(t) => {
+                    self.iure_on_success_at(host.as_deref());
+                    if !t.en.is_empty() {
+                        self.notices.push(Notice::success(t.en, t.es));
+                    }
+                }
+                Err(e) => {
+                    self.iure_on_error_at(host.as_deref(), &e);
+                    self.notices.push(Notice::error(e.text()));
+                }
+            },
             Msg::Plain(r) => match r {
                 Ok(t) => {
                     self.iure_on_success();

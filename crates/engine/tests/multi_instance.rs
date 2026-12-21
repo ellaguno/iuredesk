@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use chrono::{TimeZone, Utc};
 use iuredesk_accounts::Error as AccError;
 use iuredesk_accounts::iurefficient::SharedVault;
+use iuredesk_engine::CommitmentsState;
 use iuredesk_engine::iure::{self, IureStatus, LinkOptions, LinkTarget, TargetKind};
 use iuredesk_engine::{IureSetup, Session, SessionConfig};
 use iuredesk_model::{MessageId, TaskStatus};
@@ -88,9 +89,35 @@ fn route(f: &Fake, req: &str) -> (u16, String) {
             };
             (200, body)
         }
+        // El proyecto «Venta de Iurefficient» solo existe en B.
+        "/api/search" if tag == "B" && param(req, "q").to_lowercase().contains("venta") => (
+            200,
+            r#"{"results":{"cases":[{"id":"c9","case_number":"77/2026","title":"Venta de Iurefficient"}],"clients":[],"documents":[],"tasks":[],"plugins":[]}}"#.into(),
+        ),
         "/api/search" => {
             (200, r#"{"results":{"cases":[],"clients":[],"documents":[],"tasks":[],"plugins":[]}}"#.into())
         }
+        // Documentos y minuta: `d-<tag>` es lo subido y `m-<tag>` la minuta redactada.
+        "/api/documents" if post => (
+            201,
+            format!(r#"{{"document":{{"id":"d-{tag}","title":"Subido","file_name":"subido.txt","document_type":"other"}}}}"#),
+        ),
+        p if p == format!("/api/documents/d-{tag}/ai-options") => (
+            200,
+            r#"{"can_generate":true,"is_transcript":true,"blueprints":[{"id":"bp1","name":"Minuta","genre":"minuta","suggested":true}]}"#.into(),
+        ),
+        "/api/blueprints/bp1/compose" if post => (200, format!(r#"{{"task_id":"job-{tag}"}}"#)),
+        p if p == format!("/api/blueprints/compose-status/job-{tag}") => {
+            (200, format!(r#"{{"state":"SUCCESS","document_id":"m-{tag}","link":"/documents/m-{tag}"}}"#))
+        }
+        p if p == format!("/api/documents/m-{tag}") => {
+            (200, format!(r#"{{"document":{{"id":"m-{tag}","title":"Minuta","file_name":"minuta.md"}}}}"#))
+        }
+        p if p == format!("/api/documents/m-{tag}/download") => (200, format!("# Minuta redactada en {tag}")),
+        p if p == format!("/api/documents/m-{tag}/commitments") => {
+            (200, r#"{"commitments":[{"title":"Enviar la propuesta"}],"case_id":"c9"}"#.into())
+        }
+        p if p == format!("/api/documents/m-{tag}/commitments/apply") && post => (200, r#"{"created":1}"#.into()),
         "/api/plugins/tickets" => (
             200,
             format!(
@@ -198,6 +225,22 @@ fn wait(s: &mut Session, what: &str, mut ok: impl FnMut(&mut Session) -> bool) {
     }
 }
 
+/// Espera el aviso que contiene `part` y devuelve su texto.
+fn notice(s: &mut Session, part: &str) -> String {
+    let start = Instant::now();
+    loop {
+        for e in s.poll() {
+            if let iuredesk_engine::Event::Notice(n) = e
+                && n.text.es.contains(part)
+            {
+                return n.text.es;
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no llegó el aviso: {part}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn some_message(s: &mut Session) -> MessageId {
     let rows: Vec<_> = s.rows().iter().map(|r| r.id).take(200).collect();
     rows.into_iter().find(|id| s.envelope(*id).is_some_and(|e| e.message_id.is_some() && !e.from.is_empty())).unwrap()
@@ -217,7 +260,7 @@ fn start_both(s: &mut Session, a: u16, b: u16) -> (String, String) {
 }
 
 fn ticket() -> LinkTarget {
-    LinkTarget { kind: TargetKind::Ticket, id: "t1".into(), label: "Portal".into(), detail: None }
+    LinkTarget { kind: TargetKind::Ticket, id: "t1".into(), label: "Portal".into(), detail: None, instance: None }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -329,5 +372,108 @@ async fn one_instance_down_leaves_the_other_working() {
         s.iure_link(id, ticket(), LinkOptions::default()).unwrap();
         wait(&mut s, "vínculo en A", |s| !s.iure_busy() && !fa.hits("POST", "/tickets/t1/comments").is_empty());
         assert!(s.iure_status().is_ready(), "la caída de B no cambia el estado de la principal");
+    });
+}
+
+/// Una nota de transcripción (frases con su hora) y su id.
+fn transcript_note(s: &mut Session, title: &str) -> iuredesk_model::NoteId {
+    s.new_note().unwrap();
+    let id = s.note_focus().unwrap();
+    let segs = iuredesk_engine::transcript::parse_timestamped("[00:00:03] Ana: Empecemos.\n[00:01:23] Luis: Va.\n");
+    let body = format!("**Participantes:** Ana, Luis\n\n{}\n", iuredesk_engine::transcript::to_markdown(&segs));
+    s.save_note(id, &format!("Transcripción — {title}"), &body).unwrap();
+    id
+}
+
+/// Fallo del dueño (2026-12-21), con tres instancias: al subir una transcripción o pedir su
+/// minuta, el buscador solo encontraba proyectos de la principal y todo iba a ella. Un proyecto
+/// que solo existe en la segunda instancia se encuentra, dice de cuál es, y la nota, la minuta y
+/// las tareas de sus compromisos llegan a esa instancia y no a la principal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_of_the_second_instance_is_found_and_gets_the_upload_and_the_minutes() {
+    let (fa, fb) = (Fake::new("A"), Fake::new("B"));
+    let (pa, pb) = (serve(Arc::clone(&fa)).await, serve(Arc::clone(&fb)).await);
+    let dir = tempfile::tempdir().unwrap();
+    tokio::task::block_in_place(|| {
+        let mut s = session(dir.path());
+        let (ha, hb) = start_both(&mut s, pa, pb);
+
+        // Lo de antes: el panel (la principal) no lo encuentra.
+        s.iure_search_targets("venta");
+        wait(&mut s, "búsqueda en la principal", |s| !s.iure_targets().2);
+        assert!(s.iure_targets().1.iter().all(|t| t.kind != TargetKind::Case), "A no tiene ese proyecto");
+
+        // En todas las conectadas: aparece, y dice que es de B.
+        s.iure_search_targets_all("venta");
+        wait(&mut s, "búsqueda en las dos", |s| !s.iure_targets().2);
+        assert!(!fa.hits("GET", "/api/search").is_empty() && !fb.hits("GET", "/api/search").is_empty());
+        let found = s.iure_targets().1.to_vec();
+        let project = found.iter().find(|t| t.kind == TargetKind::Case).cloned().expect("el proyecto de B");
+        assert_eq!(project.label, "77/2026 · Venta de Iurefficient");
+        assert_eq!(project.instance.as_deref(), Some(hb.as_str()));
+        // Los tickets `t1` de las dos se distinguen por su instancia, la principal primero.
+        let tickets: Vec<_> = found.iter().filter(|t| t.kind == TargetKind::Ticket).collect();
+        assert_eq!(
+            tickets.iter().map(|t| t.instance.as_deref()).collect::<Vec<_>>(),
+            [Some(ha.as_str()), Some(hb.as_str())]
+        );
+        assert_eq!(s.iure_instance_name(Some(&hb)).as_deref(), Some(hb.as_str()), "sin alias, el host");
+
+        // Subir la nota: va a B, al proyecto elegido.
+        let note = transcript_note(&mut s, "Junta de ventas");
+        s.iure_upload_note(note, project.clone()).unwrap();
+        let said = notice(&mut s, "Nota subida a");
+        assert!(said.contains("77/2026 · Venta de Iurefficient") && said.contains(&hb), "{said}");
+        assert_eq!(fb.hits("POST", "/api/documents HTTP").len(), 1);
+        assert!(fb.hits("POST", "/api/documents HTTP")[0].contains("c9"), "con el proyecto de B");
+        assert!(fa.hits("POST", "/api/documents HTTP").is_empty(), "la nota no va a la principal");
+
+        // La minuta: una en el proyecto de B y otra sin proyecto pidiéndola a B.
+        let other = transcript_note(&mut s, "Junta sin proyecto");
+        s.iure_compose_minutes(note, Some(project.clone()), None).unwrap();
+        s.iure_compose_minutes(other, None, Some(&hb)).unwrap();
+        wait(&mut s, "las dos minutas", |s| !s.iure_minutes_busy(note) && !s.iure_minutes_busy(other));
+        assert_eq!(fb.hits("POST", "/api/blueprints/bp1/compose").len(), 2);
+        assert!(fb.hits("POST", "/api/blueprints/bp1/compose").iter().any(|r| r.contains("c9")));
+        assert!(fa.hits("POST", "/api/blueprints").is_empty() && fa.hits("POST", "/api/documents HTTP").is_empty());
+        let minutes = s
+            .notes_matching("")
+            .into_iter()
+            .find(|n| n.title == "Minuta (Iurefficient) — Junta de ventas")
+            .expect("la minuta como nota");
+        assert!(minutes.body.contains("# Minuta redactada en B"), "{}", minutes.body);
+        assert!(
+            minutes.body.contains(&format!("(http://{hb}/documents/m-B)")) || minutes.body.contains("/documents/m-B")
+        );
+
+        // Sus compromisos: el enlace recuerda la instancia; se leen y se aplican en B.
+        let (doc, instance) = iure::commitments_ref_in(&minutes.body).expect("el enlace de compromisos");
+        assert_eq!((doc.as_str(), instance.as_deref()), ("m-B", Some(hb.as_str())));
+        s.iure_load_commitments(&doc, instance.as_deref()).unwrap();
+        assert_eq!(s.iure_commitments_instance(), Some(hb.as_str()));
+        wait(
+            &mut s,
+            "compromisos de B",
+            |s| matches!(s.iure_commitments(), Some((_, CommitmentsState::Ready { case_id: Some(c), .. })) if c == "c9"),
+        );
+        let Some((_, CommitmentsState::Ready { items, case_id })) = s.iure_commitments().map(|(d, st)| (d, st.clone()))
+        else {
+            panic!("sin compromisos");
+        };
+        s.iure_apply_commitments(&doc, items, case_id).unwrap();
+        wait(&mut s, "tareas creadas en B", |_| !fb.hits("POST", "/commitments/apply").is_empty());
+        assert!(fa.hits("GET", "/commitments").is_empty() && fa.hits("POST", "/commitments").is_empty());
+        // El proyecto para las tareas se busca solo en la instancia de la minuta.
+        s.iure_search_targets_in("venta", Some(&hb));
+        wait(&mut s, "búsqueda solo en B", |s| !s.iure_targets().2);
+        assert!(s.iure_targets().1.iter().all(|t| t.instance.as_deref() == Some(hb.as_str())));
+        assert!(s.iure_targets().1.iter().any(|t| t.id == "c9"));
+
+        // Un destino de una instancia que no está conectada no se manda a otra.
+        let gone = LinkTarget { instance: Some("otra.example.mx".into()), ..project.clone() };
+        let err = s.iure_upload_note(note, gone).unwrap_err();
+        assert!(err.es.contains("otra.example.mx no está conectada"), "{}", err.es);
+        assert_eq!(fb.hits("POST", "/api/documents HTTP").len(), 3, "la nota y las dos transcripciones");
+        assert!(s.iure_status().is_ready() && ready(&s, &hb));
     });
 }

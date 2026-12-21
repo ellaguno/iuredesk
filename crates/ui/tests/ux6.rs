@@ -306,7 +306,8 @@ fn transcript_note_gets_minutes_from_iurefficient() {
     assert!(m.body.contains("[Abrir en Iurefficient](https://"));
     assert!(m.body.contains("**Asistentes:** Ana, Luis"));
     assert!(!s.iure_minutes_busy(id));
-    assert!(m.body.contains("[Convertir compromisos en tareas](iuredesk://iure-commitments/d-minuta)"));
+    // F9: el enlace dice de qué instancia es la minuta.
+    assert!(m.body.contains("[Convertir compromisos en tareas](iuredesk://iure-commitments/d-minuta?instance="));
     // Los compromisos de la minuta como tareas: sin proyecto en la minuta hay que elegir uno.
     h.get_by_label_contains("Minuta (Iurefficient) — Junta").click();
     settle(&mut h);
@@ -321,4 +322,68 @@ fn transcript_note_gets_minutes_from_iurefficient() {
     h.get_by_label("Crear tareas (2)").click();
     settle(&mut h);
     assert!(h.query_all_by_label_contains("2 tareas creadas en Iurefficient").next().is_some(), "el aviso");
+}
+
+/// Fallo del dueño (2026-12-21), con varias instancias: al terminar de transcribir no veía la
+/// opción de minuta (era un icono, y solo en la nota de la transcripción: la que queda abierta
+/// es el resumen o la minuta de IureTranscribe) y el buscador de «Subir a Iurefficient» solo
+/// encontraba proyectos de la principal. Desde el resumen de la reunión: el botón con su nombre,
+/// un proyecto que solo existe en la segunda instancia aparece diciendo de cuál es, y la minuta
+/// y la nota van a esa.
+#[test]
+fn meeting_notes_offer_minutes_and_find_projects_of_every_instance() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let notes = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path());
+    let second = "notaria.iurefficient.com";
+    a.session.iure_demo_second_instance(second, "ana@notaria.mx");
+    a.session.notes_fs_for_tests(notes.path().to_path_buf(), Duration::from_millis(30));
+    assert!(a.session.notes_fs_flush(Duration::from_secs(10)));
+    a.session.module = Module::Notes;
+    with_editor(&mut a);
+    let folder = "Reuniones/2026-10-21 Junta";
+    a.session.new_note_in(folder).unwrap();
+    let transcript = a.session.note_focus().unwrap();
+    let segs = iuredesk_engine::transcript::parse_timestamped("[00:00:03] Ana: Empecemos.\n[00:01:23] Luis: Va.\n");
+    let body = format!("**Participantes:** Ana, Luis\n\n{}\n", iuredesk_engine::transcript::to_markdown(&segs));
+    a.session.save_note(transcript, "Transcripción — Junta", &body).unwrap();
+    // Como al terminar de transcribir: la última creada (el resumen) es la que queda abierta.
+    a.session.new_note_in(folder).unwrap();
+    let summary = a.session.note_focus().unwrap();
+    a.session.save_note(summary, "Resumen — Junta", "Se acordó mandar la propuesta.\n").unwrap();
+    a.session.set_notes_folder_view(folder);
+    assert_eq!(a.session.transcript_note_for(summary), Some(transcript));
+    let mut h = harness(a);
+    settle(&mut h);
+    assert_eq!(h.state().session.note_focus(), Some(summary));
+
+    // La minuta, desde el resumen, en el proyecto de la segunda instancia.
+    h.get_by_label("Minuta con Iurefficient").click();
+    settle(&mut h);
+    h.get_by_label("Guardarla en un proyecto (opcional)").click();
+    h.event(egui::Event::Text("venta".into()));
+    h.run_steps(3);
+    h.get_by_label(&format!("Proyecto · 77/2026 · Venta de Iurefficient — {second}")).click();
+    h.run_steps(2);
+    h.get_by_label("Redactar minuta").click();
+    settle(&mut h);
+    let s = &h.state().session;
+    let m = s.notes_matching("").into_iter().find(|n| n.title == "Minuta (Iurefficient) — Junta").expect("la minuta");
+    assert_eq!(s.note_folder(&m), folder);
+    assert!(m.body.contains(&format!("(iuredesk://iure-commitments/d-minuta?instance={second})")), "{}", m.body);
+    assert_eq!(s.note_focus(), Some(summary), "la nota que se ve no cambia");
+
+    // Subir la nota: el mismo proyecto aparece y el aviso dice a qué instancia fue.
+    h.get_by_label("Subir a Iurefficient").click();
+    settle(&mut h);
+    h.get_by_label("Busca un proyecto o una oportunidad").click();
+    h.event(egui::Event::Text("venta".into()));
+    h.run_steps(3);
+    h.get_by_label(&format!("Proyecto · 77/2026 · Venta de Iurefficient — {second}")).click();
+    h.run_steps(2);
+    h.get_by_label("Subir").click();
+    settle(&mut h);
+    let said = format!("Nota subida a proyecto 77/2026 · Venta de Iurefficient ({second})");
+    assert!(h.query_all_by_label_contains(&said).next().is_some(), "el aviso");
 }

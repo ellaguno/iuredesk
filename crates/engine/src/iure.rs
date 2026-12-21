@@ -628,6 +628,9 @@ pub struct LinkTarget {
     pub id: String,
     pub label: String,
     pub detail: Option<String>,
+    /// F9: instancia (`host[:puerto]`) donde vive el destino. `None` = la del panel (lo que se
+    /// buscó para un correo) o, sin panel, la principal.
+    pub instance: Option<String>,
 }
 
 /// Busca casos, clientes, leads, oportunidades y tickets para el selector.
@@ -650,12 +653,24 @@ pub async fn search_targets(sess: &Session, q: &str) -> Result<Vec<LinkTarget>, 
             "client" => TargetKind::Client,
             _ => continue,
         };
-        out.push(LinkTarget { kind, id: h.id, label: clip(&h.title, 160), detail: h.subtitle.map(|s| clip(&s, 160)) });
+        out.push(LinkTarget {
+            kind,
+            id: h.id,
+            label: clip(&h.title, 160),
+            detail: h.subtitle.map(|s| clip(&s, 160)),
+            instance: None,
+        });
     }
     for i in opps?.unwrap_or_default().iter().chain(leads?.unwrap_or_default().iter()) {
         let d = deal_from_item(i);
         let detail = [d.organization.clone(), d.stage.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        out.push(LinkTarget { kind: d.kind, id: d.id, label: d.name, detail: Some(detail).filter(|s| !s.is_empty()) });
+        out.push(LinkTarget {
+            kind: d.kind,
+            id: d.id,
+            label: d.name,
+            detail: Some(detail).filter(|s| !s.is_empty()),
+            instance: None,
+        });
     }
     for t in tickets?.map(|p| p.items).unwrap_or_default() {
         out.push(LinkTarget {
@@ -663,6 +678,7 @@ pub async fn search_targets(sess: &Session, q: &str) -> Result<Vec<LinkTarget>, 
             label: clip(&format!("{} · {}", t.ticket_number, t.title), 160),
             id: t.id,
             detail: t.requester_email.map(|s| clip(&s, 160)),
+            instance: None,
         });
     }
     out.truncate(40);
@@ -865,7 +881,13 @@ pub async fn create_lead(
         },
     ))
     .await?;
-    let target = LinkTarget { kind: TargetKind::Lead, id: lead.id.clone(), label: clip(&f.name, 200), detail: None };
+    let target = LinkTarget {
+        kind: TargetKind::Lead,
+        id: lead.id.clone(),
+        label: clip(&f.name, 200),
+        detail: None,
+        instance: None,
+    };
     let mut links = vec![EmailLink {
         kind: "lead".into(),
         id: lead.id,
@@ -1157,18 +1179,62 @@ pub fn valid_doc_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// F9: ¿es un `host[:puerto]` que se puede comparar con las instancias conectadas? (viene de una
+/// nota: hostil).
+pub fn valid_instance(host: &str) -> bool {
+    !host.is_empty() && host.len() <= 260 && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:_".contains(c))
+}
+
 /// El id del documento de un enlace de compromisos, si es válido.
 pub fn commitments_doc(link: &str) -> Option<String> {
-    let id = link.trim().strip_prefix(COMMITMENTS_LINK)?.trim_end_matches('/');
-    valid_doc_id(id).then(|| id.to_string())
+    commitments_ref(link).map(|(d, _)| d)
+}
+
+/// F9: documento e instancia de un enlace de compromisos
+/// (`iuredesk://iure-commitments/<id>?instance=<host>`; sin instancia en las minutas de antes de
+/// F9, que son de la principal). Una instancia mal escrita invalida el enlace: no se manda a otra.
+pub fn commitments_ref(link: &str) -> Option<(String, Option<String>)> {
+    let rest = link.trim().strip_prefix(COMMITMENTS_LINK)?;
+    let (id, query) = match rest.split_once('?') {
+        Some((id, q)) => (id, Some(q)),
+        None => (rest, None),
+    };
+    let id = id.trim_end_matches('/');
+    if !valid_doc_id(id) {
+        return None;
+    }
+    let instance = match query {
+        None => None,
+        Some(q) => {
+            let h = q.split('&').take(8).find_map(|kv| kv.strip_prefix("instance="))?;
+            if !valid_instance(h) {
+                return None;
+            }
+            Some(h.to_string())
+        }
+    };
+    Some((id.to_string(), instance))
+}
+
+/// El enlace de compromisos de la minuta `doc` de la instancia `instance`.
+pub fn commitments_link(doc: &str, instance: Option<&str>) -> String {
+    match instance.filter(|h| valid_instance(h)) {
+        Some(h) => format!("{COMMITMENTS_LINK}{doc}?instance={h}"),
+        None => format!("{COMMITMENTS_LINK}{doc}"),
+    }
 }
 
 /// El primer enlace de compromisos de una nota (la de la minuta).
 pub fn commitments_doc_in(md: &str) -> Option<String> {
+    commitments_ref_in(md).map(|(d, _)| d)
+}
+
+/// F9: documento e instancia del primer enlace de compromisos de una nota.
+pub fn commitments_ref_in(md: &str) -> Option<(String, Option<String>)> {
     let start = md.find(COMMITMENTS_LINK)?;
     let rest = md.get(start..)?;
     let end = rest.find([')', ' ', '\n']).unwrap_or(rest.len());
-    commitments_doc(rest.get(..end)?)
+    commitments_ref(rest.get(..end)?)
 }
 
 /// Compromisos que la instancia detectó en una minuta y el proyecto de la minuta, si lo tiene.
@@ -1610,8 +1676,26 @@ pub mod sample {
                 id: (*id).into(),
                 label: (*l).into(),
                 detail: Some((*d).into()),
+                instance: None,
             })
             .collect()
+    }
+
+    /// F9: lo que solo existe en la segunda instancia de ejemplo (capturas y pruebas): un
+    /// proyecto que la principal no tiene.
+    pub fn targets_second(q: &str) -> Vec<LinkTarget> {
+        let q = q.trim().to_lowercase();
+        let (label, detail) = ("77/2026 · Venta de Iurefficient", "Despacho Ruiz y Asociados");
+        if q.chars().count() < 2 || !(label.to_lowercase().contains(&q) || detail.to_lowercase().contains(&q)) {
+            return Vec::new();
+        }
+        vec![LinkTarget {
+            kind: TargetKind::Case,
+            id: "c-77/2026".into(),
+            label: label.into(),
+            detail: Some(detail.into()),
+            instance: None,
+        }]
     }
 
     /// Avisos de ejemplo.
@@ -1812,6 +1896,16 @@ mod tests {
             "**Grabación:** `/a.wav`\n\n[Abrir](https://x) · [Convertir](iuredesk://iure-commitments/d-9)\n\n# Minuta";
         assert_eq!(commitments_doc_in(note).as_deref(), Some("d-9"));
         assert_eq!(commitments_doc_in("sin enlace"), None);
+        // F9: el enlace dice de qué instancia es la minuta; una instancia rara lo invalida.
+        let l = commitments_link("d-9", Some("b.example.mx:8443"));
+        assert_eq!(l, "iuredesk://iure-commitments/d-9?instance=b.example.mx:8443");
+        assert_eq!(commitments_ref(&l), Some(("d-9".into(), Some("b.example.mx:8443".into()))));
+        assert_eq!(commitments_ref("iuredesk://iure-commitments/d-9"), Some(("d-9".into(), None)));
+        assert_eq!(commitments_ref("iuredesk://iure-commitments/d-9?instance=a/b"), None);
+        assert_eq!(commitments_ref("iuredesk://iure-commitments/d-9?otra=1"), None);
+        assert_eq!(commitments_link("d-9", Some("a b")), "iuredesk://iure-commitments/d-9");
+        let note = format!("[Convertir]({l})\n\n# Minuta");
+        assert_eq!(commitments_ref_in(&note), Some(("d-9".into(), Some("b.example.mx:8443".into()))));
     }
 
     /// Solo enlaces propios de la instancia o `https://`.

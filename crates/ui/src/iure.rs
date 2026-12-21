@@ -47,6 +47,8 @@ pub enum Dialog {
         note: iuredesk_model::NoteId,
         query: String,
         picked: Option<LinkTarget>,
+        /// F9: sin proyecto, la instancia que la redacta (`None` = la principal).
+        instance: Option<String>,
     },
     /// Los compromisos de una minuta de Iurefficient, para convertirlos en tareas.
     Commitments {
@@ -57,6 +59,8 @@ pub enum Dialog {
         /// Proyecto elegido si la minuta no tiene.
         query: String,
         picked: Option<LinkTarget>,
+        /// F9: instancia de la minuta (`None` = la principal).
+        instance: Option<String>,
     },
 }
 
@@ -68,15 +72,32 @@ pub struct CommitRow {
     due_text: String,
 }
 
-/// Abre los compromisos de la minuta `doc` (desde su nota).
-pub fn open_commitments(app: &mut DeskApp, doc: &str) {
-    match app.session.iure_load_commitments(doc) {
+/// Abre los compromisos de la minuta `doc` de la instancia `instance` (desde su nota).
+pub fn open_commitments(app: &mut DeskApp, doc: &str, instance: Option<&str>) {
+    match app.session.iure_load_commitments(doc, instance) {
         Ok(()) => {
-            app.iure.dialog =
-                Some(Dialog::Commitments { doc: doc.to_string(), rows: None, query: String::new(), picked: None })
+            app.iure.dialog = Some(Dialog::Commitments {
+                doc: doc.to_string(),
+                rows: None,
+                query: String::new(),
+                picked: None,
+                instance: instance.map(str::to_string),
+            })
         }
         Err(e) => app.notice(Notice::error(e)),
     }
+}
+
+/// F9: « — alias» de la instancia de un destino cuando hay dos o más conectadas (si no, nada).
+fn at_instance(labels: &[(String, String)], primary: Option<&str>, t: &LinkTarget) -> String {
+    iuredesk_engine::iure::instance_label(labels, primary, t.instance.as_deref())
+        .map(|l| format!(" — {l}"))
+        .unwrap_or_default()
+}
+
+/// F9: el mismo destino (dos instancias pueden repetir ids).
+fn same_target(a: &LinkTarget, b: &LinkTarget) -> bool {
+    a.id == b.id && a.kind == b.kind && a.instance == b.instance
 }
 
 /// Estado de la interfaz de Iurefficient.
@@ -778,6 +799,7 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                 }
                 Dialog::Note { note, query, picked } => {
                     let (one, _) = app.session.case_terms();
+                    let (labels, primary) = (app.session.iure_instance_labels(), app.session.iure_instance());
                     let l = ui.label(
                         RichText::new(format!(
                             "{} {} {}",
@@ -790,8 +812,9 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                     let r = ui
                         .add(egui::TextEdit::singleline(query).desired_width(f32::INFINITY).hint_text("241/2026, Acme…"))
                         .labelled_by(l.id);
+                    // F9: en todas las instancias conectadas; cada resultado dice de cuál es.
                     if r.changed() {
-                        app.session.iure_search_targets(query);
+                        app.session.iure_search_targets_all(query);
                     }
                     let (_, found, busy) = app.session.iure_targets();
                     let found: Vec<LinkTarget> = found
@@ -804,9 +827,10 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                     }
                     egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                         for t in &found {
-                            let sel = picked.as_ref().is_some_and(|p| p.id == t.id && p.kind == t.kind);
+                            let sel = picked.as_ref().is_some_and(|p| same_target(p, t));
                             let kind = if t.kind == TargetKind::Case { one.clone() } else { t.kind.label().get().to_string() };
-                            let r = ui.selectable_label(sel, format!("{kind} · {}", t.label));
+                            let at = at_instance(&labels, primary.as_deref(), t);
+                            let r = ui.selectable_label(sel, format!("{kind} · {}{at}", t.label));
                             if let Some(dt) = &t.detail {
                                 ui.label(small(ui, dt));
                             }
@@ -834,11 +858,13 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                             .to_string()
                         };
                         ui.label(RichText::new(effect).color(c.text));
+                        let at = at_instance(&labels, primary.as_deref(), &t);
                         ui.label(small(
                             ui,
-                            pick(
-                                "Sent to your Iurefficient instance: the title and text of the note.",
-                                "Se envía a tu instancia de Iurefficient: el título y el texto de la nota.",
+                            format!(
+                                "{}{at}: {}",
+                                pick("Sent to your Iurefficient instance", "Se envía a tu instancia de Iurefficient"),
+                                pick("the title and text of the note.", "el título y el texto de la nota.")
                             ),
                         ));
                         ui.horizontal(|ui| {
@@ -854,8 +880,9 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                         });
                     }
                 }
-                Dialog::Minutes { note, query, picked } => {
+                Dialog::Minutes { note, query, picked, instance } => {
                     let (one, _) = app.session.case_terms();
+                    let (labels, primary) = (app.session.iure_instance_labels(), app.session.iure_instance());
                     ui.label(RichText::new(pick(
                         "Iurefficient writes the minutes of this transcript with its minutes format, like IureTranscribe does. They come back as a new note in this folder.",
                         "Iurefficient redacta la minuta de esta transcripción con su formato de minuta, como en IureTranscribe. Vuelve como nota nueva en esta carpeta.",
@@ -872,8 +899,9 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                     let r = ui
                         .add(egui::TextEdit::singleline(query).desired_width(f32::INFINITY).hint_text("241/2026, Acme…"))
                         .labelled_by(l.id);
+                    // F9: en todas las instancias conectadas; la minuta la redacta la del proyecto.
                     if r.changed() {
-                        app.session.iure_search_targets(query);
+                        app.session.iure_search_targets_all(query);
                     }
                     let (_, found, busy) = app.session.iure_targets();
                     let found: Vec<LinkTarget> = found.iter().filter(|t| t.kind == TargetKind::Case).cloned().collect();
@@ -885,8 +913,9 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                             *picked = None;
                         }
                         for t in &found {
-                            let sel = picked.as_ref().is_some_and(|p| p.id == t.id);
-                            let r = ui.selectable_label(sel, format!("{one} · {}", t.label));
+                            let sel = picked.as_ref().is_some_and(|p| same_target(p, t));
+                            let at = at_instance(&labels, primary.as_deref(), t);
+                            let r = ui.selectable_label(sel, format!("{one} · {}{at}", t.label));
                             if let Some(dt) = &t.detail {
                                 ui.label(small(ui, dt));
                             }
@@ -899,16 +928,39 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                         }
                     });
                     ui.separator();
+                    // F9: con dos o más instancias, cuál la redacta: la del proyecto o, sin
+                    // proyecto, la que se elija aquí.
+                    let mut at = String::new();
+                    if !labels.is_empty() {
+                        match picked.as_ref() {
+                            Some(t) => at = at_instance(&labels, primary.as_deref(), t),
+                            None => {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(pick("Written by", "La redacta")).color(c.text_muted));
+                                    let current = instance.clone().or_else(|| primary.clone());
+                                    for (host, label) in &labels {
+                                        if ui.radio(current.as_deref() == Some(host.as_str()), label).clicked() {
+                                            *instance = Some(host.clone());
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
                     ui.label(small(
                         ui,
-                        pick(
-                            "Sent to your Iurefficient instance: the sentences of the transcript and the participants (not the recording). It uses your plan's AI.",
-                            "Se envía a tu instancia de Iurefficient: las frases de la transcripción y los participantes (no la grabación). Usa la IA de tu plan.",
+                        format!(
+                            "{}{at}: {}",
+                            pick("Sent to your Iurefficient instance", "Se envía a tu instancia de Iurefficient"),
+                            pick(
+                                "the sentences of the transcript and the participants (not the recording). It uses your plan's AI.",
+                                "las frases de la transcripción y los participantes (no la grabación). Usa la IA de tu plan.",
+                            )
                         ),
                     ));
                     ui.horizontal(|ui| {
                         if iurefficient_ui::primary_button(ui, pick("Write minutes", "Redactar minuta")).clicked() {
-                            match app.session.iure_compose_minutes(*note, picked.clone()) {
+                            match app.session.iure_compose_minutes(*note, picked.clone(), instance.as_deref()) {
                                 Ok(()) => close = true,
                                 Err(e) => err = Some(e),
                             }
@@ -918,7 +970,7 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                         }
                     });
                 }
-                Dialog::Commitments { doc, rows, query, picked } => {
+                Dialog::Commitments { doc, rows, query, picked, instance } => {
                     let (one, _) = app.session.case_terms();
                     let state = app.session.iure_commitments().filter(|(d, _)| *d == doc.as_str()).map(|(_, s)| s.clone());
                     match state {
@@ -1026,8 +1078,9 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                                     let r = ui
                                         .add(egui::TextEdit::singleline(query).desired_width(f32::INFINITY).hint_text("241/2026, Acme…"))
                                         .labelled_by(l.id);
+                                    // F9: las tareas van donde vive la minuta: solo se busca ahí.
                                     if r.changed() {
-                                        app.session.iure_search_targets(query);
+                                        app.session.iure_search_targets_in(query, instance.as_deref());
                                     }
                                     let (_, found, busy) = app.session.iure_targets();
                                     let found: Vec<LinkTarget> =

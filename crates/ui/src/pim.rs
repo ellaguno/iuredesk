@@ -23,6 +23,9 @@ pub struct PimState {
     /// UX-30: nombre de la carpeta nueva que se está escribiendo.
     new_folder: Option<String>,
     pub(crate) note_edit: Option<NoteEdit>,
+    /// UX-41: la transcripción de la que sale la minuta de la nota que se ve (nota, transcripción):
+    /// se busca una vez por nota, no en cada cuadro.
+    minutes_source: Option<(NoteId, Option<NoteId>)>,
     /// S1.17: la grabación de una reunión, desde su transcripción.
     pub(crate) transcript_player: crate::transcript_ui::TranscriptPlayer,
     /// S1.12: corrector ortográfico de las notas (se crea al editar la primera; carga los
@@ -906,7 +909,21 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
     let can_upload = app.session.iure_can_write();
     let mut upload: Option<NoteId> = None;
     let mut minutes: Option<NoteId> = None;
-    let mut commitments: Option<String> = None;
+    let mut commitments: Option<(String, Option<String>)> = None;
+    // UX-41: la minuta con Iurefficient sale de la transcripción de la reunión, se vea esa nota
+    // o las que IureTranscribe deja a su lado (su resumen y su minuta, que es la que queda
+    // abierta al terminar de transcribir).
+    let minutes_from: Option<NoteId> = match app.pim.note_edit.as_ref() {
+        Some(e) if can_upload && e.body.contains(iuredesk_engine::transcript::PLAY_LINK) => Some(e.id),
+        Some(e) if can_upload => {
+            let id = e.id;
+            if app.pim.minutes_source.map(|(n, _)| n) != Some(id) {
+                app.pim.minutes_source = Some((id, app.session.transcript_note_for(id)));
+            }
+            app.pim.minutes_source.and_then(|(_, t)| t)
+        }
+        _ => None,
+    };
     split::center(ui, PaneKind::Detail, |ui| {
         let c = theme::colors(ui);
         let Some(edit) = app.pim.note_edit.as_mut() else {
@@ -943,28 +960,29 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
                 }
                 // La minuta de Iurefficient: sus compromisos como tareas.
                 if can_upload
-                    && let Some(doc) = iuredesk_engine::iure::commitments_doc_in(&edit.body)
+                    && let Some(doc) = iuredesk_engine::iure::commitments_ref_in(&edit.body)
                     && icons::icon_button(ui, Icon::Check, pick("Commitments to tasks", "Compromisos a tareas"), true)
                         .clicked()
                 {
                     commitments = Some(doc);
                 }
                 // La minuta de una transcripción con el motor de Iurefficient.
-                if can_upload && edit.body.contains(iuredesk_engine::transcript::PLAY_LINK) {
-                    if app.session.iure_minutes_busy(edit.id) {
+                // Con su nombre (antes era solo un icono y no se veía).
+                if let Some(src) = minutes_from {
+                    if app.session.iure_minutes_busy(src) {
                         ui.add(egui::Spinner::new()).on_hover_text(pick(
                             "Iurefficient is writing the minutes…",
                             "Iurefficient está redactando la minuta…",
                         ));
-                    } else if icons::icon_button(
-                        ui,
-                        Icon::Sparkle,
-                        pick("Minutes with Iurefficient", "Minuta con Iurefficient"),
-                        true,
-                    )
-                    .clicked()
+                    } else if ui
+                        .button(pick("Minutes with Iurefficient", "Minuta con Iurefficient"))
+                        .on_hover_text(pick(
+                            "Iurefficient writes the minutes of this meeting from its transcript, in the project you choose.",
+                            "Iurefficient redacta la minuta de esta reunión con su transcripción, en el proyecto que elijas.",
+                        ))
+                        .clicked()
                     {
-                        minutes = Some(edit.id);
+                        minutes = Some(src);
                     }
                 }
                 // S1.12: escribir aquí (Markdown con estilo) o ver la nota.
@@ -1259,13 +1277,14 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
         flush_note(app);
         app.iure.dialog = Some(crate::iure::Dialog::Note { note, query: String::new(), picked: None });
     }
-    if let Some(doc) = commitments {
+    if let Some((doc, instance)) = commitments {
         flush_note(app);
-        crate::iure::open_commitments(app, &doc);
+        crate::iure::open_commitments(app, &doc, instance.as_deref());
     }
     if let Some(note) = minutes {
         flush_note(app);
-        app.iure.dialog = Some(crate::iure::Dialog::Minutes { note, query: String::new(), picked: None });
+        app.iure.dialog =
+            Some(crate::iure::Dialog::Minutes { note, query: String::new(), picked: None, instance: None });
     }
 }
 
@@ -1502,9 +1521,9 @@ pub(crate) fn follow_note_link(app: &mut DeskApp, ctx: &egui::Context, link: &st
                     app.notice(n);
                 }
             }
-        } else if let Some(doc) = iuredesk_engine::iure::commitments_doc(link) {
-            // La minuta de Iurefficient: sus compromisos como tareas.
-            crate::iure::open_commitments(app, &doc);
+        } else if let Some((doc, instance)) = iuredesk_engine::iure::commitments_ref(link) {
+            // La minuta de Iurefficient: sus compromisos como tareas (en su instancia).
+            crate::iure::open_commitments(app, &doc, instance.as_deref());
         } else if lower.starts_with("iuredesk:") {
             // UX-31: la cita de la reunión (`iuredesk://event/<UID>`) y demás enlaces propios.
             crate::opened::handle(app, ctx, &[link.to_string()]);

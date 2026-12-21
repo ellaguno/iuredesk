@@ -208,7 +208,13 @@ async fn context_link_feed_and_agenda_against_a_fake_instance() {
         assert!(!c.activities.is_empty());
 
         // Vincular al ticket: comentario INTERNO por omisión, y el vínculo queda en el almacén.
-        let t = LinkTarget { kind: TargetKind::Ticket, id: "t1".into(), label: "TK-1 · Portal".into(), detail: None };
+        let t = LinkTarget {
+            kind: TargetKind::Ticket,
+            id: "t1".into(),
+            label: "TK-1 · Portal".into(),
+            detail: None,
+            instance: None,
+        };
         s.iure_link(id, t, LinkOptions::default()).unwrap();
         wait(&mut s, "vínculo", |s| !s.iure_busy());
         let posted = fake.log.lock().unwrap().iter().find(|r| r.contains("/tickets/t1/comments")).cloned().unwrap();
