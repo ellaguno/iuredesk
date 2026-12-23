@@ -368,73 +368,9 @@ fn date_picker_inner(ui: &mut Ui, id: egui::Id, value: &mut chrono::NaiveDate) -
     picked
 }
 
-/// P.13: cuando egui rehace el atlas de glifos (se llenó al 80 %: zoom, varios tamaños, CJK…),
-/// limpia su propia caché de galleys, pero no la de quien los guarda entre cuadros. El editor de
-/// notas (`iure-doc-ui`) guarda un `(clave, Arc<Galley>)` por bloque en `ctx.data`; con el atlas
-/// nuevo, sus coordenadas de textura apuntan a otros glifos y la nota se ve con letras revueltas
-/// («Ideas para el despacho» en el buzón de ejemplo). Se detecta porque la ocupación del atlas
-/// solo crece salvo al rehacerse, y entonces se tiran esas cachés antes de pintar el cuadro.
-pub fn drop_stale_galleys(ctx: &egui::Context) {
-    let fill = ctx.fonts(|f| f.font_atlas_fill_ratio());
-    let id = egui::Id::unique("iuredesk-font-atlas-fill");
-    let before = ctx.data(|d| d.get_temp::<f32>(id));
-    ctx.data_mut(|d| {
-        if before.is_some_and(|b| fill < b) {
-            d.remove_by_type::<(u64, std::sync::Arc<egui::Galley>)>();
-        }
-        d.insert_temp(id, fill);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// P.13: un galley guardado entre cuadros no sobrevive a que egui rehaga el atlas.
-    #[test]
-    fn cached_galleys_are_dropped_when_the_atlas_is_rebuilt() {
-        let ctx = egui::Context::default();
-        let key = egui::Id::unique("doc-block").with("galley");
-        let cached =
-            |ctx: &egui::Context| ctx.data(|d| d.get_temp::<(u64, std::sync::Arc<egui::Galley>)>(key)).is_some();
-        let mut sizes = 8.0f32;
-        for _ in 0..400 {
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                drop_stale_galleys(ui.ctx());
-                if !cached(ui.ctx()) {
-                    let g = ui.painter().layout_no_wrap(
-                        "Firma electrónica".into(),
-                        egui::FontId::proportional(14.0),
-                        Color32::WHITE,
-                    );
-                    ui.data_mut(|d| d.insert_temp(key, (1u64, g)));
-                }
-                // Llena el atlas: muchos glifos a tamaños distintos.
-                for _ in 0..4 {
-                    sizes += 1.0;
-                    let _ = ui.painter().layout_no_wrap(
-                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789áéíóúñ".into(),
-                        egui::FontId::proportional(sizes),
-                        Color32::WHITE,
-                    );
-                }
-            });
-            // Sin GPU: las texturas no se suben a ninguna parte.
-            out.textures_delta.clear();
-            let fill = ctx.fonts(|f| f.font_atlas_fill_ratio());
-            if fill > 0.8 {
-                // El próximo cuadro empieza con el atlas nuevo: la caché vieja ya no debe estar.
-                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    drop_stale_galleys(ui.ctx());
-                    assert!(!cached(ui.ctx()), "el galley del atlas viejo se tiró");
-                });
-                out.textures_delta.clear();
-                assert!(ctx.fonts(|f| f.font_atlas_fill_ratio()) < 0.8, "egui rehízo el atlas");
-                return;
-            }
-        }
-        panic!("el atlas no llegó a llenarse ({sizes} px)");
-    }
 
     #[test]
     fn tint_picks_the_text_palette_by_lightness() {
