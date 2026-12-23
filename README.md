@@ -59,6 +59,10 @@ checks GitHub for new versions, and writes nothing to the registry. Package vers
 `1.1.312.0`, `0.1.0` → `1.1.999.0`). Details (in Spanish): [README.es.md](README.es.md#microsoft-store-msix).
 Privacy policy: [`PRIVACY.md`](PRIVACY.md).
 
+## Support this project
+
+☕ If you find this project useful, you can support it: [buy me a coffee](https://buymeacoffee.com/ellaguno).
+
 ## License
 
 [Apache-2.0](LICENSE.md),

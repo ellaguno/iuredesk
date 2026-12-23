@@ -119,6 +119,10 @@ Diferencias con la versión del instalador:
 La política de privacidad de la ficha de la Store es [`PRIVACY.md`](PRIVACY.md)
 (<https://github.com/ellaguno/iuredesk/blob/main/PRIVACY.md>).
 
+## Apoya este proyecto
+
+☕ Si este proyecto te sirve, puedes apoyarlo: [cómprame un café](https://buymeacoffee.com/ellaguno).
+
 ## Licencia
 
 [Apache-2.0](LICENSE.md),
