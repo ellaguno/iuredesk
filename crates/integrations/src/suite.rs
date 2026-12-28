@@ -548,7 +548,11 @@ mod tests {
         let doc = crate::EditorTarget::NewDocument { file_name: "Nota 11 20.md".into(), markdown: "# Nota".into() };
         let Ok(Outcome::Ready(r)) = s.open_in_iureditor(&doc) else { panic!("debería abrirse (sin abrir nada)") };
         let path = r.path.unwrap();
-        assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
+        // La ruta llega en su forma canónica (`/private/var/…` en macOS, `\\?\C:\…` en Windows):
+        // se compara con la carpeta temporal también canónica.
+        let tmp = std::env::temp_dir();
+        let tmp = tmp.canonicalize().unwrap_or(tmp);
+        assert!(path.starts_with(&tmp), "{} no está en {}", path.display(), tmp.display());
         let _ = std::fs::remove_file(path);
         assert!(s.opener.open_url("iureditor://open?path=%2Ftmp%2Fx.md").is_ok());
     }
