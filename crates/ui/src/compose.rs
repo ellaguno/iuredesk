@@ -543,7 +543,9 @@ fn run_act(app: &mut DeskApp, ctx: &Context, i: usize, act: Act) {
 }
 
 /// Archivos soltados en este cuadro sobre la ventana de `ctx` (la principal o la de un redactor);
-/// mientras se arrastran por encima, la oscurece con «Suelta para adjuntar».
+/// mientras se arrastran por encima, la oscurece con «Suelta para adjuntar». Los retira de la
+/// entrada: el editor del cuerpo también atiende lo soltado (lo inserta como imagen) y daba error
+/// con un PDF o ponía la foto dos veces.
 pub(crate) fn take_dropped(ctx: &Context) -> Vec<PathBuf> {
     let (hovering, dropped) = ctx.input(|i| {
         (
@@ -568,6 +570,9 @@ pub(crate) fn take_dropped(ctx: &Context) -> Vec<PathBuf> {
             egui::FontId::proportional(22.0),
             egui::Color32::WHITE,
         );
+    }
+    if !dropped.is_empty() {
+        ctx.input_mut(|i| i.raw.dropped_files.clear());
     }
     dropped
 }

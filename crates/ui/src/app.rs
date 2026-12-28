@@ -656,7 +656,11 @@ impl DeskApp {
     }
 
     /// Archivos soltados sobre la ventana: se adjuntan al redactor (o abren uno nuevo).
+    /// En Notas, sin un redactor encima, son del editor de la nota (inserta las imágenes).
     fn dropped_files(&mut self, ctx: &Context) {
+        if self.session.module == Module::Notes && self.composers.iter().all(|w| w.own_window) {
+            return;
+        }
         let dropped = crate::compose::take_dropped(ctx);
         if !dropped.is_empty() && !self.session.needs_onboarding() {
             crate::compose::on_dropped(self, dropped);

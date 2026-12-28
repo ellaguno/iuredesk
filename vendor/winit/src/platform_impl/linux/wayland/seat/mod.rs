@@ -57,9 +57,6 @@ pub struct WinitSeatState {
 
     /// Whether we have pending modifiers.
     modifiers_pending: bool,
-
-    /// Receives the files dragged onto our windows (see `dnd.rs`).
-    pub(crate) data_device: Option<sctk::data_device_manager::data_device::DataDevice>,
 }
 
 impl WinitSeatState {
@@ -205,13 +202,10 @@ impl SeatHandler for WinitState {
     fn new_seat(
         &mut self,
         _connection: &Connection,
-        queue_handle: &QueueHandle<Self>,
+        _queue_handle: &QueueHandle<Self>,
         seat: WlSeat,
     ) {
-        let mut seat_state = WinitSeatState::new();
-        seat_state.data_device =
-            self.dnd.as_ref().map(|dnd| dnd.manager.get_data_device(queue_handle, &seat));
-        self.seats.insert(seat.id(), seat_state);
+        self.seats.insert(seat.id(), WinitSeatState::new());
     }
 
     fn remove_seat(

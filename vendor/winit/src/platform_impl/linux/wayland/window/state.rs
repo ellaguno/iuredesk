@@ -141,6 +141,10 @@ pub struct WindowState {
     /// The state of the frame callback.
     frame_callback_state: FrameCallbackState,
 
+    /// A frame callback was asked of the compositor and has not arrived (IureDesk patch: the
+    /// state above can be released before that, see `release_frame_callback`).
+    frame_callback_pending: bool,
+
     viewport: Option<WpViewport>,
     fractional_scale: Option<WpFractionalScaleV1>,
     blur: Option<OrgKdeKwinBlur>,
@@ -196,6 +200,7 @@ impl WindowState {
             fractional_scale,
             frame: None,
             frame_callback_state: FrameCallbackState::None,
+            frame_callback_pending: false,
             seat_focus: Default::default(),
             has_pending_move: None,
             ime_allowed: false,
@@ -242,6 +247,21 @@ impl WindowState {
     /// The frame callback was received, but not yet sent to the user.
     pub fn frame_callback_received(&mut self) {
         self.frame_callback_state = FrameCallbackState::Received;
+        self.frame_callback_pending = false;
+    }
+
+    /// IureDesk patch: let this window redraw although its own frame callback has not arrived,
+    /// because another window of the application got one. Returns whether it was throttled.
+    ///
+    /// The compositor sends no callbacks (or about one per second) to a window that is covered,
+    /// minimized or on another workspace. egui draws its secondary windows as part of drawing the
+    /// main one, so with the main window hidden the visible ones froze with it.
+    pub fn release_frame_callback(&mut self) -> bool {
+        let throttled = self.frame_callback_state == FrameCallbackState::Requested;
+        if throttled {
+            self.frame_callback_state = FrameCallbackState::None;
+        }
+        throttled
     }
 
     /// Reset the frame callbacks state.
@@ -255,7 +275,11 @@ impl WindowState {
         match self.frame_callback_state {
             FrameCallbackState::None | FrameCallbackState::Received => {
                 self.frame_callback_state = FrameCallbackState::Requested;
-                surface.frame(&self.queue_handle, surface.clone());
+                // At most one in flight: a hidden window would pile them up.
+                if !self.frame_callback_pending {
+                    self.frame_callback_pending = true;
+                    surface.frame(&self.queue_handle, surface.clone());
+                }
             },
             FrameCallbackState::Requested => (),
         }

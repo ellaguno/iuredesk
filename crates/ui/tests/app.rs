@@ -696,6 +696,9 @@ fn dropped_files_become_attachments() {
     assert_eq!(h.state().composer_count(), 1);
     assert_eq!(h.state().composer_attachments(0), ["contrato firmado.pdf", "recibo.png"]);
     assert!(h.query_by_label("Quitar recibo.png").is_some(), "el adjunto se ve en el redactor");
+    // El editor del cuerpo no los toma también como imágenes (avisaba de que el PDF no lo era).
+    assert_eq!(h.state().composer_inline_images(), 0);
+    assert!(h.query_by_label_contains("como imagen").is_none(), "sin error de imagen");
 
     // En su propia ventana sigue recibiendo lo que le sueltan.
     let txt = files.path().join("notas.txt");
@@ -705,6 +708,24 @@ fn dropped_files_become_attachments() {
     drop(&mut h, &[&txt]);
     assert_eq!(h.state().composer_count(), 1);
     assert_eq!(h.state().composer_attachments(0), ["contrato firmado.pdf", "recibo.png", "notas.txt"]);
+    assert!(h.query_by_label_contains("como imagen").is_none(), "sin error de imagen");
+}
+
+/// En Notas lo soltado es de la nota: no abre un correo.
+#[test]
+fn files_dropped_on_notes_do_not_open_a_message() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let png = files.path().join("plano.png");
+    std::fs::write(&png, b"png").unwrap();
+    let mut h = harness(sample_app(dir.path(), false), vec2(1440.0, 900.0));
+    settle(&mut h);
+    h.state_mut().session.set_notes_available(true);
+    h.state_mut().session.module = iuredesk_engine::Module::Notes;
+    h.input_mut().dropped_files.push(Arc::new(Dropped(png)));
+    settle(&mut h);
+    assert_eq!(h.state().composer_count(), 0);
 }
 
 /// Regresión del dueño (2026-11-24): Tab en el asunto se perdía en los botones de la barra de

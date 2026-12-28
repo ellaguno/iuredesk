@@ -12,7 +12,6 @@ use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
 
 use sctk::compositor::{CompositorHandler, CompositorState};
-use sctk::data_device_manager::DataDeviceManagerState;
 use sctk::output::{OutputHandler, OutputState};
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::pointer::ThemedPointer;
@@ -24,7 +23,6 @@ use sctk::shm::slot::SlotPool;
 use sctk::shm::{Shm, ShmHandler};
 use sctk::subcompositor::SubcompositorState;
 
-use crate::platform_impl::wayland::dnd::DndState;
 use crate::platform_impl::wayland::event_loop::sink::EventSink;
 use crate::platform_impl::wayland::output::MonitorHandle;
 use crate::platform_impl::wayland::seat::{
@@ -111,10 +109,6 @@ pub struct WinitState {
     /// KWin blur manager.
     pub kwin_blur_manager: Option<KWinBlurManager>,
 
-    /// Files dragged onto our windows (IureDesk backport, see `dnd.rs`); `None` when the
-    /// compositor has no data device manager.
-    pub dnd: Option<DndState>,
-
     /// Loop handle to re-register event sources, such as keyboard repeat.
     pub loop_handle: LoopHandle<'static, Self>,
 
@@ -149,14 +143,11 @@ impl WinitState {
 
         let seat_state = SeatState::new(globals, queue_handle);
 
-        let dnd = DataDeviceManagerState::bind(globals, queue_handle).ok().map(DndState::new);
+        crate::platform_impl::wayland::dnd::start(&loop_handle);
 
         let mut seats = AHashMap::default();
         for seat in seat_state.seats() {
-            let mut seat_data = WinitSeatState::new();
-            seat_data.data_device =
-                dnd.as_ref().map(|dnd| dnd.manager.get_data_device(queue_handle, &seat));
-            seats.insert(seat.id(), seat_data);
+            seats.insert(seat.id(), WinitSeatState::new());
         }
 
         let (viewporter_state, fractional_scaling_manager) =
@@ -200,7 +191,6 @@ impl WinitState {
 
             monitors: Arc::new(Mutex::new(monitors)),
             events_sink: EventSink::new(),
-            dnd,
             loop_handle,
             // Make it true by default.
             dispatched_events: true,
@@ -405,6 +395,20 @@ impl CompositorHandler for WinitState {
         }
 
         window.lock().unwrap().frame_callback_received();
+
+        // IureDesk patch: this window is being shown, so the application as a whole may draw at
+        // its pace, hidden windows included (see `release_frame_callback`).
+        let mut wake_up = false;
+        for (id, other) in self.windows.get_mut().iter() {
+            if *id != window_id && other.lock().unwrap().release_frame_callback() {
+                wake_up |= self
+                    .window_requests
+                    .get_mut()
+                    .get(id)
+                    .is_some_and(|r| r.redraw_requested.load(Ordering::Relaxed));
+            }
+        }
+        self.dispatched_events |= wake_up;
     }
 }
 
