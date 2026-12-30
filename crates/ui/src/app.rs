@@ -473,6 +473,7 @@ impl DeskApp {
         theme::refresh(&ctx);
         self.apply_style(&ctx, false);
         self.poll(&ctx);
+        crate::links::frame(self, &ctx);
 
         if self.session.needs_onboarding() {
             if self.session.wizard.is_none() {

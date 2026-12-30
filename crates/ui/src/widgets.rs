@@ -113,7 +113,7 @@ pub fn info_row(ui: &mut Ui, ic: Icon, label: &str, value: &str) {
             if !label.is_empty() {
                 ui.label(RichText::new(label).size(theme::density(ui.ctx()).small_size()).color(c.text_muted));
             }
-            ui.add(egui::Label::new(RichText::new(value).color(c.text)).selectable(true));
+            crate::links::text(ui, value, c.text);
         });
     });
 }

@@ -1330,7 +1330,7 @@ fn form(
             if let Some(l) = out.link {
                 let lower = l.to_ascii_lowercase();
                 if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(l));
+                    crate::links::request_open(ui.ctx(), &l);
                 }
             }
             // Lo seleccionado (o el cursor), para la barra, el asistente y el dictado.

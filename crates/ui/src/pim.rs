@@ -1470,9 +1470,9 @@ fn mail_notes_view(app: &mut DeskApp, ui: &mut Ui, folder: iuredesk_model::Folde
                     let out = iure_doc_ui::show_blocks_hooks(ui, id, &mut body, "", hooks);
                     crate::widgets::named(&out.response, egui::Role::Document, pick("Note", "Nota"));
                     if let Some(l) = out.link
-                        && (l.starts_with("https://") || l.starts_with("http://"))
+                        && ["https://", "http://", "mailto:"].iter().any(|p| l.to_ascii_lowercase().starts_with(p))
                     {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(l));
+                        crate::links::open(app, &l);
                     }
                 });
             }
@@ -1509,7 +1509,7 @@ pub(crate) fn follow_note_link(app: &mut DeskApp, ctx: &egui::Context, link: &st
     let Some(inner) = link.strip_prefix("[[").and_then(|l| l.strip_suffix("]]")) else {
         let lower = link.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
-            ctx.open_url(egui::OpenUrl::new_tab(link));
+            crate::links::open(app, link);
         } else if lower.starts_with("iuretranscribe:") {
             // UX-31: la grabación de una reunión, en IureTranscribe.
             app.suite.hub.run(iuredesk_engine::suite::SuiteAction::OpenTranscribeLink(link.to_string()));

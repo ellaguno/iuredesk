@@ -200,13 +200,16 @@ pub(crate) fn play_button(ui: &mut Ui, playing: bool, loading: bool, tip: &str) 
 }
 
 /// Título que abre el artículo en el navegador. Devuelve si se pulsó.
-fn title_link(ui: &mut Ui, text: &str, ink: Color32, small: bool, hover: &str) -> bool {
+fn title_link(ui: &mut Ui, text: &str, href: &str, ink: Color32, small: bool, hover: &str) -> bool {
     let font = if small { theme::small_font(ui.ctx()) } else { theme::body_font(ui.ctx()) };
     let r = ui.add(egui::Label::new(RichText::new(text).font(font).color(ink)).truncate().sense(Sense::click()));
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    r.on_hover_text(hover).clicked()
+    let mut open = r.clicked();
+    r.context_menu(|ui| open |= crate::links::menu_items(ui, href));
+    r.on_hover_text(hover);
+    open
 }
 
 /// ¿Se muestran noticias (para reservarles sitio en la cabecera)?
@@ -294,7 +297,7 @@ pub fn panel(app: &mut DeskApp, ui: &mut Ui) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     gear(ui, &mut first_row);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        if title_link(ui, &a.title, c.text, false, &hover) {
+                        if title_link(ui, &a.title, &a.link, c.text, false, &hover) {
                             open = Some(a.link.clone());
                         }
                     });

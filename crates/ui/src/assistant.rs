@@ -1223,7 +1223,7 @@ fn chat_lines(app: &mut DeskApp, ui: &mut Ui) {
                 }
             });
             if l.mine {
-                ui.add(egui::Label::new(RichText::new(&l.text).color(c.text)).selectable(true).wrap());
+                crate::links::text(ui, &l.text, c.text);
             } else {
                 // UX-15: Markdown (títulos, listas, tablas, código, enlaces) como en las notas.
                 crate::note_preview::chat(app, ui, n, &l.text);

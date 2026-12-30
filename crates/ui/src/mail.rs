@@ -2539,25 +2539,9 @@ fn message_body(app: &mut DeskApp, ui: &mut Ui, env: &MessageEnvelope) {
                     if let Some(l) = links.iter().rev().find(|l| l.rect.contains(px.x, px.y)) {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         // Se muestra el destino real del enlace (protección contra phishing).
-                        egui::Tooltip::always_open(
-                            ctx.clone(),
-                            ui.layer_id(),
-                            resp.id.with("link"),
-                            egui::PopupAnchor::Pointer,
-                        )
-                        .show(|ui| ui.label(&l.href));
+                        crate::links::tooltip(ui, &resp, &l.href);
                         if resp.clicked() {
-                            let href = l.href.clone();
-                            if href.to_ascii_lowercase().starts_with("mailto:") {
-                                if let Some(d) = app.session.compose_mailto(&href) {
-                                    app.open_composer(d);
-                                }
-                            } else if !crate::open_url(&href) {
-                                app.notice(iuredesk_engine::Notice::error(iuredesk_engine::Text::new(
-                                    "Could not open the link.",
-                                    "No se pudo abrir el enlace.",
-                                )));
-                            }
+                            crate::links::open(app, &l.href);
                         }
                     }
                 }
@@ -2697,12 +2681,13 @@ fn body_selection(
             ctx.set_cursor_icon(egui::CursorIcon::Text);
         }
     }
-    if resp.drag_started()
+    // Solo con el botón principal: el clic derecho no toca lo elegido (es para copiarlo).
+    if resp.drag_started_by(egui::PointerButton::Primary)
         && let Some(c) = ctx.input(|i| i.pointer.press_origin()).and_then(caret)
     {
         set(app, Some((c, c)));
     }
-    if resp.dragged() {
+    if resp.dragged_by(egui::PointerButton::Primary) {
         selecting = true;
         if let (Some(p), Some(s)) = (ctx.pointer_latest_pos(), mine(app))
             && let Some(c) = caret(p)
@@ -2753,7 +2738,14 @@ fn body_selection(
         .or(resp.hover_pos())
         .map(to_px)
         .and_then(|px| links.iter().rev().find(|l| l.rect.contains(px.x, px.y)).map(|l| l.href.clone()));
+    let link = crate::links::remembered(resp, link_here);
     resp.context_menu(|ui| {
+        if let Some(href) = &link {
+            if crate::links::menu_items(ui, href) {
+                crate::links::request_open(ui.ctx(), href);
+            }
+            ui.separator();
+        }
         if ui.add_enabled(sel.is_some(), egui::Button::new(pick("Copy", "Copiar")).shortcut_text("Ctrl+C")).clicked() {
             if let Some(t) = copy(app) {
                 ui.ctx().copy_text(t);
@@ -2762,12 +2754,6 @@ fn body_selection(
         }
         if ui.button(pick("Select all", "Seleccionar todo")).clicked() {
             set(app, Some((0, text.len())));
-            ui.close();
-        }
-        if let Some(href) = &link_here
-            && ui.button(pick("Copy link", "Copiar enlace")).clicked()
-        {
-            ui.ctx().copy_text(href.clone());
             ui.close();
         }
     });
@@ -2829,8 +2815,7 @@ fn plain_text(ui: &mut Ui, text: &str, zoom: f32) {
         job.append(line, 0.0, fmt.clone());
         job.append("\n", 0.0, fmt);
     }
-    job.wrap.max_width = ui.available_width();
-    ui.add(egui::Label::new(job).selectable(true).wrap());
+    crate::links::label(ui, job);
 }
 
 // ---------------------------------------------------------------------------------------------

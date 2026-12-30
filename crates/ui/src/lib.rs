@@ -32,6 +32,7 @@ mod import_ui;
 mod invitation;
 mod iure;
 mod iure_badge;
+mod links;
 mod mail;
 mod mail_drag;
 mod md_body;

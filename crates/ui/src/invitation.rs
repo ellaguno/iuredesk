@@ -149,7 +149,7 @@ fn line(ui: &mut Ui, ic: Icon, text: &str) {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
         icons::paint(ui.painter(), r, ic, c.text_muted, c.accent);
-        ui.add(egui::Label::new(RichText::new(text).color(c.text)).wrap());
+        crate::links::text(ui, text, c.text);
     });
 }
 

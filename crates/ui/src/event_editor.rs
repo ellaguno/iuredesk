@@ -737,7 +737,7 @@ fn editor_body(app: &mut DeskApp, ui: &mut Ui, f: &mut Full) {
     if let Some(l) = link {
         let lower = l.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
-            crate::open_url(&l);
+            crate::links::open(app, &l);
         } else if lower.starts_with("iuretranscribe:") {
             app.suite.hub.run(iuredesk_engine::suite::SuiteAction::OpenTranscribeLink(l));
         }

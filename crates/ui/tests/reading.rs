@@ -682,3 +682,61 @@ fn attachments_are_one_click_away_from_the_bar() {
     settle(&mut h);
     assert!(h.query_all_by_label_contains("no tiene adjuntos").next().is_some());
 }
+
+/// UX-40 (dueño 2026-12-30: «al picar una liga en un correo no sale la opción de copiar la liga»):
+/// el enlace se buscaba bajo el puntero en cada cuadro y se perdía al ir hacia el menú. En HTML y en
+/// texto plano, «Copiar enlace» sigue ahí y copia; en texto plano un clic además lo abre.
+#[test]
+fn right_click_on_a_link_offers_to_copy_it() {
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let button = |h: &mut Harness<'_, DeskApp>, pos: egui::Pos2, button: egui::PointerButton| {
+        h.hover_at(pos);
+        h.run_steps(1);
+        let mut copied = Vec::new();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+            copied.extend(h.output().platform_output.commands.iter().filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            }));
+        }
+        copied
+    };
+    let html = "<p style=\"font-size:22px;margin:0\"><a href=\"https://x.mx/a?b=1\">Liga para copiar</a></p>";
+    let plain = "https://x.mx/a?b=1 es la Liga para copiar";
+    for (kind, body) in [("html", html), ("plain", plain)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(app_on(sample_store(dir.path())), vec2(1440.0, 900.0));
+        settle(&mut h);
+        iuredesk_ui::capture_opened_urls();
+        let id = h.state().session.rows()[0].id;
+        let env = h.state().session.store().get_envelope(id).unwrap().unwrap();
+        let raw = format!(
+            "From: a@example.com\r\nTo: b@example.com\r\nSubject: Ligas\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/{kind}; charset=utf-8\r\n\r\n{body}\r\n"
+        );
+        h.state().session.store().put_message(env, raw.as_bytes()).unwrap();
+        h.state_mut().session.retry_body(id);
+        focus(&mut h, id);
+        let at = h.get_by_label_contains("Liga para copiar").rect().left_top() + vec2(30.0, 12.0);
+        button(&mut h, at, egui::PointerButton::Secondary);
+        h.run_steps(3);
+        assert!(h.query_by_label("https://x.mx/a?b=1").is_none(), "la dirección no tapa el menú");
+        let copy = h.get_by_label("Copiar enlace").rect().center();
+        // El puntero llega al menú y se queda ahí unos cuadros.
+        h.hover_at(copy);
+        h.run_steps(5);
+        assert_eq!(button(&mut h, copy, egui::PointerButton::Primary), ["https://x.mx/a?b=1"], "{kind}");
+        h.run_steps(3);
+        assert!(h.query_by_label("Copiar enlace").is_none(), "el menú se cierra");
+        assert!(iuredesk_ui::opened_urls().is_empty(), "copiar no abre");
+        button(&mut h, at, egui::PointerButton::Primary);
+        h.run_steps(3);
+        assert_eq!(iuredesk_ui::opened_urls(), ["https://x.mx/a?b=1"], "{kind}");
+        // Fuera del enlace, el menú no lo ofrece.
+        button(&mut h, at + vec2(300.0, 0.0), egui::PointerButton::Secondary);
+        h.run_steps(3);
+        assert!(h.query_by_label("Copiar enlace").is_none(), "{kind}");
+    }
+}

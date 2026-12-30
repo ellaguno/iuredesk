@@ -431,6 +431,7 @@ fn render(app: &mut DeskApp, ui: &mut Ui, owner: Owner, id: NoteId, body: &str) 
     // Lectores de pantalla: el texto de la nota.
     iurefficient_ui::a11y::label(&resp, &body.chars().take(2_000).collect::<String>());
     let mut act = None;
+    let mut here = None;
     if let Some(p) = resp.hover_pos() {
         let px = (p - rect.min) * px_per_pt;
         if let Some(l) = links.iter().rev().find(|l| l.rect.contains(px.x, px.y)) {
@@ -448,6 +449,9 @@ fn render(app: &mut DeskApp, ui: &mut Ui, owner: Owner, id: NoteId, body: &str) 
             if let Some(href) = &node_link {
                 link = NoteLink::Open(href.clone());
             }
+            if let NoteLink::Open(u) = &link {
+                here = Some(u.clone());
+            }
             let tip = match &link {
                 NoteLink::Task(_) => Some(pick("Check / uncheck", "Marcar / desmarcar").to_string()),
                 NoteLink::Mindmap(_) => {
@@ -461,13 +465,7 @@ fn render(app: &mut DeskApp, ui: &mut Ui, owner: Owner, id: NoteId, body: &str) 
             };
             if let Some(tip) = tip {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                egui::Tooltip::always_open(
-                    ctx.clone(),
-                    ui.layer_id(),
-                    resp.id.with("link"),
-                    egui::PopupAnchor::Pointer,
-                )
-                .show(|ui| ui.label(tip));
+                crate::links::tooltip(ui, &resp, &tip);
             }
             if resp.clicked() {
                 act = match link {
@@ -480,6 +478,13 @@ fn render(app: &mut DeskApp, ui: &mut Ui, owner: Owner, id: NoteId, body: &str) 
                 };
             }
         }
+    }
+    if let Some(href) = crate::links::remembered(&resp, here) {
+        resp.context_menu(|ui| {
+            if crate::links::menu_items(ui, &href) {
+                act = Some(PreviewAct::Open(href.clone()));
+            }
+        });
     }
     act
 }
@@ -518,12 +523,6 @@ pub(crate) fn toggle_task(app: &mut DeskApp, id: NoteId, n: usize) {
 /// Abre un enlace de la nota: navegador, redactor o IureEditor.
 pub(crate) fn open_link(app: &mut DeskApp, url: &str) {
     let lower = url.trim().to_ascii_lowercase();
-    if lower.starts_with("mailto:") {
-        if let Some(d) = app.session.compose_mailto(url) {
-            app.open_composer(d);
-        }
-        return;
-    }
     if lower.starts_with("iureditor:") {
         match deep_link_path(url) {
             Some(p) => app.suite.hub.run(iuredesk_engine::suite::SuiteAction::OpenFile(p)),
@@ -534,12 +533,7 @@ pub(crate) fn open_link(app: &mut DeskApp, url: &str) {
         }
         return;
     }
-    if !crate::open_url(url) {
-        app.notice(iuredesk_engine::Notice::error(Text::new(
-            "Could not open the link.",
-            "No se pudo abrir el enlace.",
-        )));
-    }
+    crate::links::open(app, url);
 }
 
 /// Ruta de un deep link `iureditor://open?path=<ruta %-codificada>`.
