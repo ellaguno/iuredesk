@@ -42,9 +42,10 @@ pub enum Dialog {
         query: String,
         picked: Option<LinkTarget>,
     },
-    /// Minuta de una transcripción con el motor de Iurefficient (en un proyecto o sin él).
+    /// Minuta o resumen de una transcripción con Iurefficient (en un proyecto o sin él).
     Minutes {
         note: iuredesk_model::NoteId,
+        kind: iuredesk_engine::iure::DocKind,
         query: String,
         picked: Option<LinkTarget>,
         /// F9: sin proyecto, la instancia que la redacta (`None` = la principal).
@@ -641,7 +642,7 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
         Dialog::Ticket { .. } => pick("Create ticket", "Crear ticket"),
         Dialog::Task { .. } => pick("Create task", "Crear tarea"),
         Dialog::Note { .. } => pick("Upload to Iurefficient", "Subir a Iurefficient"),
-        Dialog::Minutes { .. } => pick("Minutes with Iurefficient", "Minuta con Iurefficient"),
+        Dialog::Minutes { .. } => pick("Minutes or summary with Iurefficient", "Minuta o resumen con Iurefficient"),
         Dialog::Commitments { .. } => pick("Commitments to tasks", "Compromisos a tareas"),
     };
     egui::Window::new(title)
@@ -880,17 +881,32 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                         });
                     }
                 }
-                Dialog::Minutes { note, query, picked, instance } => {
+                Dialog::Minutes { note, kind, query, picked, instance } => {
+                    use iuredesk_engine::iure::DocKind;
                     let (one, _) = app.session.case_terms();
                     let (labels, primary) = (app.session.iure_instance_labels(), app.session.iure_instance());
-                    ui.label(RichText::new(pick(
-                        "Iurefficient writes the minutes of this transcript with its minutes format, like IureTranscribe does. They come back as a new note in this folder.",
-                        "Iurefficient redacta la minuta de esta transcripción con su formato de minuta, como en IureTranscribe. Vuelve como nota nueva en esta carpeta.",
-                    )).color(c.text));
+                    ui.horizontal(|ui| {
+                        ui.radio_value(kind, DocKind::Minutes, pick("Minutes", "Minuta"));
+                        ui.radio_value(kind, DocKind::Summary, pick("Summary", "Resumen"));
+                    });
+                    ui.label(RichText::new(match kind {
+                        DocKind::Minutes => pick(
+                            "Iurefficient writes the minutes of this transcript with its minutes format. They come back as a new note in this folder, with their commitments.",
+                            "Iurefficient redacta la minuta de esta transcripción con su formato de minuta. Vuelve como nota nueva en esta carpeta, con sus compromisos.",
+                        ),
+                        DocKind::Summary => pick(
+                            "Iurefficient's AI writes a short summary of this transcript. It comes back as a new note in this folder.",
+                            "La IA de Iurefficient redacta un resumen breve de esta transcripción. Vuelve como nota nueva en esta carpeta.",
+                        ),
+                    }).color(c.text));
                     let l = ui.label(
                         RichText::new(format!(
                             "{} {} {}",
-                            pick("Save it in a", "Guardarla en un"),
+                            match kind {
+                                DocKind::Minutes => pick("Save it in a", "Guardarla en un"),
+                                // Del resumen solo queda en la instancia la transcripción.
+                                DocKind::Summary => pick("Save the transcript in a", "Guardar la transcripción en un"),
+                            },
                             one.to_lowercase(),
                             pick("(optional)", "(opcional)")
                         ))
@@ -936,7 +952,7 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                             Some(t) => at = at_instance(&labels, primary.as_deref(), t),
                             None => {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(pick("Written by", "La redacta")).color(c.text_muted));
+                                    ui.label(RichText::new(pick("Written by", "Redacta")).color(c.text_muted));
                                     let current = instance.clone().or_else(|| primary.clone());
                                     for (host, label) in &labels {
                                         if ui.radio(current.as_deref() == Some(host.as_str()), label).clicked() {
@@ -959,8 +975,11 @@ pub fn dialogs(app: &mut DeskApp, ctx: &Context) {
                         ),
                     ));
                     ui.horizontal(|ui| {
-                        if iurefficient_ui::primary_button(ui, pick("Write minutes", "Redactar minuta")).clicked() {
-                            match app.session.iure_compose_minutes(*note, picked.clone(), instance.as_deref()) {
+                        if iurefficient_ui::primary_button(ui, match kind {
+                            DocKind::Minutes => pick("Write minutes", "Redactar minuta"),
+                            DocKind::Summary => pick("Write summary", "Redactar resumen"),
+                        }).clicked() {
+                            match app.session.iure_write_document(*kind, *note, picked.clone(), instance.as_deref()) {
                                 Ok(()) => close = true,
                                 Err(e) => err = Some(e),
                             }

@@ -289,7 +289,7 @@ fn transcript_note_gets_minutes_from_iurefficient() {
     a.session.set_notes_folder_view(folder);
     let mut h = harness(a);
     settle(&mut h);
-    h.get_by_label("Minuta con Iurefficient").click();
+    h.get_by_label("Minuta o resumen").click();
     settle(&mut h);
     assert!(h.query_by_label("Sin proyecto").is_some(), "sin proyecto por omisión");
     h.get_by_label("Redactar minuta").click();
@@ -305,9 +305,20 @@ fn transcript_note_gets_minutes_from_iurefficient() {
     assert!(m.body.starts_with("**Grabación:** `/tmp/junta.wav`"));
     assert!(m.body.contains("[Abrir en Iurefficient](https://"));
     assert!(m.body.contains("**Asistentes:** Ana, Luis"));
-    assert!(!s.iure_minutes_busy(id));
+    assert!(s.iure_doc_state(id, iuredesk_engine::iure::DocKind::Minutes).is_none());
     // F9: el enlace dice de qué instancia es la minuta.
     assert!(m.body.contains("[Convertir compromisos en tareas](iuredesk://iure-commitments/d-minuta?instance="));
+    // El resumen, con el mismo botón: otra nota en la misma carpeta, sin compromisos.
+    h.get_by_label("Minuta o resumen").click();
+    settle(&mut h);
+    h.get_by_label("Resumen").click();
+    h.run_steps(2);
+    h.get_by_label("Redactar resumen").click();
+    settle(&mut h);
+    let s = &h.state().session;
+    let r = s.notes_matching("").into_iter().find(|n| n.title == "Resumen (Iurefficient) — Junta").expect("el resumen");
+    assert_eq!(s.note_folder(&r), folder);
+    assert!(r.body.contains("Resumen de Junta: se acordó") && !r.body.contains("iure-commitments"), "{}", r.body);
     // Los compromisos de la minuta como tareas: sin proyecto en la minuta hay que elegir uno.
     h.get_by_label_contains("Minuta (Iurefficient) — Junta").click();
     settle(&mut h);
@@ -322,6 +333,39 @@ fn transcript_note_gets_minutes_from_iurefficient() {
     h.get_by_label("Crear tareas (2)").click();
     settle(&mut h);
     assert!(h.query_all_by_label_contains("2 tareas creadas en Iurefficient").next().is_some(), "el aviso");
+}
+
+/// UX-41: mientras Iurefficient redacta se ve en qué sección va (antes, solo un indicador que
+/// podía girar para siempre) y se puede dejar de esperar.
+#[test]
+fn iurefficient_documents_show_progress_and_can_be_dropped() {
+    use iuredesk_engine::DocState;
+    use iuredesk_engine::iure::DocKind;
+    let _g = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app(dir.path());
+    a.session.module = Module::Notes;
+    with_editor(&mut a);
+    a.session.new_note().unwrap();
+    let id = a.session.note_focus().unwrap();
+    let segs = iuredesk_engine::transcript::parse_timestamped("[00:00:03] Ana: Empecemos.\n[00:01:23] Luis: Va.\n");
+    a.session.save_note(id, "Transcripción — Junta", &iuredesk_engine::transcript::to_markdown(&segs)).unwrap();
+    a.session.iure_demo_document(id, DocKind::Minutes, DocState::Writing(Some((2, 5))));
+    let mut h = harness(a);
+    settle(&mut h);
+    assert!(h.query_by_label("Minuta: sección 2 de 5").is_some());
+    assert!(h.query_by_label("Minuta o resumen").is_some(), "el resumen se puede pedir mientras tanto");
+    h.state_mut().session.iure_demo_document(id, DocKind::Summary, DocState::Waiting);
+    settle(&mut h);
+    assert!(h.query_by_label("Resumen: en espera").is_some());
+    assert!(h.query_by_label("Minuta o resumen").is_none(), "ya se pidieron los dos");
+    h.get_by_label("Dejar de esperar: Minuta").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Minuta: sección 2 de 5").is_none());
+    assert_eq!(h.state().session.iure_doc_state(id, DocKind::Minutes), None);
+    h.get_by_label("Minuta o resumen").click();
+    settle(&mut h);
+    assert!(h.query_by_label("Redactar minuta").is_some(), "se ofrece lo que no se está redactando");
 }
 
 /// Fallo del dueño (2026-12-21), con varias instancias: al terminar de transcribir no veía la
@@ -359,7 +403,7 @@ fn meeting_notes_offer_minutes_and_find_projects_of_every_instance() {
     assert_eq!(h.state().session.note_focus(), Some(summary));
 
     // La minuta, desde el resumen, en el proyecto de la segunda instancia.
-    h.get_by_label("Minuta con Iurefficient").click();
+    h.get_by_label("Minuta o resumen").click();
     settle(&mut h);
     h.get_by_label("Guardarla en un proyecto (opcional)").click();
     h.event(egui::Event::Text("venta".into()));

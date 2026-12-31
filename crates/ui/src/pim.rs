@@ -908,21 +908,22 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
     let editing = app.pim.note_editing;
     let can_upload = app.session.iure_can_write();
     let mut upload: Option<NoteId> = None;
-    let mut minutes: Option<NoteId> = None;
+    let mut minutes: Option<(NoteId, iuredesk_engine::iure::DocKind)> = None;
+    let mut stop_waiting: Option<(NoteId, iuredesk_engine::iure::DocKind)> = None;
     let mut commitments: Option<(String, Option<String>)> = None;
     // UX-41: la minuta con Iurefficient sale de la transcripción de la reunión, se vea esa nota
     // o las que IureTranscribe deja a su lado (su resumen y su minuta, que es la que queda
     // abierta al terminar de transcribir).
     let minutes_from: Option<NoteId> = match app.pim.note_edit.as_ref() {
-        Some(e) if can_upload && e.body.contains(iuredesk_engine::transcript::PLAY_LINK) => Some(e.id),
-        Some(e) if can_upload => {
+        Some(e) if e.body.contains(iuredesk_engine::transcript::PLAY_LINK) => Some(e.id),
+        Some(e) => {
             let id = e.id;
             if app.pim.minutes_source.map(|(n, _)| n) != Some(id) {
                 app.pim.minutes_source = Some((id, app.session.transcript_note_for(id)));
             }
             app.pim.minutes_source.and_then(|(_, t)| t)
         }
-        _ => None,
+        None => None,
     };
     split::center(ui, PaneKind::Detail, |ui| {
         let c = theme::colors(ui);
@@ -969,20 +970,27 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
                 // La minuta de una transcripción con el motor de Iurefficient.
                 // Con su nombre (antes era solo un icono y no se veía).
                 if let Some(src) = minutes_from {
-                    if app.session.iure_minutes_busy(src) {
-                        ui.add(egui::Spinner::new()).on_hover_text(pick(
-                            "Iurefficient is writing the minutes…",
-                            "Iurefficient está redactando la minuta…",
-                        ));
-                    } else if ui
-                        .button(pick("Minutes with Iurefficient", "Minuta con Iurefficient"))
-                        .on_hover_text(pick(
-                            "Iurefficient writes the minutes of this meeting from its transcript, in the project you choose.",
-                            "Iurefficient redacta la minuta de esta reunión con su transcripción, en el proyecto que elijas.",
-                        ))
-                        .clicked()
+                    use iuredesk_engine::iure::DocKind;
+                    // Lo que ya se está redactando: cómo va, y dejar de esperar.
+                    for kind in [DocKind::Summary, DocKind::Minutes] {
+                        if let Some(st) = app.session.iure_doc_state(src, kind)
+                            && doc_progress(ui, kind, st)
+                        {
+                            stop_waiting = Some((src, kind));
+                        }
+                    }
+                    let free = |k| app.session.iure_doc_state(src, k).is_none();
+                    let next = [DocKind::Minutes, DocKind::Summary].into_iter().find(|k| free(*k));
+                    if let Some(kind) = next.filter(|_| can_upload)
+                        && ui
+                            .button(pick("Minutes or summary", "Minuta o resumen"))
+                            .on_hover_text(pick(
+                                "Iurefficient writes the minutes or a summary of this meeting from its transcript, in the project you choose.",
+                                "Iurefficient redacta la minuta o un resumen de esta reunión con su transcripción, en el proyecto que elijas.",
+                            ))
+                            .clicked()
                     {
-                        minutes = Some(src);
+                        minutes = Some((src, kind));
                     }
                 }
                 // S1.12: escribir aquí (Markdown con estilo) o ver la nota.
@@ -1281,11 +1289,56 @@ pub fn notes(app: &mut DeskApp, ui: &mut Ui) {
         flush_note(app);
         crate::iure::open_commitments(app, &doc, instance.as_deref());
     }
-    if let Some(note) = minutes {
+    if let Some((note, kind)) = minutes {
         flush_note(app);
         app.iure.dialog =
-            Some(crate::iure::Dialog::Minutes { note, query: String::new(), picked: None, instance: None });
+            Some(crate::iure::Dialog::Minutes { note, kind, query: String::new(), picked: None, instance: None });
     }
+    if let Some((note, kind)) = stop_waiting {
+        app.session.iure_cancel_document(note, kind);
+    }
+}
+
+/// UX-41: cómo va la minuta o el resumen que redacta Iurefficient. `true` = dejar de esperar.
+fn doc_progress(ui: &mut Ui, kind: iuredesk_engine::iure::DocKind, state: iuredesk_engine::DocState) -> bool {
+    use iuredesk_engine::DocState;
+    use iuredesk_engine::iure::DocKind;
+    let c = theme::colors(ui);
+    let name = match kind {
+        DocKind::Minutes => pick("Minutes", "Minuta"),
+        DocKind::Summary => pick("Summary", "Resumen"),
+    };
+    let (text, more) = match state {
+        DocState::Writing(Some((at, of))) => (
+            format!("{name}: {} {at} {} {of}", pick("section", "sección"), pick("of", "de")),
+            pick(
+                "Iurefficient is writing it. You can close IureDesk: it continues when you open it again.",
+                "Iurefficient lo está redactando. Puedes cerrar IureDesk: sigue al volver a abrirlo.",
+            ),
+        ),
+        DocState::Writing(None) => (
+            format!("{name}: {}", pick("writing…", "redactando…")),
+            pick(
+                "Iurefficient is writing it. You can close IureDesk: it continues when you open it again.",
+                "Iurefficient lo está redactando. Puedes cerrar IureDesk: sigue al volver a abrirlo.",
+            ),
+        ),
+        DocState::Waiting => (
+            format!("{name}: {}", pick("on hold", "en espera")),
+            pick(
+                "It continues on its own when the connection with Iurefficient is back.",
+                "Sigue solo cuando vuelva la conexión con Iurefficient.",
+            ),
+        ),
+    };
+    let stop =
+        icons::icon_button(ui, Icon::Close, &format!("{}: {name}", pick("Stop waiting", "Dejar de esperar")), true)
+            .clicked();
+    ui.label(RichText::new(text).color(c.text_muted).size(theme::density(ui.ctx()).small_size())).on_hover_text(more);
+    if matches!(state, DocState::Writing(_)) {
+        ui.add(egui::Spinner::new().size(12.0));
+    }
+    stop
 }
 
 // ---------------------------------------------------------------------------------------------

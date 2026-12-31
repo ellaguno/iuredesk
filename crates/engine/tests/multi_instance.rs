@@ -2,7 +2,7 @@
 //! Comprueba que vínculos, agenda, tareas, avisos y acciones van a la instancia correcta aunque
 //! las dos usen los mismos ids, y que la caída de una no afecta a la otra.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -10,8 +10,8 @@ use chrono::{TimeZone, Utc};
 use iuredesk_accounts::Error as AccError;
 use iuredesk_accounts::iurefficient::SharedVault;
 use iuredesk_engine::CommitmentsState;
-use iuredesk_engine::iure::{self, IureStatus, LinkOptions, LinkTarget, TargetKind};
-use iuredesk_engine::{IureSetup, Session, SessionConfig};
+use iuredesk_engine::iure::{self, DocKind, IureStatus, LinkOptions, LinkTarget, TargetKind};
+use iuredesk_engine::{DocState, IureSetup, Session, SessionConfig};
 use iuredesk_model::{MessageId, TaskStatus};
 use iuredesk_store::{Store, sample};
 use iurefficient_connect::Account;
@@ -39,11 +39,21 @@ struct Fake {
     /// Caída: acepta la conexión y la cierra sin responder.
     down: AtomicBool,
     log: Mutex<Vec<String>>,
+    /// La composición sigue en curso (sección 2 de 5) mientras valga `true`.
+    composing: AtomicBool,
+    /// Consultas del estado de la composición que fallan (502) antes de responder.
+    hiccups: AtomicU32,
 }
 
 impl Fake {
     fn new(tag: &'static str) -> Arc<Fake> {
-        Arc::new(Fake { tag, down: AtomicBool::new(false), log: Mutex::new(Vec::new()) })
+        Arc::new(Fake {
+            tag,
+            down: AtomicBool::new(false),
+            log: Mutex::new(Vec::new()),
+            composing: AtomicBool::new(false),
+            hiccups: AtomicU32::new(0),
+        })
     }
 
     /// Primeras líneas de las peticiones recibidas que empiezan por `method` y contienen `path`.
@@ -107,7 +117,16 @@ fn route(f: &Fake, req: &str) -> (u16, String) {
             r#"{"can_generate":true,"is_transcript":true,"blueprints":[{"id":"bp1","name":"Minuta","genre":"minuta","suggested":true}]}"#.into(),
         ),
         "/api/blueprints/bp1/compose" if post => (200, format!(r#"{{"task_id":"job-{tag}"}}"#)),
+        "/api/chat/global/chat" if post => {
+            (200, format!(r#"{{"assistant_message":{{"content":"Resumen redactado en {tag}"}}}}"#))
+        }
         p if p == format!("/api/blueprints/compose-status/job-{tag}") => {
+            if f.hiccups.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return (502, "<html>Bad gateway</html>".into());
+            }
+            if f.composing.load(Ordering::SeqCst) {
+                return (200, r#"{"state":"PROGRESS","current":2,"total":5}"#.into());
+            }
             (200, format!(r#"{{"state":"SUCCESS","document_id":"m-{tag}","link":"/documents/m-{tag}"}}"#))
         }
         p if p == format!("/api/documents/m-{tag}") => {
@@ -385,6 +404,136 @@ fn transcript_note(s: &mut Session, title: &str) -> iuredesk_model::NoteId {
     id
 }
 
+fn writing(s: &Session, note: iuredesk_model::NoteId) -> bool {
+    s.iure_doc_state(note, DocKind::Minutes).is_some()
+}
+
+fn note_titled(s: &Session, title: &str) -> Vec<iuredesk_model::Note> {
+    s.notes_matching("").into_iter().filter(|n| n.title == title).collect()
+}
+
+/// Una instancia que compone, con una minuta pedida y ya en su sección 2 de 5.
+fn start_minutes(s: &mut Session, title: &str) -> iuredesk_model::NoteId {
+    s.iure_docs_pace_for_tests(Duration::from_millis(20));
+    let note = transcript_note(s, title);
+    s.iure_write_document(DocKind::Minutes, note, None, None).unwrap();
+    wait(s, "sección 2 de 5", |s| s.iure_doc_state(note, DocKind::Minutes) == Some(DocState::Writing(Some((2, 5)))));
+    note
+}
+
+const POSTED: &str = "/api/documents HTTP";
+
+/// Fallo del dueño (2026-12-30: «me parece que este proceso se detuvo»): una consulta fallida
+/// cancelaba la espera y una reconexión a media redacción tiraba el resultado y dejaba el
+/// indicador girando para siempre.
+#[tokio::test(flavor = "multi_thread")]
+async fn minutes_survive_failed_polls_and_a_reconnection() {
+    let (fa, fb) = (Fake::new("A"), Fake::new("B"));
+    let (pa, pb) = (serve(Arc::clone(&fa)).await, serve(Arc::clone(&fb)).await);
+    let dir = tempfile::tempdir().unwrap();
+    tokio::task::block_in_place(|| {
+        let mut s = session(dir.path());
+        start_both(&mut s, pa, pb);
+        fa.composing.store(true, Ordering::SeqCst);
+        let note = start_minutes(&mut s, "Junta");
+        // El servidor falla unas veces y después la app se vuelve a conectar.
+        fa.hiccups.store(3, Ordering::SeqCst);
+        wait(&mut s, "tres fallos", |_| fa.hiccups.load(Ordering::SeqCst) == 0);
+        assert!(writing(&s, note), "un fallo pasajero no la cancela");
+        start_both(&mut s, pa, pb);
+        fa.composing.store(false, Ordering::SeqCst);
+        wait(&mut s, "la minuta", |s| !writing(s, note));
+        let m = note_titled(&s, "Minuta (Iurefficient) — Junta");
+        assert_eq!(m.len(), 1);
+        assert!(m[0].body.contains("# Minuta redactada en A"), "{}", m[0].body);
+        assert_eq!(fa.hits("POST", POSTED).len(), 1, "la transcripción se sube una vez");
+        assert_eq!(fa.hits("POST", "/api/blueprints/bp1/compose").len(), 1, "y la minuta se pide una vez");
+        assert!(s.iure_status().is_ready());
+    });
+}
+
+/// Un corte largo la deja en espera (no la pierde) y sigue sola al volver la red.
+#[tokio::test(flavor = "multi_thread")]
+async fn minutes_wait_for_the_network_to_come_back() {
+    let (fa, fb) = (Fake::new("A"), Fake::new("B"));
+    let (pa, pb) = (serve(Arc::clone(&fa)).await, serve(Arc::clone(&fb)).await);
+    let dir = tempfile::tempdir().unwrap();
+    tokio::task::block_in_place(|| {
+        let mut s = session(dir.path());
+        start_both(&mut s, pa, pb);
+        fa.composing.store(true, Ordering::SeqCst);
+        let note = start_minutes(&mut s, "Junta");
+        fa.down.store(true, Ordering::SeqCst);
+        notice(&mut s, "La minuta quedó en espera y seguirá sola");
+        assert!(writing(&s, note));
+        fa.composing.store(false, Ordering::SeqCst);
+        fa.down.store(false, Ordering::SeqCst);
+        wait(&mut s, "la minuta", |s| !writing(s, note));
+        assert_eq!(note_titled(&s, "Minuta (Iurefficient) — Junta").len(), 1);
+        assert_eq!(fa.hits("POST", "/api/blueprints/bp1/compose").len(), 1);
+    });
+}
+
+/// Cerrar IureDesk a media redacción: al abrirlo otra vez sigue donde iba y la minuta llega.
+#[tokio::test(flavor = "multi_thread")]
+async fn minutes_continue_after_closing_the_app() {
+    let (fa, fb) = (Fake::new("A"), Fake::new("B"));
+    let (pa, pb) = (serve(Arc::clone(&fa)).await, serve(Arc::clone(&fb)).await);
+    let dir = tempfile::tempdir().unwrap();
+    tokio::task::block_in_place(|| {
+        fa.composing.store(true, Ordering::SeqCst);
+        let note = {
+            let mut s = session(dir.path());
+            start_both(&mut s, pa, pb);
+            start_minutes(&mut s, "Junta")
+        };
+        fa.composing.store(false, Ordering::SeqCst);
+        let mut cfg = SessionConfig::offline(Arc::new(Store::open(dir.path()).unwrap()));
+        cfg.now = Some(now());
+        let mut s = Session::new(cfg).unwrap();
+        s.iure_docs_pace_for_tests(Duration::from_millis(20));
+        start_both(&mut s, pa, pb);
+        wait(&mut s, "la minuta", |s| !writing(s, note));
+        assert_eq!(note_titled(&s, "Minuta (Iurefficient) — Junta").len(), 1);
+        assert_eq!(fa.hits("POST", POSTED).len(), 1, "no se vuelve a subir");
+        assert_eq!(fa.hits("POST", "/api/blueprints/bp1/compose").len(), 1, "ni a pedir");
+    });
+}
+
+/// El resumen va por el chat de la instancia, con la transcripción como documento; dejar de
+/// esperar una minuta no deja nota ni la retoma.
+#[tokio::test(flavor = "multi_thread")]
+async fn summary_uses_the_chat_and_minutes_can_be_cancelled() {
+    let (fa, fb) = (Fake::new("A"), Fake::new("B"));
+    let (pa, pb) = (serve(Arc::clone(&fa)).await, serve(Arc::clone(&fb)).await);
+    let dir = tempfile::tempdir().unwrap();
+    tokio::task::block_in_place(|| {
+        let mut s = session(dir.path());
+        let (_, hb) = start_both(&mut s, pa, pb);
+        fa.composing.store(true, Ordering::SeqCst);
+        let note = start_minutes(&mut s, "Junta");
+        assert!(s.iure_write_document(DocKind::Minutes, note, None, None).is_err(), "ya se está redactando");
+        // El resumen se puede pedir mientras tanto, a otra instancia.
+        s.iure_write_document(DocKind::Summary, note, None, Some(&hb)).unwrap();
+        wait(&mut s, "el resumen", |s| s.iure_doc_state(note, DocKind::Summary).is_none());
+        let r = note_titled(&s, "Resumen (Iurefficient) — Junta");
+        assert_eq!(r.len(), 1);
+        assert!(r[0].body.contains("Resumen redactado en B"), "{}", r[0].body);
+        let chat = fb.hits("POST", "/api/chat/global/chat");
+        assert!(chat.len() == 1 && chat[0].contains("d-B") && chat[0].contains("system_prompt"), "{chat:?}");
+        assert!(fa.hits("POST", "/api/chat").is_empty());
+
+        s.iure_cancel_document(note, DocKind::Minutes);
+        fa.composing.store(false, Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            s.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!writing(&s, note) && note_titled(&s, "Minuta (Iurefficient) — Junta").is_empty());
+    });
+}
+
 /// Fallo del dueño (2026-12-21), con tres instancias: al subir una transcripción o pedir su
 /// minuta, el buscador solo encontraba proyectos de la principal y todo iba a ella. Un proyecto
 /// que solo existe en la segunda instancia se encuentra, dice de cuál es, y la nota, la minuta y
@@ -430,9 +579,9 @@ async fn a_project_of_the_second_instance_is_found_and_gets_the_upload_and_the_m
 
         // La minuta: una en el proyecto de B y otra sin proyecto pidiéndola a B.
         let other = transcript_note(&mut s, "Junta sin proyecto");
-        s.iure_compose_minutes(note, Some(project.clone()), None).unwrap();
-        s.iure_compose_minutes(other, None, Some(&hb)).unwrap();
-        wait(&mut s, "las dos minutas", |s| !s.iure_minutes_busy(note) && !s.iure_minutes_busy(other));
+        s.iure_write_document(DocKind::Minutes, note, Some(project.clone()), None).unwrap();
+        s.iure_write_document(DocKind::Minutes, other, None, Some(&hb)).unwrap();
+        wait(&mut s, "las dos minutas", |s| !writing(s, note) && !writing(s, other));
         assert_eq!(fb.hits("POST", "/api/blueprints/bp1/compose").len(), 2);
         assert!(fb.hits("POST", "/api/blueprints/bp1/compose").iter().any(|r| r.contains("c9")));
         assert!(fa.hits("POST", "/api/blueprints").is_empty() && fa.hits("POST", "/api/documents HTTP").is_empty());

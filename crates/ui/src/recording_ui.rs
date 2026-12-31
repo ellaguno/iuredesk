@@ -330,8 +330,12 @@ pub fn on_transcript(app: &mut DeskApp, m: &MeetingResult) {
     }
     // UX-41: dónde está la minuta de Iurefficient (no se veía al terminar de transcribir).
     if app.session.iure_can_write() {
-        en.push_str(" For the minutes in an Iurefficient project: \"Minutes with Iurefficient\", above the note.");
-        es.push_str(" Para la minuta en un proyecto de Iurefficient: «Minuta con Iurefficient», arriba de la nota.");
+        en.push_str(
+            " For the minutes or a summary in an Iurefficient project: \"Minutes or summary\", above the note.",
+        );
+        es.push_str(
+            " Para la minuta o un resumen en un proyecto de Iurefficient: «Minuta o resumen», arriba de la nota.",
+        );
     }
     let n = if m.docs_problem.is_some() { Notice::info(en, es) } else { Notice::success(en, es) };
     app.notice(n);

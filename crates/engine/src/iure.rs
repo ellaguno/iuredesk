@@ -26,6 +26,7 @@ pub use iurefficient_connect::api::Commitment;
 use iurefficient_connect::api::{self, CrmKind, UploadOptions};
 use iurefficient_connect::pim;
 use iurefficient_connect::rest::{ApiError, Session};
+use serde::{Deserialize, Serialize};
 
 use crate::lang::Text;
 
@@ -247,7 +248,12 @@ pub fn classify(e: &anyhow::Error) -> IureError {
 
 /// Ejecuta una llamada con tiempo máximo y clasifica su error.
 pub async fn call<T>(f: impl Future<Output = anyhow::Result<T>>) -> Result<T, IureError> {
-    match tokio::time::timeout(CALL_TIMEOUT, f).await {
+    call_within(CALL_TIMEOUT, f).await
+}
+
+/// Como [`call`], con otro tiempo máximo (subir una transcripción, esperar un resumen).
+async fn call_within<T>(max: Duration, f: impl Future<Output = anyhow::Result<T>>) -> Result<T, IureError> {
+    match tokio::time::timeout(max, f).await {
         Err(_) => Err(IureError::Offline("tiempo de espera agotado".into())),
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(classify(&e)),
@@ -1149,6 +1155,14 @@ pub const MINUTES_POLL: Duration = Duration::from_secs(3);
 const MINUTES_TEXT_TRIES: usize = 20;
 /// Consultas como mucho al estado de la composición (~30 min, como IureTranscribe).
 const MINUTES_COMPOSE_TRIES: usize = 600;
+/// Fallos seguidos de una consulta que se toleran, con espera creciente (~1.5 min en total).
+const MINUTES_PATIENCE: u32 = 8;
+/// Si la instancia sigue sin saber de una composición pedida hace más de esto, ya no la tiene.
+const MINUTES_FORGOTTEN_MIN: i64 = 30;
+/// Tiempo máximo de la subida de la transcripción y de la descarga de la minuta.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+/// Tiempo máximo del resumen: la instancia lo redacta dentro de la misma petición.
+const SUMMARY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// Tamaño máximo de la minuta que se descarga para mostrarla como nota.
 const MAX_MINUTES_BYTES: usize = 4 * 1024 * 1024;
 /// Compromisos como mucho por minuta.
@@ -1156,7 +1170,71 @@ const MAX_COMMITMENTS: usize = 100;
 /// Texto máximo de la transcripción que se sube (unas 10 h de reunión).
 pub const MAX_TRANSCRIPT_UPLOAD: usize = 2_000_000;
 
-/// La minuta que redactó la instancia.
+/// Qué redacta la instancia a partir de una transcripción.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DocKind {
+    /// Con el formato de minuta de la instancia (deja un documento en ella, con compromisos).
+    #[default]
+    Minutes,
+    /// Con la IA de la instancia, como el resumen de IureTranscribe (solo vuelve el texto).
+    Summary,
+}
+
+/// Hasta dónde llegó un trabajo; se guarda para retomarlo sin repetir lo hecho.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocStage {
+    /// La transcripción aún no está en la instancia.
+    #[default]
+    Upload,
+    /// La transcripción ya es el documento `doc`.
+    Uploaded { doc: String },
+    /// La instancia está componiendo la minuta (`task`).
+    Composing { task: String, blueprint: String, since: DateTime<Utc> },
+}
+
+/// Lo que avisa un trabajo mientras corre.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocStep {
+    Stage(DocStage),
+    /// Sección en curso y total.
+    Progress(u64, u64),
+}
+
+/// Por qué un trabajo no dio resultado.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocError {
+    /// Falta conexión, sesión o términos: se puede retomar desde la última etapa.
+    Paused(IureError),
+    /// No va a salir.
+    Failed(IureError),
+}
+
+/// Error de una consulta que se puede repetir sin consecuencias: sin conexión, se retoma luego.
+fn resumable(e: IureError) -> DocError {
+    if e.affects_status() { DocError::Paused(e) } else { DocError::Failed(e) }
+}
+
+/// Error de una petición que crea algo: sin respuesta no se sabe si se hizo, así que no se
+/// repite sola; sin sesión o con términos pendientes seguro no se hizo, y se retoma.
+fn once(e: IureError) -> DocError {
+    if matches!(e, IureError::Offline(_)) { DocError::Failed(e) } else { resumable(e) }
+}
+
+/// Lo que hace falta para redactar (o seguir redactando) un documento de una transcripción.
+#[derive(Clone, Debug)]
+pub struct DocRequest {
+    pub kind: DocKind,
+    pub case_id: Option<String>,
+    pub title: String,
+    /// Texto `[HH:MM:SS] Hablante: …` (solo se usa si falta subirlo).
+    pub transcript: String,
+    pub attendees: Vec<String>,
+    pub stage: DocStage,
+    /// Espera entre consultas ([`MINUTES_POLL`]; las pruebas usan otra).
+    pub poll: Duration,
+}
+
+/// La minuta o el resumen que redactó la instancia.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MinutesDoc {
     /// Formato con que se redactó («Minuta de reunión»…).
@@ -1321,112 +1399,199 @@ async fn download_text(sess: &Session, doc_id: &str) -> Result<String, IureError
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     };
-    call(fetch).await
+    call_within(TRANSFER_TIMEOUT, fetch).await
 }
 
-/// Redacta la minuta de una reunión con el motor de la instancia, como el botón de IureTranscribe:
-/// sube la transcripción (texto `[HH:MM:SS] Hablante: …`) como documento de tipo transcripción
-/// (en el proyecto `case_id`, o sin proyecto), espera a que la instancia tenga su texto, elige el
-/// formato de minuta, la compone y la descarga si es texto. Puede tardar minutos; cada llamada
-/// tiene su tiempo máximo y las esperas tienen tope.
-pub async fn compose_minutes(
-    sess: &Session,
-    case_id: Option<String>,
-    title: &str,
-    transcript: String,
-    attendees: Vec<String>,
-) -> Result<MinutesDoc, IureError> {
-    if transcript.trim().is_empty() {
-        return Err(IureError::Server(Text::new(
-            "The note has no transcript to write the minutes from.",
-            "La nota no tiene transcripción de la cual redactar la minuta.",
-        )));
+/// Repite una consulta (solo lectura) mientras falle por la red o el servidor, con espera
+/// creciente: un corte de unos segundos no debe perder una redacción que sigue en la instancia.
+async fn patient<T, F>(poll: Duration, mut ask: impl FnMut() -> F) -> Result<T, IureError>
+where
+    F: Future<Output = anyhow::Result<T>>,
+{
+    let mut fails = 0u32;
+    loop {
+        match call(ask()).await {
+            Ok(v) => return Ok(v),
+            Err(e @ (IureError::Expired | IureError::Terms)) => return Err(e),
+            Err(e) => {
+                fails = fails.saturating_add(1);
+                if fails >= MINUTES_PATIENCE {
+                    return Err(e);
+                }
+                tokio::time::sleep(poll.saturating_mul(fails)).await;
+            }
+        }
     }
-    let title = clip(title, 160);
-    let mut bytes = transcript.into_bytes();
-    bytes.truncate(MAX_TRANSCRIPT_UPLOAD);
-    let file_name = format!("{}.txt", crate::notes_fs::file_stem(&title));
-    let opts = UploadOptions {
-        title: Some(clip(&format!("{} — {title}", crate::lang::pick("Transcript", "Transcripción")), 200)),
-        document_type: Some("transcript".into()),
-        tags: vec!["iuredesk".into(), "transcripcion".into()],
-        case_id: case_id.clone(),
-        ..Default::default()
+}
+
+fn failed(en: impl Into<String>, es: impl Into<String>) -> DocError {
+    DocError::Failed(IureError::Server(Text::new(en, es)))
+}
+
+/// Redacta la minuta o el resumen de una reunión en la instancia, como los botones de
+/// IureTranscribe, desde la etapa `req.stage`: sube la transcripción como documento de tipo
+/// transcripción (en el proyecto, o sin él), espera a que la instancia tenga su texto y pide el
+/// resumen a su IA, o compone la minuta con su formato y la descarga si es texto. `step` recibe
+/// cada etapa terminada (para retomar) y el avance. Puede tardar minutos; todo tiene tope.
+pub async fn write_document(
+    sess: &Session,
+    req: DocRequest,
+    step: impl Fn(DocStep) + Send + Sync,
+) -> Result<MinutesDoc, DocError> {
+    let poll = req.poll;
+    let title = clip(&req.title, 160);
+    let doc = match req.stage {
+        DocStage::Composing { task, blueprint, since } => {
+            return wait_minutes(sess, &task, &blueprint, since, poll, &step).await;
+        }
+        DocStage::Uploaded { doc } => doc,
+        DocStage::Upload => {
+            if req.transcript.trim().is_empty() {
+                return Err(failed(
+                    "The note has no transcript to write from.",
+                    "La nota no tiene transcripción de la cual redactar.",
+                ));
+            }
+            let mut bytes = req.transcript.into_bytes();
+            bytes.truncate(MAX_TRANSCRIPT_UPLOAD);
+            let file_name = format!("{}.txt", crate::notes_fs::file_stem(&title));
+            let opts = UploadOptions {
+                title: Some(clip(&format!("{} — {title}", crate::lang::pick("Transcript", "Transcripción")), 200)),
+                document_type: Some("transcript".into()),
+                tags: vec!["iuredesk".into(), "transcripcion".into()],
+                case_id: req.case_id.clone(),
+                ..Default::default()
+            };
+            let up = api::upload_document_bytes(sess, bytes, &file_name, &opts);
+            let doc = call_within(TRANSFER_TIMEOUT, up).await.map_err(once)?.id;
+            step(DocStep::Stage(DocStage::Uploaded { doc: doc.clone() }));
+            doc
+        }
     };
-    let doc = call(api::upload_document_bytes(sess, bytes, &file_name, &opts)).await?;
     // La instancia extrae el texto en segundo plano.
-    let mut options = None;
-    for i in 0..MINUTES_TEXT_TRIES {
-        let o = call(api::ai_options(sess, &doc.id)).await?;
-        if o.can_generate || o.reason.as_deref() != Some("no_text") || i + 1 == MINUTES_TEXT_TRIES {
-            options = Some(o);
+    let mut options = patient(poll, || api::ai_options(sess, &doc)).await.map_err(resumable)?;
+    for _ in 1..MINUTES_TEXT_TRIES {
+        if options.can_generate || options.reason.as_deref() != Some("no_text") {
             break;
         }
-        tokio::time::sleep(MINUTES_POLL).await;
+        tokio::time::sleep(poll).await;
+        options = patient(poll, || api::ai_options(sess, &doc)).await.map_err(resumable)?;
     }
-    let Some(options) = options.filter(|o| o.can_generate) else {
-        return Err(IureError::Server(Text::new(
+    let no_text = !options.can_generate && options.reason.as_deref() == Some("no_text");
+    // El resumen va por el chat: no necesita formatos ni que la instancia pueda componer.
+    if no_text || (req.kind == DocKind::Minutes && !options.can_generate) {
+        return Err(failed(
             "Iurefficient can't write documents from this transcript yet (no text or no AI in your plan). Try again in a moment.",
             "Iurefficient todavía no puede redactar documentos con esta transcripción (sin texto o sin IA en tu plan). Inténtalo en un momento.",
-        )));
-    };
+        ));
+    }
+    if req.kind == DocKind::Summary {
+        let ids = [doc];
+        let ask = api::global_chat(sess, summary_message(), Some(summary_prompt()), &ids);
+        let text = call_within(SUMMARY_TIMEOUT, ask).await.map_err(once)?;
+        return Ok(MinutesDoc { content: Some(clip(&text, MAX_MINUTES_BYTES / 4)), ..Default::default() });
+    }
     let Some(bp) = pick_minutes_blueprint(&options.blueprints).cloned() else {
-        return Err(IureError::Server(Text::new(
+        return Err(failed(
             "Your Iurefficient instance has no minutes format. Add one in Iurefficient.",
             "Tu instancia de Iurefficient no tiene un formato de minuta. Agrégalo en Iurefficient.",
-        )));
+        ));
     };
-    let req = api::ComposeRequest {
-        case_id,
-        source_document_ids: vec![doc.id.clone()],
+    let compose = api::ComposeRequest {
+        case_id: req.case_id,
+        source_document_ids: vec![doc],
         title: Some(clip(&format!("{} · {title}", bp.name), 200)),
-        attendees: attendees.into_iter().take(50).collect(),
+        attendees: req.attendees.into_iter().take(50).collect(),
         ..Default::default()
     };
-    let task = call(api::compose(sess, &bp.id, &req)).await?;
+    let task = call(api::compose(sess, &bp.id, &compose)).await.map_err(once)?;
+    let (blueprint, since) = (clip(&bp.name, 120), Utc::now());
+    step(DocStep::Stage(DocStage::Composing { task: task.clone(), blueprint: blueprint.clone(), since }));
+    wait_minutes(sess, &task, &blueprint, since, poll, &step).await
+}
+
+/// Espera a que la instancia termine la composición `task` y trae la minuta.
+async fn wait_minutes(
+    sess: &Session,
+    task: &str,
+    blueprint: &str,
+    since: DateTime<Utc>,
+    poll: Duration,
+    step: &(impl Fn(DocStep) + Send + Sync),
+) -> Result<MinutesDoc, DocError> {
+    let old = Utc::now().signed_duration_since(since) > chrono::Duration::minutes(MINUTES_FORGOTTEN_MIN);
     let mut status = None;
-    for _ in 0..MINUTES_COMPOSE_TRIES {
-        tokio::time::sleep(MINUTES_POLL).await;
-        let st = call(api::compose_status(sess, &task)).await?;
+    let mut shown = (0, 0);
+    for i in 0..MINUTES_COMPOSE_TRIES {
+        let st = patient(poll, || api::compose_status(sess, task)).await.map_err(resumable)?;
         if st.finished() {
             status = Some(st);
             break;
         }
+        // Una tarea que la instancia ya olvidó responde «pendiente» para siempre.
+        if old && st.state == "PENDING" && i >= MINUTES_TEXT_TRIES {
+            break;
+        }
+        let now = (st.current.min(st.total), st.total);
+        if now != shown && st.total > 0 {
+            shown = now;
+            step(DocStep::Progress(now.0, now.1));
+        }
+        tokio::time::sleep(poll).await;
     }
     let Some(st) = status else {
-        return Err(IureError::Server(Text::new(
+        return Err(failed(
             "Iurefficient took too long to write the minutes. Look for them later in Iurefficient.",
             "Iurefficient tardó demasiado en redactar la minuta. Búscala más tarde en Iurefficient.",
-        )));
+        ));
     };
     if st.state != "SUCCESS" {
         let why = clip(st.error.as_deref().unwrap_or(""), 300);
-        return Err(IureError::Server(Text::new(
-            format!("Iurefficient could not write the minutes. {why}").trim().to_string(),
-            format!("Iurefficient no pudo redactar la minuta. {why}").trim().to_string(),
-        )));
+        return Err(failed(
+            format!("Iurefficient could not write the minutes. {why}").trim(),
+            format!("Iurefficient no pudo redactar la minuta. {why}").trim(),
+        ));
     }
-    let base = sess.account().web_url();
-    let link = st.link.as_deref().and_then(|l| absolute_link(&base, l));
-    let Some(doc_id) = st.document_id else {
-        return Ok(MinutesDoc {
-            blueprint: clip(&bp.name, 120),
-            content: None,
-            link,
-            file_name: String::new(),
-            document_id: None,
-        });
+    let link = st.link.as_deref().and_then(|l| absolute_link(&sess.account().web_url(), l));
+    let mut out = MinutesDoc { blueprint: clip(blueprint, 120), link, ..Default::default() };
+    let Some(doc_id) = st.document_id.filter(|d| valid_doc_id(d)) else { return Ok(out) };
+    out.document_id = Some(doc_id.clone());
+    // La minuta ya existe: si la instancia no la deja leer, vuelve la nota con su enlace.
+    let info = match patient(poll, || api::document(sess, &doc_id)).await {
+        Ok(i) => i,
+        Err(e) if e.affects_status() => return Err(DocError::Paused(e)),
+        Err(_) => return Ok(out),
     };
-    let info = call(api::document(sess, &doc_id)).await?;
-    let file_name = clip(&info.file_name, 200);
-    let lower = file_name.to_lowercase();
+    out.file_name = clip(&info.file_name, 200);
+    let lower = out.file_name.to_lowercase();
     let textual = lower.ends_with(".md")
         || lower.ends_with(".markdown")
         || lower.ends_with(".txt")
         || matches!(info.mime_type.as_deref(), Some("text/markdown" | "text/plain"));
-    let content = if textual { Some(download_text(sess, &doc_id).await?) } else { None };
-    let document_id = valid_doc_id(&doc_id).then_some(doc_id);
-    Ok(MinutesDoc { blueprint: clip(&bp.name, 120), content, link, file_name, document_id })
+    if textual {
+        out.content = match download_text(sess, &doc_id).await {
+            Ok(t) => Some(t),
+            Err(e) if e.affects_status() => return Err(DocError::Paused(e)),
+            Err(_) => None,
+        };
+    }
+    Ok(out)
+}
+
+/// Lo que se le pide al chat de la instancia para el resumen (lo mismo que IureTranscribe).
+fn summary_message() -> &'static str {
+    crate::lang::pick(
+        "Summarize the transcription in the attached document following your instructions. Reply only with the summary in Markdown.",
+        "Resume la transcripción del documento adjunto siguiendo tus instrucciones. Responde sólo con el resumen en Markdown.",
+    )
+}
+
+/// Instrucciones del resumen (las predeterminadas de IureTranscribe).
+fn summary_prompt() -> &'static str {
+    crate::lang::pick(
+        "You are an assistant that summarizes audio transcriptions. Respond in Markdown, clearly and concisely, in the same language as the transcription. Do not make up information that is not in the transcription.",
+        "Eres un asistente que resume transcripciones de audio. Responde en Markdown, de forma clara y concisa, en el mismo idioma que la transcripción. No inventes información que no esté en la transcripción.",
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1814,6 +1979,14 @@ pub mod sample {
             link: Some("https://demo.iurefficient.com/documents/d-minuta".into()),
             file_name: "minuta.md".into(),
             document_id: Some("d-minuta".into()),
+        }
+    }
+
+    /// Resumen de ejemplo (sin red).
+    pub fn summary(title: &str) -> MinutesDoc {
+        MinutesDoc {
+            content: Some(format!("Resumen de {title}: se acordó revisar la cláusula 4 y enviar la propuesta.\n")),
+            ..Default::default()
         }
     }
 

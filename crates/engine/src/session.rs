@@ -45,6 +45,7 @@ pub use cli_send::{MAX_CLI_ATTACHMENTS, SendRequest};
 pub use contacts::{contact_display_name, contact_is_empty};
 pub use history::{ContactHistory, HISTORY_MESSAGES, HistoryMessage};
 pub use invites::{InviteDelivery, InviteSummary};
+pub use iure::DocState;
 pub use iure::{
     CommitmentsState, IURE_CALENDAR_PATH, IURE_TASKS_PATH, IureInstance, IurePanel, IureSetup, KbPick, KbState,
     LeadSuggestions, LoginState,
