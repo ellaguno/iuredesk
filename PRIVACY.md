@@ -1,6 +1,6 @@
 # Política de privacidad de IureDesk / IureDesk privacy policy
 
-*Última actualización / Last updated: 2026-11-27* · [Español](#español) · [English](#english)
+*Última actualización / Last updated: 2027-01-01* · [Español](#español) · [English](#english)
 
 ## Español
 
@@ -105,6 +105,10 @@ proveedor es externo, antes te muestra exactamente qué se enviará.
   para guardarlo en tu unidad; a IureEditor una nota o documento; a IureProject los datos de una
   tarea; y a IureVoz un texto para leerlo en voz alta o para dictar. IureDesk no usa el micrófono:
   lo usan, si las tienes, IureTranscribe e IureVoz.
+- **IureFiles**, sólo de los buzones que enciendas en esa app: puede pedir a IureDesk los archivos
+  adjuntos de los mensajes ya descargados, con su remitente, asunto y fecha, para que los busques
+  ahí. Es una conexión dentro de tu equipo; IureFiles guarda lo suyo cifrado y lo borra al apagar el
+  buzón.
 - **Servidor MCP:** si conectas IureDesk a un asistente (Claude Desktop, VS Code / GitHub Copilot)
   con el botón de Ajustes, ese asistente puede buscar y leer tu correo, tu agenda, tus contactos y
   tus tareas, crear borradores, eventos y notas. **No puede enviar correo.** Lo que el asistente
@@ -248,6 +252,10 @@ is external, shows you exactly what will be sent first.
   IureDav an attachment to save it to your drive; IureEditor a note or document; IureProject a
   task's details; and IureVoz a text to read aloud or to dictate. IureDesk does not use the
   microphone: IureTranscribe and IureVoz do, if you have them.
+- **IureFiles**, only for the mailboxes you turn on in that app: it can ask IureDesk for the files
+  attached to messages already downloaded, with their sender, subject and date, so you can search
+  them there. The connection stays on your computer; IureFiles keeps its copy encrypted and deletes
+  it when you turn the mailbox off.
 - **MCP server:** if you connect IureDesk to an assistant (Claude Desktop, VS Code / GitHub
   Copilot) with the button in Settings, that assistant can search and read your mail, calendar,
   contacts and tasks, and create drafts, events and notes. **It cannot send mail.** What the
