@@ -372,3 +372,79 @@ fn agenda_y_tareas_por_instancia() {
     let all = data(dispatch(&store, "mis_tareas", &json!({"incluir_terminadas": true}), &c));
     assert!(all["total"].as_u64().unwrap() >= t["total"].as_u64().unwrap());
 }
+
+/// S1.38: lo que pide IureFiles. Los anexos se listan por páginas, sin lo que no es un archivo ni lo
+/// de otros buzones, y uno sale tal cual por el puente.
+#[test]
+fn anexos_para_iurefiles() {
+    use iuredesk_model::{AccountId, AttachmentMeta, Folder, Mailbox, MessageEnvelope};
+    let (dir, rt, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let store_dir = dir.path().join("store");
+    let store = Arc::new(Store::open(&store_dir).unwrap());
+    for n in 1..=2u64 {
+        let email = format!("yo{n}@x.mx");
+        store
+            .put_account_label(&iuredesk_store::AccountLabel { id: AccountId(n), name: email.clone(), email })
+            .unwrap();
+    }
+    let folder = |account, role: FolderRole| {
+        let name = role.slug().to_string();
+        let f =
+            Folder { account: AccountId(account), name: name.clone(), remote_path: name, role, ..Default::default() };
+        store.put_folder(&f).unwrap()
+    };
+    let (inbox, sent) = (folder(1, FolderRole::Inbox), folder(1, FolderRole::Sent));
+    let (trash, other) = (folder(1, FolderRole::Trash), folder(2, FolderRole::Inbox));
+    let raw = b"From: ana@x.mx\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=M\r\n\r\n--M\r\nContent-Type: text/plain\r\n\r\nhola\r\n--M\r\nContent-Type: image/png; name=\"logo.png\"\r\nContent-ID: <l>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--M\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\nContent-Disposition: attachment; filename=\"a.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--M--\r\n";
+    let put = |account, folder, raw: &[u8]| {
+        let file = |name: &str, mime: &str, cid: Option<&str>| AttachmentMeta {
+            filename: name.into(),
+            mime_type: mime.into(),
+            size: 9,
+            content_id: cid.map(Into::into),
+            ..Default::default()
+        };
+        let env = MessageEnvelope {
+            account: AccountId(account),
+            folder,
+            from: vec![Mailbox::new("Ana", "ana@x.mx")],
+            subject: "Contrato".into(),
+            message_id: Some("m@x".into()),
+            date: ctx().now,
+            attachments: vec![file("logo.png", "image/png", Some("l")), file("a.pdf", "application/pdf", None)],
+            ..Default::default()
+        };
+        store.put_message(env, raw).unwrap()
+    };
+    let first = put(1, inbox, raw);
+    put(1, sent, raw);
+    put(1, trash, raw);
+    put(2, other, raw);
+
+    let opts = BridgeOptions { runtime_dir: Some(rt.path().into()), context: Some(ctx()), ..Default::default() };
+    let _bridge = start_bridge(store.clone(), opts).unwrap();
+    let client = BridgeClient::discover(&store_dir, Some(rt.path())).unwrap();
+    assert_eq!(client.op("buzones", &json!({})).unwrap()["buzones"].as_array().unwrap().len(), 2);
+
+    let v = client.op("anexos", &json!({"cuentas": [1]})).unwrap();
+    assert_eq!(v["siguiente"], Value::Null);
+    let list = v["anexos"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "ni el logo, ni la papelera, ni el otro buzón: {v}");
+    assert_eq!(
+        (&list[0]["nombre"], &list[0]["numero"], &list[0]["enviado"]),
+        (&json!("a.pdf"), &json!(1), &json!(false))
+    );
+    assert_eq!((&list[0]["correo"], &list[0]["id"]), (&json!("ana@x.mx"), &json!("m@x")));
+    assert_eq!(list[1]["enviado"], true);
+    let v = client.op("anexos", &json!({"cuentas": [1], "despues": first.get()})).unwrap();
+    assert_eq!(v["anexos"].as_array().unwrap().len(), 1);
+    assert!(client.op("anexos", &json!({})).is_err());
+
+    let to = out.path().join("copia.pdf");
+    let ask = |n: u64| json!({"que": "anexo", "mensaje": first.get(), "numero": n, "archivo": to});
+    assert!(client.op("exportar", &ask(0)).is_err(), "el logo no es un anexo");
+    assert!(client.op("exportar", &ask(9)).is_err());
+    client.op("exportar", &ask(1)).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), b"%PDF-1.4\n");
+    assert!(client.op("exportar", &ask(1)).is_err(), "no pisa");
+}

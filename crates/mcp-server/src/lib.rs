@@ -23,6 +23,7 @@
 
 pub mod agents;
 pub mod bridge;
+mod mail_files;
 pub mod ops;
 pub mod tools;
 

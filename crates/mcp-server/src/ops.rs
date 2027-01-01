@@ -77,11 +77,13 @@ fn write_file(
     Ok(())
 }
 
-/// Ejecuta una operación (`exportar`, `importar`).
+/// Ejecuta una operación (`exportar`, `importar`, y para IureFiles `buzones` y `anexos`).
 pub fn run_op(store: &Store, op: &str, a: &Value, ctx: &ToolContext) -> Result<Value, ToolError> {
     match op {
         "exportar" => export(store, a, ctx),
         "importar" => import(store, a, ctx),
+        "buzones" => crate::mail_files::mailboxes(store, ctx),
+        "anexos" => crate::mail_files::list(store, a, ctx),
         other => Err(ToolError::Params(format!("op: {other}"))),
     }
 }
@@ -229,6 +231,12 @@ fn export(store: &Store, a: &Value, ctx: &ToolContext) -> Result<Value, ToolErro
                 Ok(())
             })?;
             n
+        }
+        // Uno de los de `anexos`; no está en la CLI.
+        "anexo" => {
+            let bytes = crate::mail_files::content(store, a, ctx)?;
+            write_file(&path, overwrite, ctx, |w| w.write_all(&bytes))?;
+            1
         }
         _ => {
             return Err(failed(
