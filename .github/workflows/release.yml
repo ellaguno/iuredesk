@@ -264,6 +264,13 @@ jobs:
           $cli = (& (Join-Path $dir 'iuredesk-cli.exe') --version | Out-String).Trim()
           if ($cli -notlike 'iuredesk-cli *') { throw "iuredesk-cli --version: $cli" }
           Write-Host "instalado: $cli"
+          # P.12: la carpeta queda en el PATH del sistema y una consola nueva encuentra la terminal.
+          $enPath = { ([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' | ForEach-Object { $_.TrimEnd('\') }) -contains $dir }
+          if (-not (& $enPath)) { throw "la carpeta $dir no quedó en el PATH del sistema" }
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          $porPath = (Get-Command iuredesk-cli -ErrorAction SilentlyContinue).Source
+          if (-not $porPath) { throw 'iuredesk-cli no se encuentra por el PATH' }
+          Write-Host "por el PATH: $porPath"
           $p = Start-Process msiexec.exe -ArgumentList "/x `"$($msi.FullName)`" /qn /l*v desinstalar.log" -Wait -PassThru
           if ($p.ExitCode -ne 0) { Get-Content desinstalar.log -Tail 100; throw "msiexec /x: $($p.ExitCode)" }
           if (Test-Path (Join-Path $dir 'iuredesk.exe')) { throw 'la desinstalación dejó el programa' }
@@ -271,6 +278,7 @@ jobs:
           if ((Test-Path $lnk) -or (Test-Path $esc)) { throw 'la desinstalación dejó un acceso directo' }
           if (Test-Path 'Registry::HKEY_CLASSES_ROOT\iuredesk\shell\open\command') { throw 'la desinstalación dejó el protocolo' }
           if ((Get-ItemProperty 'HKLM:\Software\Iurefficient\IureDesk' -ErrorAction SilentlyContinue).Version) { throw 'la desinstalación dejó la clave de la suite' }
+          if (& $enPath) { throw 'la desinstalación dejó la carpeta en el PATH' }
           Write-Host 'instalador .msi: instalar y desinstalar — ok'
       # Paquete para Microsoft Store (la Store lo firma), con lo mismo que instala el .exe/.msi
       # (iuredesk.exe, iuredesk-cli.exe, iuredesk.ico, LICENSE.md, NOTICE, README.txt, THIRD-PARTY-NOTICES.txt). La

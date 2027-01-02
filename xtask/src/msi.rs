@@ -9,7 +9,8 @@
 //! protocolo `iuredesk:`, `mailto:` y `.eml`, `.ics`, `.vcf` como **opción** en «Aplicaciones
 //! predeterminadas» y «Abrir con», y el AppUserModelID de los avisos (también en los accesos
 //! directos, con `MsiShortcutProperty`). Accesos directos en el menú Inicio y en el escritorio
-//! (`DESKTOPSHORTCUT=0` omite el segundo). Sin cuadros de diálogo: barra de progreso de Windows.
+//! (`DESKTOPSHORTCUT=0` omite el segundo). La carpeta va al `PATH` del sistema para usar
+//! `iuredesk-cli` desde cualquier consola. Sin cuadros de diálogo: barra de progreso de Windows.
 //! Una versión nueva reemplaza a la anterior (misma `UpgradeCode`); al desinstalar, Windows
 //! Installer borra todo lo que escribió.
 
@@ -33,6 +34,17 @@ const ICON_FILE: &str = "iuredesk.ico";
 
 /// `PKEY_AppUserModel_ID` (propsys.h): el AUMID de un acceso directo.
 const PKEY_AUMID: &str = "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}, 5";
+
+/// La terminal: su carpeta va al `PATH` del sistema para escribir `iuredesk-cli` en cualquier
+/// consola (P.12).
+const CLI_EXE: &str = "iuredesk-cli.exe";
+
+/// Fila de `Environment` que agrega la carpeta al final del `PATH` del sistema. `=` la crea si
+/// falta, `-` la quita al desinstalar, `*` es la variable del sistema (no la del usuario);
+/// `[~];` al inicio del valor es «añadir al final de lo que ya haya». Windows Installer avisa a
+/// las ventanas abiertas (`WM_SETTINGCHANGE`) al terminar.
+const PATH_NAME: &str = "=-*PATH";
+const PATH_VALUE: &str = "[~];[INSTALLDIR]";
 
 /// Nombre del gabinete dentro del `.msi` (`Media.Cabinet` = `#` + este nombre).
 const CABINET: &str = "producto.cab";
@@ -397,6 +409,21 @@ pub fn build(version: &str, identifier: &str, files: &[MsiFile], icon_ico: &[u8]
     )?;
     insert(&mut pkg, "Registry", registry_rows(version, identifier, &main_key))?;
 
+    // P.12: el `PATH` del sistema lleva la carpeta de instalación mientras esté `iuredesk-cli.exe`
+    // (cuelga de su componente: al desinstalar, Windows Installer quita solo esa entrada).
+    table(
+        &mut pkg,
+        "Environment",
+        vec![id("Environment", 72), txt("Name", 255), txtn("Value", 255), s("Component_", 72)],
+    )?;
+    if files.iter().any(|f| f.name == CLI_EXE) {
+        insert(
+            &mut pkg,
+            "Environment",
+            vec![vec![st("RutaTerminal"), st(PATH_NAME), st(PATH_VALUE), st(&key(CLI_EXE))]],
+        )?;
+    }
+
     table(&mut pkg, "Icon", vec![id("Name", 72), Column::build("Data").binary()])?;
     insert(&mut pkg, "Icon", vec![vec![st("iuredesk.ico"), Value::Binary]])?;
     write_stream(&mut pkg, "Icon.iuredesk.ico", icon_ico)?;
@@ -460,10 +487,12 @@ pub fn build(version: &str, identifier: &str, files: &[MsiFile], icon_ico: &[u8]
             ("UnpublishFeatures", 1800),
             ("RemoveRegistryValues", 2600),
             ("RemoveShortcuts", 3200),
+            ("RemoveEnvironmentStrings", 3300),
             ("RemoveFiles", 3500),
             ("InstallFiles", 4000),
             ("CreateShortcuts", 4500),
             ("WriteRegistryValues", 5000),
+            ("WriteEnvironmentStrings", 5200),
             ("RegisterUser", 6000),
             ("RegisterProduct", 6100),
             ("PublishFeatures", 6300),
@@ -710,6 +739,7 @@ mod tests {
             "Shortcut",
             "MsiShortcutProperty",
             "Registry",
+            "Environment",
             "Icon",
             "Upgrade",
             "InstallExecuteSequence",
@@ -808,5 +838,32 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), n);
+    }
+
+    /// P.12: la carpeta de instalación va al final del `PATH` del sistema, colgada de
+    /// `iuredesk-cli.exe` (se quita al desinstalar), y las acciones que la escriben y la borran
+    /// están en la secuencia. Sin la terminal en el paquete, no se toca el `PATH`.
+    #[test]
+    fn the_cli_folder_goes_to_the_system_path() {
+        let bytes = build("0.1.0-beta.32", ID, &sample(), b"ico").unwrap();
+        let mut pkg = Package::open(Cursor::new(bytes)).unwrap();
+        let env: Vec<Vec<String>> = pkg
+            .select_rows(msi::Select::table("Environment"))
+            .unwrap()
+            .map(|r| (0..4).map(|k| r[k].as_str().unwrap_or("").to_string()).collect())
+            .collect();
+        assert_eq!(env, vec![vec!["RutaTerminal", "=-*PATH", "[~];[INSTALLDIR]", &key("iuredesk-cli.exe")]]);
+        let actions: Vec<String> = pkg
+            .select_rows(msi::Select::table("InstallExecuteSequence"))
+            .unwrap()
+            .map(|r| r[0].as_str().unwrap_or("").to_string())
+            .collect();
+        for a in ["WriteEnvironmentStrings", "RemoveEnvironmentStrings"] {
+            assert!(actions.iter().any(|x| x == a), "{a}");
+        }
+
+        let solo_app: Vec<MsiFile> = sample().into_iter().filter(|f| f.name != "iuredesk-cli.exe").collect();
+        let mut pkg = Package::open(Cursor::new(build("0.1.0-beta.32", ID, &solo_app, b"ico").unwrap())).unwrap();
+        assert_eq!(pkg.select_rows(msi::Select::table("Environment")).unwrap().count(), 0);
     }
 }

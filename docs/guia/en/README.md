@@ -219,9 +219,9 @@ echo "Call the notary" | iuredesk-cli note "To do" -
   `IureDesk.app/Contents/MacOS/`; on macOS add it to your `PATH` or link it from
   `/usr/local/bin`). In the AppImage and the `.tar.gz` it's in the same folder.
 - **Flatpak:** `flatpak run --command=iuredesk-cli com.iurefficient.IureDesk search invoice`.
-- **Windows:** from the Microsoft Store, `iuredesk-cli` works in any terminal. With the `.exe` or
-  `.msi` installer it's in the install folder (`%LOCALAPPDATA%\IureDesk` or
-  `C:\Program Files\IureDesk`).
+- **Windows:** with the Microsoft Store or the `.msi` installer, `iuredesk-cli` works in any
+  terminal (the `.msi` adds `C:\Program Files\IureDesk` to the `PATH`; open a new terminal after
+  installing). With the `.exe` installer it's in `%LOCALAPPDATA%\IureDesk`.
 
 ## Privacy
 
