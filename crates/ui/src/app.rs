@@ -124,6 +124,8 @@ pub struct DeskApp {
     /// F4.2: asistente ✦, apps hermanas e importación.
     pub(crate) ai: crate::assistant::AiUi,
     pub(crate) suite: crate::suite_ui::SuiteUi,
+    /// S1.39: los archivos de este equipo de la persona a la vista.
+    pub(crate) local_files: crate::local_files::LocalFilesUi,
     pub(crate) import: crate::import_ui::ImportUi,
     /// F6.1: «Mi día».
     pub(crate) today: crate::today::TodayState,
@@ -197,6 +199,7 @@ impl DeskApp {
             iure: Default::default(),
             ai,
             suite,
+            local_files: Default::default(),
             import,
             today: Default::default(),
             files: Default::default(),

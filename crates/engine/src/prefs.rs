@@ -372,6 +372,9 @@ pub struct Prefs {
     /// S1.6: planes de IureProject que se siguen en «Hoy» (rutas absolutas).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<String>,
+    /// S1.39: junto a un correo, los archivos ligados en IureFiles a esa persona.
+    #[serde(default = "yes")]
+    pub local_files: bool,
 }
 
 /// S1.19: cómo se dibujan los mapas mentales de las notas (la UI lo traduce a
@@ -563,6 +566,7 @@ impl Default for Prefs {
             update_check: true,
             mindmap_layout: MindmapLayout::Balanced,
             projects: Vec::new(),
+            local_files: true,
             notes_dir: None,
             reading_width: None,
             reading_zoom_pct: default_reading_zoom(),

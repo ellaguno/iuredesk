@@ -259,7 +259,7 @@ fn kb_card(ui: &mut Ui, id: MessageId, state: &KbState, act: &mut Option<Act>) {
     });
 }
 
-fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let c = theme::colors(ui);
     egui::Frame::new()
         .fill(c.surface)
@@ -273,7 +273,7 @@ fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space(6.0);
 }
 
-fn small(ui: &Ui, s: impl Into<String>) -> RichText {
+pub(crate) fn small(ui: &Ui, s: impl Into<String>) -> RichText {
     let c = theme::colors(ui);
     RichText::new(s.into()).size(theme::density(ui.ctx()).small_size()).color(c.text_muted)
 }

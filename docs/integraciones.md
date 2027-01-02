@@ -4,7 +4,7 @@ Dos crates de capa L4, sin egui, que la interfaz usará más adelante:
 
 | Crate | Ruta | Para qué |
 |---|---|---|
-| `iuredesk-integrations` | `crates/integrations` | Hablar con las apps hermanas (IureEditor, IureTranscribe, IureVoz, IureOCR, IureDav, IureProject) |
+| `iuredesk-integrations` | `crates/integrations` | Hablar con las apps hermanas (IureEditor, IureTranscribe, IureVoz, IureOCR, IureDav, IureProject, IureFiles) |
 | `iuredesk-mcp` | `crates/mcp-server` | `iuredesk --mcp`: el PIM local como servidor MCP, puente IPC con la app abierta y registro en Claude/Copilot |
 
 Reglas comunes:

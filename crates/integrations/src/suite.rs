@@ -52,6 +52,8 @@ pub enum SisterApp {
     Dav,
     /// IureProject (planes de proyecto).
     Project,
+    /// IureFiles (buscador de archivos).
+    Files,
 }
 
 /// Nombres de binario por sistema: (Linux, producto/carpeta y `.app`, `.exe` de Windows).
@@ -63,8 +65,15 @@ struct Bins {
 
 impl SisterApp {
     /// Todas, en el orden en que se muestran.
-    pub const ALL: [SisterApp; 6] =
-        [SisterApp::Editor, SisterApp::Transcribe, SisterApp::Voz, SisterApp::Ocr, SisterApp::Dav, SisterApp::Project];
+    pub const ALL: [SisterApp; 7] = [
+        SisterApp::Editor,
+        SisterApp::Transcribe,
+        SisterApp::Voz,
+        SisterApp::Ocr,
+        SisterApp::Dav,
+        SisterApp::Project,
+        SisterApp::Files,
+    ];
 
     /// Nombre visible.
     pub fn name(self) -> &'static str {
@@ -75,6 +84,7 @@ impl SisterApp {
             Self::Ocr => "IureOCR",
             Self::Dav => "IureDav",
             Self::Project => "IureProject",
+            Self::Files => "IureFiles",
         }
     }
 
@@ -104,6 +114,10 @@ impl SisterApp {
                 "Turn emails into project tasks and see milestones.",
                 "Convierte correos en tareas del plan y ve los hitos.",
             ),
+            Self::Files => Text::new(
+                "Find your files by what they say, and see those of each client next to their emails.",
+                "Encuentra tus archivos por lo que dicen y ve los de cada cliente junto a sus correos.",
+            ),
         }
     }
 
@@ -116,6 +130,7 @@ impl SisterApp {
             Self::Ocr => "ellaguno/iureocr",
             Self::Dav => "ellaguno/iuredav",
             Self::Project => "ellaguno/iureproject",
+            Self::Files => "ellaguno/iurefiles",
         }
     }
 
@@ -135,7 +150,7 @@ impl SisterApp {
             Self::Transcribe => Some("iuretranscribe"),
             Self::Ocr => Some("iureocr"),
             Self::Dav => Some("iuredav"),
-            Self::Voz | Self::Project => None,
+            Self::Voz | Self::Project | Self::Files => None,
         }
     }
 
@@ -146,7 +161,7 @@ impl SisterApp {
             Self::Transcribe => Some(AppId::Transcribe),
             Self::Ocr => Some(AppId::Ocr),
             Self::Dav => Some(AppId::Dav),
-            Self::Voz | Self::Project => None,
+            Self::Voz | Self::Project | Self::Files => None,
         }
     }
 
@@ -160,6 +175,7 @@ impl SisterApp {
             Self::Ocr => Bins { linux: "iureocr", product: "IureOCR", windows_exe: "iureocr" },
             Self::Dav => Bins { linux: "iuredav-app", product: "IureDav", windows_exe: "iuredav-app" },
             Self::Project => Bins { linux: "iureproject", product: "IureProject", windows_exe: "iureproject" },
+            Self::Files => Bins { linux: "iurefiles", product: "IureFiles", windows_exe: "iurefiles" },
         }
     }
 
@@ -246,6 +262,8 @@ pub struct Suite {
     pub(crate) voz_socket: Option<PathBuf>,
     pub(crate) mounts: MountSource,
     pub(crate) cache_dir: PathBuf,
+    /// Dónde deja IureFiles cómo hablarle.
+    pub(crate) files_dir: Option<PathBuf>,
     pub(crate) mcp: McpOptions,
 }
 
@@ -269,6 +287,7 @@ impl Suite {
         }
         s.voz_socket = default_voz_socket();
         s.mounts = Arc::new(capps::iuredav_mounts);
+        s.files_dir = crate::files::default_dir();
         s.opener = Arc::new(SystemOpener);
         s.cache_dir = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("iuredesk").join("suite");
         s
@@ -285,6 +304,7 @@ impl Suite {
             voz_socket: None,
             mounts: Arc::new(Vec::new),
             cache_dir: std::env::temp_dir().join("iuredesk-tests").join("suite"),
+            files_dir: None,
             mcp: McpOptions::default(),
         }
     }

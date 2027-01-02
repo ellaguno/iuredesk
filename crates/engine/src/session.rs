@@ -1313,16 +1313,17 @@ impl Session {
         self.request_body(id);
     }
 
+    /// La otra persona del mensaje: quien lo mandó o, si es propio, a quien se le mandó.
+    pub fn counterpart(&mut self, id: MessageId) -> Option<iuredesk_model::Mailbox> {
+        let env = self.envelope(id).cloned()?;
+        let mine = self.my_addresses();
+        env.from.into_iter().chain(env.to).find(|m| !mine.iter().any(|a| a.eq_ignore_ascii_case(&m.addr)))
+    }
+
     /// Panel contextual del mensaje.
     pub fn context_card(&mut self, id: MessageId) -> ContextCard {
         let Some(env) = self.envelope(id).cloned() else { return ContextCard::default() };
-        let mine = self.my_addresses();
-        let other = env
-            .from
-            .iter()
-            .chain(env.to.iter())
-            .find(|m| !mine.iter().any(|a| a.eq_ignore_ascii_case(&m.addr)))
-            .cloned();
+        let other = self.counterpart(id);
         let contact = other.as_ref().and_then(|m| self.contact_by_email(&m.addr));
         let links = crate::context::detect_links(&env, contact.as_ref());
         ContextCard { contact, links, history: 0 }
