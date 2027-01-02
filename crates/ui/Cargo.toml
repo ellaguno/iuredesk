@@ -34,6 +34,7 @@ image = { workspace = true }
 zbus = { workspace = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 iuredesk-accounts = { workspace = true }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
 tempfile = { workspace = true }

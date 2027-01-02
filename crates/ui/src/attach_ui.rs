@@ -503,7 +503,7 @@ fn file_uri(path: &Path) -> String {
 }
 
 /// «Mostrar en la carpeta» (con el archivo seleccionado si el sistema lo permite).
-fn reveal(path: &Path) -> bool {
+pub(crate) fn reveal(path: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         let p = path.to_path_buf();

@@ -4709,6 +4709,7 @@ dependencies = [
  "iurefficient-ui",
  "pulldown-cmark",
  "rfd",
+ "serde_json",
  "tempfile",
  "zbus 5.19.0",
 ]
@@ -4737,7 +4738,7 @@ dependencies = [
 [[package]]
 name = "iurefficient-ui"
 version = "0.1.0"
-source = "git+https://github.com/ellaguno/iurefficient-ui?branch=main#e4b0e902fb32bc2d0d209d418ad2218521c45b5d"
+source = "git+https://github.com/ellaguno/iurefficient-ui?branch=main#a0cce70823ed294e6432ca5bc6fe53159e9ad333"
 dependencies = [
  "egui",
  "epaint",

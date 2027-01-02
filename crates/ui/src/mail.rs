@@ -203,8 +203,11 @@ pub fn show(app: &mut DeskApp, ui: &mut Ui) {
     let focused = app.session.focused();
     let card = focused.map(|id| context_card(app, id)).unwrap_or_default();
     let iure = focused.map(|id| (id, app.session.iure_panel(id))).filter(|(_, p)| p.visible());
-    // Sin sesión de Iurefficient ni datos del contacto, el panel no aparece.
-    let has_context = !card.is_empty() || iure.is_some();
+    if let Some(id) = focused {
+        crate::local_files::update(app, &ctx, id, &card, iure.as_ref().map(|(_, p)| p));
+    }
+    // Sin sesión de Iurefficient, datos del contacto ni archivos suyos, el panel no aparece.
+    let has_context = !card.is_empty() || iure.is_some() || app.local_files.count() > 0;
     // Ancho mínimo de la lista: la densa lleva columnas (De, Asunto, Recibido).
     let dense = app.session.prefs.density == DensityPref::Dense;
     let list_min = if dense { 560.0 } else { 400.0 };
@@ -2885,7 +2888,9 @@ fn context_panel(app: &mut DeskApp, ui: &mut Ui, card: &ContextCard, iure: Optio
         context_inline(ui, card);
         if let Some((id, p)) = iure {
             crate::iure::panel(app, ui, *id, p);
+            ui.add_space(8.0);
         }
+        crate::local_files::section(app, ui, None);
     });
     if collapse {
         app.run(&ctx, "view.context_panel");
@@ -2937,6 +2942,14 @@ fn context_rail(app: &mut DeskApp, ui: &mut Ui, card: &ContextCard, iure: Option
                     );
                 }
                 if r.clicked() {
+                    expand = true;
+                }
+            }
+            let n = app.local_files.count();
+            if n > 0 {
+                let t = crate::local_files::count_text(n);
+                let tip = format!("{} — {t}", pick("Files on this computer", "Archivos en este equipo"));
+                if icons::icon_button(ui, Icon::Folder, &tip, true).clicked() {
                     expand = true;
                 }
             }
@@ -2992,6 +3005,14 @@ fn context_strip(app: &mut DeskApp, ui: &mut Ui, card: &ContextCard, iure: Optio
                                 .selectable(false),
                         );
                     }
+                    let n = app.local_files.count();
+                    if n > 0 {
+                        if card.contact.is_some() || iure.is_some() {
+                            ui.label(RichText::new("·").color(c.text_muted));
+                        }
+                        let t = RichText::new(crate::local_files::count_text(n)).color(c.text_muted);
+                        ui.add(egui::Label::new(t).truncate().selectable(false));
+                    }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let tip = format!(
@@ -3021,7 +3042,9 @@ fn context_strip(app: &mut DeskApp, ui: &mut Ui, card: &ContextCard, iure: Optio
                     context_inline(ui, card);
                     if let Some((id, p)) = iure {
                         crate::iure::panel(app, ui, *id, p);
+                        ui.add_space(8.0);
                     }
+                    crate::local_files::section(app, ui, None);
                 });
             }
         });

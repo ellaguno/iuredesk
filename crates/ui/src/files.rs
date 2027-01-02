@@ -517,7 +517,7 @@ fn apply(app: &mut DeskApp, ctx: &egui::Context, a: Act) {
 }
 
 /// Abre un archivo o una carpeta con el programa del sistema (no bloquea).
-fn open_path(app: &mut DeskApp, p: &Path) {
+pub(crate) fn open_path(app: &mut DeskApp, p: &Path) {
     if crate::capture(format!("open:{}", p.display())) {
         return;
     }

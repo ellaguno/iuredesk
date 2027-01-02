@@ -33,6 +33,7 @@ mod invitation;
 mod iure;
 mod iure_badge;
 mod links;
+mod local_files;
 mod mail;
 mod mail_drag;
 mod md_body;

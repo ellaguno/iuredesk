@@ -400,6 +400,7 @@ pub fn contacts(app: &mut DeskApp, ui: &mut Ui) {
                 info_row(ui, Icon::Notes, pick("Notes", "Notas"), &ct.notes);
             }
             if !ct.emails.is_empty() {
+                crate::local_files::contact(app, ui, ct);
                 history_section(app, ui, ct);
             }
         });

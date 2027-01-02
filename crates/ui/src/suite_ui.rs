@@ -337,6 +337,7 @@ pub fn settings_section(app: &mut DeskApp, ui: &mut Ui) {
             }
         }
     }
+    crate::local_files::settings(app, ui);
     // S1.6: planes de IureProject en «Hoy».
     crate::today_projects::settings(app, ui);
     ui.add_space(8.0);

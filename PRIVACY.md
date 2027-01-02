@@ -108,7 +108,9 @@ proveedor es externo, antes te muestra exactamente qué se enviará.
 - **IureFiles**, sólo de los buzones que enciendas en esa app: puede pedir a IureDesk los archivos
   adjuntos de los mensajes ya descargados, con su remitente, asunto y fecha, para que los busques
   ahí. Es una conexión dentro de tu equipo; IureFiles guarda lo suyo cifrado y lo borra al apagar el
-  buzón.
+  buzón. Si además lo permites en IureFiles, IureDesk le pregunta por la dirección de la persona del
+  correo que lees, y su cliente o caso de Iurefficient, para mostrar junto a él los archivos tuyos que
+  le ligaste. IureDesk no los guarda, no salen de tu equipo y el servidor MCP no los ve.
 - **Servidor MCP:** si conectas IureDesk a un asistente (Claude Desktop, VS Code / GitHub Copilot)
   con el botón de Ajustes, ese asistente puede buscar y leer tu correo, tu agenda, tus contactos y
   tus tareas, crear borradores, eventos y notas. **No puede enviar correo.** Lo que el asistente
@@ -255,7 +257,10 @@ is external, shows you exactly what will be sent first.
 - **IureFiles**, only for the mailboxes you turn on in that app: it can ask IureDesk for the files
   attached to messages already downloaded, with their sender, subject and date, so you can search
   them there. The connection stays on your computer; IureFiles keeps its copy encrypted and deletes
-  it when you turn the mailbox off.
+  it when you turn the mailbox off. If you also allow it in IureFiles, IureDesk asks it about the
+  address of the person in the email you are reading, and their Iurefficient client or case, to show
+  next to it the files of yours you linked to them. IureDesk does not store them, they never leave
+  your computer, and the MCP server does not see them.
 - **MCP server:** if you connect IureDesk to an assistant (Claude Desktop, VS Code / GitHub
   Copilot) with the button in Settings, that assistant can search and read your mail, calendar,
   contacts and tasks, and create drafts, events and notes. **It cannot send mail.** What the

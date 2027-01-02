@@ -1,5 +1,5 @@
-//! Apps hermanas en la aplicación (F4.2): IureEditor, IureOCR, IureDav, IureVoz, IureTranscribe e
-//! IureProject vía `iuredesk-integrations`, y el registro de IureDesk como servidor MCP en
+//! Apps hermanas en la aplicación (F4.2): IureEditor, IureOCR, IureDav, IureVoz, IureTranscribe,
+//! IureFiles e IureProject vía `iuredesk-integrations`, y el registro de IureDesk como servidor MCP en
 //! Claude/Copilot. Todo bloquea (procesos, sockets, disco), así que corre en el runtime de fondo
 //! y vuelve como [`SuiteEvent`]. Una app que falta no es un error: [`SuiteEvent::NotInstalled`]
 //! lleva la invitación con el enlace de descarga.
@@ -56,6 +56,8 @@ pub enum SuiteAction {
     OpenFile(PathBuf),
     /// Abrir una app.
     Launch(SisterApp),
+    /// S1.39: mostrar algo en la ventana de IureFiles.
+    ShowInFiles(iuredesk_integrations::FilesShow),
     /// S1.6: estado de los planes de IureProject que se siguen (para «Hoy»).
     ProjectOverviews(Vec<PathBuf>),
     /// S1.6: abrir un plan en IureProject.
@@ -568,6 +570,9 @@ impl SuiteHub {
                 }
                 SuiteAction::Launch(app) => outcome(suite.launch(app), |_| {
                     SuiteEvent::Done(Text::new(format!("Opening {}", app.name()), format!("Abriendo {}", app.name())))
+                }),
+                SuiteAction::ShowInFiles(what) => outcome(suite.show_in_iurefiles(what), |()| {
+                    SuiteEvent::Done(Text::new("Showing it in IureFiles", "Se muestra en IureFiles"))
                 }),
                 SuiteAction::RegisterAgents => {
                     let r = iuredesk_mcp::register_mcp_agents(true);
